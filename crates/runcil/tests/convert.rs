@@ -867,9 +867,9 @@ const ROWS: &[Row] = &[
             "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - command: b\n      notify: two\n    - command: c\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
         )],
         paths: &["a.yml"],
-        status: 1,
-        has: &["a.yml:7: not converted: Ansible runs the handler one before two"],
-        lacks: &[],
+        status: 0,
+        has: &["handler one:\n    exec \"run one\":\n        title: \"one\"\n\nhandler two:\n"],
+        lacks: &["not converted", "note:"],
     },
     Row {
         name: "flush_handlers in a file of tasks",
@@ -1062,7 +1062,7 @@ const ROWS: &[Row] = &[
         has: &[
             "        allowFail: true\n    deferHandlers: true\n",
             "a.yml:8: note: the handlers of the role web run at the end of rescue or always of the block",
-            "a.yml:9: note: Ansible runs the handler one before those of the role web, which a task includes",
+            "a.yml:9: note: Ansible runs the handler one before those of the role web, which a task includes: the scenario runs those of the role web first",
         ],
         lacks: &["not converted"],
     },
@@ -1084,10 +1084,94 @@ const ROWS: &[Row] = &[
             "- hosts: all\n  tasks:\n    - command: a\n      notify: two\n    - command: b\n      notify: [two, one]\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
         )],
         paths: &["a.yml"],
+        status: 0,
+        has: &["notify: [one, two]"],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "a handler that notifies one before it",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: [restart, rebuild]\n  handlers:\n    - name: restart\n      command: run restart\n    - name: verify\n      command: run verify\n    - name: rebuild\n      command: run rebuild\n      notify: restart\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "notify: [rebuild, restart]",
+            "handler rebuild:\n    exec \"run rebuild\":\n        title: \"rebuild\"\n        policy:\n            changedWhen: true\n        notify: restart\n\nhandler restart:\n",
+            "        title: \"restart\"\n\nhandler verify:\n",
+            "a.yml:10: note: the handler restart stands behind rebuild, which notifies it, and runs once: Ansible runs it before rebuild too if a task notifies it. The handlers between them run after both\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler that nothing notifies, and that notifies one of a group",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: two\n    - meta: flush_handlers\n    - command: b\n  handlers:\n    - name: one\n      command: run one\n      notify: two\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "        notify: two\n\nhandler two:\n",
+            "    handler two_2:\n        exec \"run two\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler whose file of tasks notifies one before it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: a\n      notify: [one, two]\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      include_tasks: more.yml\n",
+            ),
+            (
+                "more.yml",
+                "- include_tasks: last.yml\n- include_tasks: more.yml\n  when: false\n",
+            ),
+            ("last.yml", "- command: run two\n  notify: one\n"),
+        ],
+        paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:5: not converted: Ansible runs the handler one before two, in the order of their definition",
-            "notify: [one, two]",
+            "notify: [two, one]",
+            "note: the handler one stands behind two, which notifies it",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "handlers that notify each other",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n      notify: two\n    - name: two\n      command: run two\n      notify: one\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: the handler one notifies two, which has run by then, because they notify each other",
+            "changedWhen: true\n        notify: one\n\nhandler one:\n    exec \"run one\":\n        title: \"one\"\n\n",
+        ],
+        lacks: &["notify: two"],
+    },
+    Row {
+        name: "a task on the line of a handler that notifies itself through another",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: b.yml\n  handlers:\n    - name: one\n      block:\n        - command: run one\n          notify: two\n    - name: two\n      command: run two\n      notify: one\n",
+            ),
+            (
+                "b.yml",
+                "- name: a file\n  copy:\n    dest: /srv/a\n    content: a\n- name: a step\n  command: b\n  notify: two\n- name: another\n  command: c\n  notify: two\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the handler one notifies two, which has run by then",
+            "handler one:\n    group \"one\":\n        steps:\n            exec \"run one\"\n",
+            "exec \"b\":\n    title: \"a step\"\n    policy:\n        changedWhen: true\n    notify: two\n",
+            "exec \"c\":\n    title: \"another\"\n    policy:\n        changedWhen: true\n    notify: two\n",
         ],
         lacks: &[],
     },

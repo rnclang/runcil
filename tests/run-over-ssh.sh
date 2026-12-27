@@ -236,6 +236,9 @@ steps() {
 PATH="$work/bin:$PATH"
 for server in jump alpine; do
     status=0
+    # The shell in the background empties the file later than the test looks
+    # into it, and the report of the last server has the same steps.
+    : >"$work/err"
     RUNCIL_SECRET_token=not-a-real-token "$runcil" run --remote "$server" \
         "$work/remote.rcl" --name "a b" >"$work/out" 2>"$work/err" &
     run=$!

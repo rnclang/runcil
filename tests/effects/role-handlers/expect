@@ -1,7 +1,7 @@
 1 succeeds
 1 writes /srv/roles/proxy.conf
 1 writes /srv/roles/shop.conf
-1 calls note 9
+1 calls note 10
 2 succeeds
 2 keeps /srv/roles/proxy.conf
 2 calls note 4

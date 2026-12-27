@@ -752,7 +752,6 @@ impl<'a> Checker<'a> {
         steps.extend(self.steps(&parts, &item_vars, 0..parts.len(), &defaults));
         let handlers = self.handlers(&handlers, &defaults);
         self.handler_scopes.pop();
-        self.handler_cycles();
 
         let output = file.output.as_ref().and_then(|out| {
             let mut value = self.sequence_output(out)?;

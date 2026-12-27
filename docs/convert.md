@@ -429,11 +429,11 @@ exec "curl -fsS http://localhost:8080/health"
   in a run with `--tags` that does not select it. A note says so in a playbook
   with tags.
 
-Ansible runs handlers in the order in which the playbook defines them, and
-Runcil in the order in which they are notified. A list in `notify` is written in
-the order of Ansible. Where a step notifies a handler and another one that is
-defined later can wait already, the place is reported: put both into one
-handler, or notify the first one earlier.
+Ansible runs handlers in the order in which the playbook defines them, and so
+does Runcil. A list in `notify` is written in this order. A handler of a scenario
+runs once, so it stands behind each one that notifies it, and a note says so
+where that changes the order: Ansible would run it twice. Handlers that notify
+each other are reported.
 
 `meta: end_host` and `end_play` are reported, because no step ends a scenario
 with success: put the tasks after it into a group with the opposite condition.
@@ -555,9 +555,8 @@ These differences stay:
   handlers run after the tasks of the play, also where the condition is true. A
   note says so.
 - Ansible runs the handlers of the play before those of a role that
-  `include_role` or `import_role` names, and the scenario runs them in the order
-  in which they are notified. A note says so where a task after the role
-  notifies a handler.
+  `include_role` or `import_role` names, and the scenario runs those of the role
+  first. A note says so where both are notified.
 - The handlers of a role in `rescue` or `always` run at the end of that part. A
   note says so.
 - A role that runs twice with different variables runs its handlers for each of

@@ -7576,7 +7576,7 @@ fn names_of_nested_sequences_follow_their_scopes() {
         (
             "a handler that notifies itself",
             "handler h:\n    exec [\"a\"]:\n        notify: h\n\nexec [\"b\"]:\n    notify: h\n",
-            Some(("RCL2008", 1, 9)),
+            Some(("RCL2013", 3, 17)),
         ),
         (
             "an unknown handler",

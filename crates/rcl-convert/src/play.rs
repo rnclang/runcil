@@ -193,8 +193,9 @@ pub struct State {
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
-    /// The pairs of handlers whose other order is reported.
-    pub(crate) disordered: HashSet<(String, String)>,
+    /// The modules whose handlers run before those of the file, and have a
+    /// note.
+    pub(crate) mixed: HashSet<String>,
     /// The handlers that were notified and did not run yet.
     pub(crate) notified: Vec<Waiting>,
     /// The modules with `flush_handlers` before which handlers wait.
@@ -603,6 +604,8 @@ pub struct Play<'a> {
     /// The words of the values that `no_log` hides, while a task with it is
     /// converted: no line of the report and no `fail` step names one.
     pub(crate) hushed: HashSet<String>,
+    /// What the handler that is converted cannot notify: [`Known::closing`].
+    pub(crate) closing: Vec<String>,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -666,6 +669,7 @@ impl<'a> Play<'a> {
             out: out.to_owned(),
             outer: Outer::default(),
             hushed: HashSet::new(),
+            closing: Vec::new(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -1840,10 +1844,13 @@ impl<'a> Play<'a> {
                     .into(),
             );
         }
-        let notify = match node.get("notify") {
+        let mut notify = match node.get("notify") {
             Some(n) => self.notify(n)?,
             None => Vec::new(),
         };
+        if inh.handler {
+            notify.retain(|name| !self.closing.contains(name));
+        }
         let session = if !ops.iter().any(|op| op.host) {
             None
         } else if delegate {
@@ -2080,9 +2087,9 @@ impl<'a> Play<'a> {
                 });
             }
             if !notify.is_empty() && !looks {
-                self.out_of_order(&notify, line);
                 let own = notify.iter().cloned().map(Waiting::Own);
                 self.st.notified.extend(own);
+                self.order_note(line);
                 if !host {
                     return Err(format!("{} cannot notify a handler", step.head));
                 }
@@ -2218,15 +2225,10 @@ impl<'a> Play<'a> {
     pub(crate) fn handlers_for(&self, n: &Node) -> Result<Vec<String>, Reason> {
         let mut out = Vec::new();
         for name in notified_names(n)? {
-            // Of several handlers with one name, the last one counts.
-            let named = self.handlers.iter().rposition(|h| h.name == name);
-            let found: Vec<String> = self
-                .handlers
-                .iter()
-                .enumerate()
-                .filter(|(i, h)| Some(*i) == named || h.listen.contains(&name))
-                .map(|(_, h)| h.ident.clone())
-                .collect();
+            let named = |h: &&Known| h.name == name && !h.replaced;
+            let found = self.handlers.iter();
+            let found = found.filter(|h| named(h) || h.listen.contains(&name));
+            let found: Vec<String> = found.map(|h| h.ident.clone()).collect();
             if found.is_empty() {
                 return Err(format!("no handler of the play has the name {name:?}"));
             }
@@ -2236,7 +2238,7 @@ impl<'a> Play<'a> {
                 }
             }
         }
-        // Ansible runs them in the order of their definition.
+        // They run in this order.
         out.sort_by_key(|ident| self.handler_place(ident));
         Ok(out)
     }
@@ -2829,6 +2831,10 @@ impl<'a> Play<'a> {
                 .unwrap_or_else(|| "handler".into());
             let ident = self.handler_ident(&label);
             let name = name.unwrap_or_default();
+            // Of several handlers with one name, the last one counts.
+            for other in self.handlers.iter_mut().filter(|h| h.name == name) {
+                other.replaced = true;
+            }
             self.known_handlers
                 .push((name.clone(), crate::roles::shape(h)));
             self.handlers.push(Known {
@@ -2838,8 +2844,11 @@ impl<'a> Play<'a> {
                 input: self.input.clone(),
                 node: h.clone(),
                 end: nodes.get(i + 1).map_or(end, |n| n.line),
+                replaced: false,
+                closing: Vec::new(),
             });
         }
+        self.order_handlers();
     }
 
     /// Converts a handler.
@@ -2861,6 +2870,7 @@ impl<'a> Play<'a> {
         };
         self.st.scopes.push(HashMap::new());
         let hushed = self.hush(h, &inh);
+        let closing = std::mem::replace(&mut self.closing, handler.closing.clone());
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
                 let scope = self.st.scopes.pop().unwrap_or_default();
@@ -2884,6 +2894,7 @@ impl<'a> Play<'a> {
             }
         };
         self.hushed = hushed;
+        self.closing = closing;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {

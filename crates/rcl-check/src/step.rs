@@ -49,8 +49,6 @@ pub(crate) struct HandlerInfo {
     name: String,
     /// The name in the declaration.
     span: Span,
-    /// The handlers that its steps notify.
-    notifies: Vec<HandlerId>,
 }
 
 /// `concurrency` and `maxFailures` of a step.
@@ -549,12 +547,9 @@ impl<'a> Checker<'a> {
         let mut notify = Vec::new();
         let mut failed = false;
         for name in names {
-            let found = self
-                .handler_scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(&name.name).copied());
-            let Some(id) = found else {
+            let mut scopes = self.handler_scopes.iter().rev();
+            let found = scopes.find_map(|scope| Some((scope, *scope.get(&name.name)?)));
+            let Some((scope, id)) = found else {
                 self.error(
                     Code::UnknownName,
                     name.span,
@@ -563,8 +558,25 @@ impl<'a> Checker<'a> {
                 failed = true;
                 continue;
             };
-            if let Some(&current) = self.current_handler.last() {
-                self.handlers[current as usize].notifies.push(id);
+            // The handlers of a scope run in the order of their declarations,
+            // which their numbers have. One of the handlers around the step
+            // that stands behind the named one runs too late for it.
+            let late = self.current_handler.iter().copied();
+            let late = late.filter(|other| *other >= id && scope.values().any(|h| h == other));
+            if let Some(around) = late.max() {
+                let around = &self.handlers[around as usize].name;
+                let message = match *around == name.name {
+                    true => {
+                        format!("the handler {around} notifies itself, and a handler runs once")
+                    }
+                    false => format!(
+                        "the handler {around} notifies {}, which has run by then: declare {} after {around}",
+                        name.name, name.name
+                    ),
+                };
+                self.error(Code::LateNotification, name.span, message);
+                failed = true;
+                continue;
             }
             notify.push(Notify {
                 handler: id,
@@ -605,7 +617,6 @@ impl<'a> Checker<'a> {
             self.handlers.push(HandlerInfo {
                 name: name.name.clone(),
                 span: name.span,
-                notifies: Vec::new(),
             });
             scope.insert(name.name.clone(), id);
         }
@@ -651,31 +662,6 @@ impl<'a> Checker<'a> {
             });
         }
         handlers
-    }
-
-    /// Handlers that notify each other in a cycle are `RCL2008`, at the
-    /// name of the first handler in the source that is part of the cycle.
-    pub(crate) fn handler_cycles(&mut self) {
-        let reads: Vec<Vec<usize>> = self
-            .handlers
-            .iter()
-            .map(|h| h.notifies.iter().map(|&id| id as usize).collect())
-            .collect();
-        let order = crate::order::order(&reads);
-        for &cyclic in &order.cycles {
-            let component = order.component[cyclic];
-            let first = (0..self.handlers.len())
-                .filter(|&i| order.component[i] == component)
-                .min_by_key(|&i| self.handlers[i].span.start)
-                .unwrap_or(cyclic);
-            let handler = &self.handlers[first];
-            let (span, name) = (handler.span, handler.name.clone());
-            self.error(
-                Code::DependencyCycle,
-                span,
-                format!("the handler {name} notifies itself through other handlers"),
-            );
-        }
     }
 
     /// The hooks of a step, with `result` bound to the result of the

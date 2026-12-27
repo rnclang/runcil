@@ -62,10 +62,6 @@ struct Playbook {
     failures: Vec<String>,
     /// How many names were given.
     names: usize,
-    /// The handler that the last `notify` names. A later one names the same
-    /// or the next: Ansible runs handlers in the order of their definition,
-    /// and `convert` refuses another order.
-    handler: usize,
     /// The variable with the directory of the files.
     root: &'static str,
     /// Where the files of the role or the playbook stand: ``, or
@@ -298,16 +294,19 @@ impl Playbook {
             self.line(indent, &format!("when: \"{test}\""));
         }
         if self.random.once_in(4) {
-            if self.random.once_in(2) {
-                self.handler = 2;
-            }
             self.notify(indent);
         }
     }
 
     /// Notifies a handler of the playbook or, in a role, of the role.
     fn notify(&mut self, indent: usize) {
-        let text = format!("notify: {} {}", self.handlers(), self.handler);
+        let names = self.handlers();
+        let first = 1 + self.random.below(3);
+        let second = 1 + self.random.below(3);
+        let text = match first == second {
+            true => format!("notify: {names} {first}"),
+            false => format!("notify: [{names} {first}, {names} {second}]"),
+        };
         self.line(indent, &text);
     }
 
@@ -319,13 +318,19 @@ impl Playbook {
         }
     }
 
-    /// The two handlers of the playbook or of the role.
-    fn two_handlers(&mut self, indent: usize) {
-        for number in 1..=2 {
+    /// The three handlers of the playbook or of the role. The first one can
+    /// notify the last.
+    fn three_handlers(&mut self, indent: usize) {
+        let more = self.random.once_in(3);
+        for number in 1..=3 {
             let name = format!("{} {number}", self.handlers());
             self.line(indent, &format!("- name: {name}"));
             let call = name.replace(' ', "-");
             self.line(indent + 2, &format!("command: note {call}"));
+            if more && number == 1 {
+                let last = format!("notify: {} 3", self.handlers());
+                self.line(indent + 2, &last);
+            }
         }
     }
 
@@ -521,7 +526,7 @@ impl Playbook {
             self.task(0, 1);
         }
         let tasks = std::mem::take(&mut self.out);
-        self.two_handlers(0);
+        self.three_handlers(0);
         let handlers = std::mem::replace(&mut self.out, out);
         for (part, text) in [
             ("defaults", defaults),
@@ -531,7 +536,6 @@ impl Playbook {
             let file = format!("roles/part/{part}/main.yml");
             self.files.push((file, text));
         }
-        self.handler = 1;
         (self.root, self.dir) = ("root", "");
         self.back_to(&scope);
         self.line(2, "roles:");
@@ -586,7 +590,6 @@ fn playbook(seed: u64) -> (String, Vec<(String, String)>) {
         outputs: Vec::new(),
         failures: Vec::new(),
         names: 0,
-        handler: 1,
         root: "root",
         dir: "",
         files: Vec::new(),
@@ -598,7 +601,7 @@ fn playbook(seed: u64) -> (String, Vec<(String, String)>) {
     p.declare(2);
     p.line(4, &format!("root: /srv/random/{seed}"));
     p.line(2, "handlers:");
-    p.two_handlers(4);
+    p.three_handlers(4);
     // The tasks before the roles.
     p.line(2, "pre_tasks:");
     p.line(4, "- name: the directory");

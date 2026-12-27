@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 7a6d5f99b5ad. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 9710d2e3772e. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;

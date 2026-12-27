@@ -2164,7 +2164,7 @@ impl Play<'_> {
     }
 
     /// A file of tasks. Its includes look for files where `find_tasks` does.
-    fn load_tasks(&self, path: &Path) -> Option<(Input, Node)> {
+    pub(crate) fn load_tasks(&self, path: &Path) -> Option<(Input, Node)> {
         let mut dirs: Vec<PathBuf> = self.tasks_dir.iter().cloned().collect();
         dirs.push(self.dir.clone());
         self.project.load_tasks(path, &dirs)
@@ -2172,7 +2172,7 @@ impl Play<'_> {
 
     /// The file of tasks `name`: next to the file that includes it, among the
     /// tasks of the role, or next to the playbook.
-    fn find_tasks(&self, name: &str) -> Option<PathBuf> {
+    pub(crate) fn find_tasks(&self, name: &str) -> Option<PathBuf> {
         let rel = Path::new(name);
         if rel.is_absolute() {
             return None;
@@ -2716,6 +2716,7 @@ impl Play<'_> {
                 );
             } else if !inh.handler {
                 self.st.notified.push(Waiting::Included(what));
+                self.order_note(line);
             }
         }
         if forward {
