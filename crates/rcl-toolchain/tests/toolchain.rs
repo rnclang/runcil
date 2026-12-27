@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -447,6 +447,14 @@ type Reply = fn(usize, &[u8], &mut TcpStream);
 fn a_broken_download_starts_again_and_a_dead_one_ends() {
     let archives = Temp::new("network-archives");
     write_archives(&archives.0);
+    // A fixed sleep can end before a delayed client even starts its
+    // next read. Keep the connection idle until the client closes it.
+    // The server timeout bounds the test if the client never gives up.
+    fn idle(to: &mut TcpStream) {
+        to.set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("bound the idle connection");
+        let _ = to.read(&mut [0]);
+    }
     fn half(body: &[u8]) -> Vec<u8> {
         [&head(body.len()), &body[..body.len() / 2]].concat()
     }
@@ -480,7 +488,7 @@ fn a_broken_download_starts_again_and_a_dead_one_ends() {
             200,
             |_, body, to| {
                 let _ = to.write_all(&half(body));
-                std::thread::sleep(Duration::from_millis(600));
+                idle(to);
             },
             3,
             Some("the server sent nothing for 0.2 s (3 attempts)"),
@@ -488,7 +496,7 @@ fn a_broken_download_starts_again_and_a_dead_one_ends() {
         (
             "no answer at all",
             200,
-            |_, _, _| std::thread::sleep(Duration::from_millis(600)),
+            |_, _, to| idle(to),
             3,
             Some("the server sent nothing for 0.2 s (3 attempts)"),
         ),
