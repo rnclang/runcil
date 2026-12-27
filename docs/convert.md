@@ -659,7 +659,8 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `default(d)` | the default of the parameter, else `x ?? d`. `default(d, true)` becomes `x if x != "" else d` |
 | `default(omit)` | the option gets a value that can be missing, such as `item.mode`, or `args.mode` for a parameter. A text for `groups` is split at its commas |
 | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `length` | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `len`. `split` needs its separator. `lower` and `upper` change only the letters of ASCII: a note says so, and a text of the playbook with another letter that Ansible would change is reported |
-| `list` | the list itself. A text or a mapping is reported |
+| `list` | The list itself, or the keys of a mapping as for `x.keys() \| list`. A text is reported |
+| `x.keys() \| list` | A list of string keys in input order for a fixed mapping. Repeating a key keeps its first position. For a map supplied at run time, `keys(x)` returns the keys in sorted order and the converter writes a note. Non-string keys and records with varying keys or order are reported |
 | `first`, `last` | `x[0]` and `x[len(x) - 1]`, which fail for an empty list as in Ansible. `last \| default(d)` becomes `last(x) ?? d`. After `split` it is `last(...) ?? ""`, because that list has an element |
 | `int` | `parse[int](x)`. It fails for a text that is no number, where Jinja2 gives 0, for `24.04`, where it gives 24, and for a number between spaces |
 | `string` | an insertion |

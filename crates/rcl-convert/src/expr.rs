@@ -2208,6 +2208,60 @@ impl Play<'_> {
         })
     }
 
+    /// Materialize a list of mapping keys only where a list is requested.
+    /// A keys view on its own and the characters of a text stay reported.
+    fn as_list(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
+        let keys = if let Expr::Call(f, args) = e
+            && let Expr::Attr(base, name) = f.as_ref()
+            && name == "keys"
+            && args == &Args::default()
+        {
+            Some(base.as_ref())
+        } else {
+            None
+        };
+        let value = match keys {
+            // A caller can supply a mapping whose values the play never
+            // reads. Keep the order of a literal by leaving its type open.
+            Some(base @ Expr::Name(_)) => {
+                self.expr(base, Some(&Ty::Map(Box::new(Ty::Any))), line)?
+            }
+            Some(base) => self.expr(base, None, line)?,
+            None => self.expr(e, want, line)?,
+        }
+        .present()?;
+        match &value.ty {
+            Ty::List(_) | Ty::Empty if keys.is_none() => Ok(value),
+            Ty::Map(_) => {
+                self.note_key_order(&value, line);
+                Ok(Typed {
+                    secret: value.secret,
+                    ..Typed::new(format!("keys({})", value.code), Ty::strings(), level::ATOM)
+                })
+            }
+            Ty::Record(fields) => {
+                if !value.given.others.is_empty() {
+                    return Err(NON_STRING_KEY.into());
+                }
+                let names = value
+                    .given
+                    .keys()
+                    .ok_or("the order of the mapping keys can vary")?;
+                if fields.iter().any(|f| f.optional) {
+                    return Err("the keys of the mapping can vary".into());
+                }
+                // Overwriting an existing key keeps its first position.
+                let mut seen = std::collections::HashSet::new();
+                let names = names.filter(|name| seen.insert(*name));
+                let mut list = self.list_of(names.map(Typed::text).collect(), "key")?;
+                list.secret = value.secret;
+                Ok(list)
+            }
+            _ if keys.is_some() => Err("keys() needs a mapping".into()),
+            _ => Err("the filter list is converted only for a list or a mapping".into()),
+        }
+    }
+
     pub(crate) fn filter(
         &mut self,
         e: &Expr,
@@ -2285,14 +2339,7 @@ impl Play<'_> {
                 choice(&test, then, other)
                     .ok_or_else(|| "the two values of ternary have different types".into())
             }
-            // A list stays as it is. Jinja2 splits a text into its characters.
-            ("list", 0) => {
-                let t = self.expr(e, want.or(list), line)?.present()?;
-                match t.ty {
-                    Ty::List(_) | Ty::Empty => Ok(t),
-                    _ => Err("the filter list is converted only for a list".into()),
-                }
-            }
+            ("list", 0) => self.as_list(e, want.or(list), line),
             ("join", 0 | 1) => {
                 let t = self.expr(e, list, line)?.present()?;
                 let separator = match args.list.first() {
