@@ -185,6 +185,13 @@ runcil lint .
 In a CI job, `runcil fmt --check .` prints the files that are not in their
 canonical layout and ends with 1.
 
+When replacing a source file, `fmt` keeps its owner, group, permissions
+and access control list. It copies user extended attributes on Linux
+and uses the system copy operation for extended attributes on macOS.
+If copying this metadata fails, the original stays in place. Linux
+security labels and capabilities are outside this guarantee. A file
+with several hard links is updated in place so every name stays valid.
+
 ### Many machines
 
 An inventory names the hosts. A parameter takes its value from the command
