@@ -1100,7 +1100,7 @@ const ROWS: &[Row] = &[
             "notify: [rebuild, restart]",
             "handler rebuild:\n    exec \"run rebuild\":\n        title: \"rebuild\"\n        policy:\n            changedWhen: true\n        notify: restart\n\nhandler restart:\n",
             "        title: \"restart\"\n\nhandler verify:\n",
-            "a.yml:10: note: the handler restart stands behind rebuild, which notifies it, and runs once",
+            "a.yml:10: note: the handler restart stands behind rebuild, which notifies it, and runs once: Ansible runs it before rebuild too if a task notifies it. The handlers between them run after both\n",
         ],
         lacks: &["not converted"],
     },
@@ -1117,6 +1117,27 @@ const ROWS: &[Row] = &[
             "    handler two_2:\n        exec \"run two\"",
         ],
         lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler whose file of tasks notifies one before it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: a\n      notify: [one, two]\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      include_tasks: more.yml\n",
+            ),
+            (
+                "more.yml",
+                "- include_tasks: last.yml\n- include_tasks: more.yml\n  when: false\n",
+            ),
+            ("last.yml", "- command: run two\n  notify: one\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "notify: [two, one]",
+            "note: the handler one stands behind two, which notifies it",
+        ],
+        lacks: &[],
     },
     Row {
         name: "handlers that notify each other",

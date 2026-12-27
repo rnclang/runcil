@@ -3,6 +3,7 @@
 //! does the same: they run when the group ends.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::play::{Binding, Inherit, Input, Play, Reason};
 use crate::source::{self, Group, Handler, Item, Prop, Value};
@@ -441,11 +442,15 @@ impl Play<'_> {
                             "the handler {own} notifies {to}, which has run by then, because they notify each other: put them into one handler. The notification is left out"
                         ),
                     );
-                } else if list.iter().position(|h| h.ident == *to) < Some(from) {
+                } else if let Some(first) = list[..from].iter().position(|h| h.ident == *to) {
+                    let between = match from - first {
+                        1 => "",
+                        _ => ". The handlers between them run after both",
+                    };
                     self.note(
                         line,
                         format!(
-                            "the handler {to} stands behind {own}, which notifies it, and runs once: Ansible runs it before {own} too if a task notifies it"
+                            "the handler {to} stands behind {own}, which notifies it, and runs once: Ansible runs it before {own} too if a task notifies it{between}"
                         ),
                     );
                 }
@@ -498,16 +503,35 @@ impl Play<'_> {
         all.filter(|i| found.contains(i)).collect()
     }
 
-    /// The handlers that the task, or the tasks of a block, name in `notify`.
+    /// The handlers that the task, or the tasks of a block or of a file that it
+    /// includes, name in `notify`.
     pub(crate) fn notified_by(&self, node: &Node) -> Vec<String> {
+        let mut out = Vec::new();
+        self.add_notified(node, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// `files` has the files that were read, so an include of itself ends.
+    fn add_notified(&self, node: &Node, files: &mut Vec<PathBuf>, out: &mut Vec<String>) {
+        if let Some(tasks) = node.items() {
+            tasks.iter().for_each(|t| self.add_notified(t, files, out));
+            return;
+        }
         let own = node.get("notify").and_then(|n| self.handlers_for(n).ok());
-        let mut out = own.unwrap_or_default();
+        out.extend(own.unwrap_or_default());
         for part in ["block", "rescue", "always"] {
-            for task in node.get(part).and_then(Node::items).unwrap_or_default() {
-                out.extend(self.notified_by(task));
+            if let Some(tasks) = node.get(part) {
+                self.add_notified(tasks, files, out);
             }
         }
-        out
+        for name in crate::roles::includes(node) {
+            let path = self.find_tasks(&name).filter(|p| !files.contains(p));
+            let Some(path) = path else { continue };
+            files.push(path.clone());
+            if let Some((_, tasks)) = self.load_tasks(&path) {
+                self.add_notified(&tasks, files, out);
+            }
+        }
     }
 
     /// Converts the handlers with these names of the scenario.
