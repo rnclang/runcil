@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::model::{DefaultValue, Document, Output, Parameter};
+use super::model::{DefaultValue, Document, Handler, Output, Parameter};
 
 pub(super) fn render(document: &Document) -> String {
     let names = document.template_names();
@@ -44,10 +44,12 @@ pub(super) fn render(document: &Document) -> String {
             }
             out.push('\n');
         }
+        handlers(&mut out, &entry.handlers);
         for operation in &entry.operations {
             let doc = operation.doc.as_deref();
             heading(&mut out, "###", &operation.id, &operation.name, doc);
             signature(&mut out, &operation.params, operation.output.as_ref());
+            handlers(&mut out, &operation.handlers);
         }
     }
     for t in &document.templates {
@@ -61,6 +63,22 @@ pub(super) fn render(document: &Document) -> String {
         signature(&mut out, &t.params, Some(&t.output));
     }
     out
+}
+
+fn handlers(out: &mut String, list: &[Handler]) {
+    if list.is_empty() {
+        return;
+    }
+    out.push_str("\n| Handler | Defined in | Description |\n| --- | --- | --- |\n");
+    for handler in list {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} |",
+            code(&handler.name),
+            code(&handler.path),
+            handler.doc.as_deref().map_or_else(|| "—".to_owned(), prose)
+        );
+    }
 }
 
 fn heading(out: &mut String, level: &str, id: &str, title: &str, doc: Option<&str>) {

@@ -246,6 +246,7 @@ pub fn check_project_with(
     let mut interfaces: Vec<Option<Rc<Interface>>> = vec![None; modules.len()];
     let mut origins = HashMap::new();
     let mut scenarios = Vec::new();
+    let mut handler_docs = HashMap::new();
     // What each scenario needs of the profiles of its invocations.
     let mut uses = Vec::new();
     let mut entry_uses = Uses::default();
@@ -360,6 +361,8 @@ pub fn check_project_with(
         diags.append(&mut checker.diags);
         if i == 0 {
             entry_uses = std::mem::take(&mut checker.uses);
+        } else {
+            handler_docs.extend(checker.handler_docs.drain());
         }
         if let Some(scenario) = scenario.filter(|_| diags.is_empty()) {
             let mut checked = checker.finish(scenario, tests, &parameters);
@@ -395,6 +398,7 @@ pub fn check_project_with(
     checked.plan.files.retain(|name| seen.insert(name.clone()));
     checked.plan.templates = templates;
     checked.plan.modules = scenarios;
+    checked.handler_docs.extend(handler_docs);
     checked.plan.resources = modules
         .iter()
         .flat_map(|m| m.resources.iter().cloned())

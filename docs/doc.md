@@ -5,8 +5,9 @@ one HTML page.
 
 Use whole lines that start with `##` to describe a file or declaration.
 Leave a blank line after the file description unless it ends the file.
-For a parameter, a template or an operation that the file declares, put
+For a parameter, a template, a handler or a declared operation, put
 the comment immediately above it at the same indentation.
+If the declaration has annotations, put the comment above the first one.
 `runcil fmt` keeps unrelated descriptions separate when it aligns a block.
 
 ```rcl
@@ -35,6 +36,19 @@ operations and public template signatures. A template used through two
 aliases appears once.
 See the [example with an imported template](design/doc/project/reference.md)
 and its [version 1 JSON](design/doc/project/reference.json).
+
+Each scenario and declared operation lists the handlers it can run at
+its end or pass to its caller. For example, if a call defers a database
+reload with `deferHandlers: true`, the reload appears before the caller's
+own handlers. The list follows nested calls and groups that pass handlers
+on. It skips handlers that run inside a child scope. Review comments in
+those imported files before sharing a reference.
+
+The list includes every branch of a `match`. It shows each declaration
+at its first occurrence, even if a run can invoke it several times or
+skip it entirely. Two groups can declare handlers with the same name.
+In JSON the optional `handlers` array gives the defining `path`, the
+`name` and any `doc` for each one.
 
 Choose `--format html` for a single offline page. The contents link to
 files, operations and template signatures. The first link lets keyboard users skip

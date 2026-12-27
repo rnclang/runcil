@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rcl_check::Checked;
-use rcl_plan::Plan;
+use rcl_plan::{Plan, Scenario, Step};
 use rcl_project::Project;
 use rcl_syntax::{
     Parsed,
@@ -44,6 +44,8 @@ pub(super) struct Entry {
     /// The operations that the file declares.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Operation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handlers: Vec<Handler>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
 }
@@ -55,8 +57,58 @@ pub(super) struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     pub params: Vec<Parameter>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handlers: Vec<Handler>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Handler {
+    pub path: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+}
+
+/// Visit each deferred module once per list, even in a diamond of imports.
+/// A pending slice ends with the declarations of its scope. Neither hooks
+/// nor the steps of handlers can give handlers to the enclosing scope.
+fn handlers(project: &Project, checked: &Checked, scenario: &Scenario) -> Vec<Handler> {
+    let mut list = Vec::new();
+    let mut visited = HashSet::new();
+    let mut pending = vec![(scenario.steps.as_slice(), scenario.handlers.as_slice())];
+    while let Some((steps, own)) = pending.pop() {
+        let Some((step, rest)) = steps.split_first() else {
+            list.extend(own.iter().map(|h| Handler {
+                path: project.shown(&h.at.file),
+                name: h.name.clone(),
+                doc: checked.handler_docs.get(&h.at).cloned(),
+            }));
+            continue;
+        };
+        pending.push((rest, own));
+        match step {
+            Step::Operation(op) if op.defer_handlers => {
+                if let Some(call) = &op.module
+                    && visited.insert(call.module)
+                {
+                    let child = &checked.plan.modules[call.module as usize].scenario;
+                    pending.push((&child.steps, &child.handlers));
+                }
+            }
+            Step::Group(group) if group.defer_handlers => {
+                pending.push((&group.steps.steps, &group.steps.handlers));
+            }
+            Step::Match(_) => {
+                for case in step.sequences().into_iter().rev() {
+                    pending.push((&case.steps, &case.handlers));
+                }
+            }
+            _ => {}
+        }
+    }
+    list
 }
 
 #[derive(Serialize)]
@@ -283,6 +335,7 @@ impl Selection {
                         .map_or(operation.header, |d| d.span),
                 ),
                 params: signature.parameters(&facts.parameters)?,
+                handlers: handlers(project, checked, &module.scenario),
                 output: returned(module.scenario.output.as_ref())?,
                 id,
             });
@@ -322,6 +375,7 @@ impl Selection {
                 imports,
                 tags: rcl_check::tags_of(&source.file).into_iter().collect(),
                 operations,
+                handlers: handlers(project, checked, &plan.scenario),
                 output,
             },
         );

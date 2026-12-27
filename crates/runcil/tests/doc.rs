@@ -626,3 +626,89 @@ fn formatting_preserves_the_public_document() {
         );
     }
 }
+
+#[test]
+fn the_reference_lists_only_handlers_that_can_reach_the_caller() {
+    let p = Project::new("deferred");
+    p.put(
+        "db.rcl",
+        r#"## Reload <db> | now.
+@build: true
+handler reload:
+    message "private body"
+
+@build: false
+handler removed:
+    message "not selected"
+
+message "configure"
+"#,
+    );
+    p.put(
+        "main.rcl",
+        r#"import "./db.rcl"
+
+operation deploy:
+    ## Check the app.
+    handler verify:
+        message "private body"
+
+    db:
+        deferHandlers: true
+
+handler finish:
+    message "private body"
+
+deploy:
+    deferHandlers: true
+
+deploy:
+    deferHandlers: true
+
+group "local":
+    ## Never publish this.
+    handler internal:
+        message "private body"
+    steps:
+        message "local"
+"#,
+    );
+
+    let render = |format| {
+        let text = p.text(&["--format", format, "main.rcl"]);
+        for absent in [
+            "private body",
+            "Never publish",
+            "internal",
+            "removed",
+            p.0.to_str().unwrap(),
+        ] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
+        text
+    };
+    let doc: Value = serde_json::from_str(&render("json")).unwrap();
+    let entry = &doc["entries"][0];
+    let expected = serde_json::json!([
+        {"path":"db.rcl","name":"reload","doc":"Reload <db> | now."},
+        {"path":"main.rcl","name":"verify","doc":"Check the app."},
+        {"path":"main.rcl","name":"finish"}
+    ]);
+    assert_eq!(entry["handlers"], expected);
+    assert_eq!(
+        entry["operations"][0]["handlers"].as_array().unwrap(),
+        &expected.as_array().unwrap()[..2]
+    );
+
+    for (format, escaped) in [
+        ("md", "Reload &#60;db&#62; &#124; now."),
+        ("html", "Reload &lt;db&gt; | now."),
+    ] {
+        let text = render(format);
+        assert_eq!(text.matches(escaped).count(), 2, "{text}");
+        assert_eq!(text.matches("Check the app.").count(), 2, "{text}");
+        assert!(text.find(escaped).unwrap() < text.find("Check the app.").unwrap());
+        assert!(text.find("Check the app.").unwrap() < text.find("finish").unwrap());
+        assert!(!text.contains("<db>"), "{text}");
+    }
+}
