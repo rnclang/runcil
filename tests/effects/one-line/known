@@ -1,0 +1,6 @@
+# A value with a line break beside other text is an error: docs/convert.md,
+# "Templates"
+runcil,direct 1 outcome
+runcil,direct 1 /srv/app.service: exists
+runcil,direct 2 outcome
+runcil,direct 2 /srv/app.service: exists

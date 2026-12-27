@@ -2,11 +2,11 @@ x:
     a
 b
     - name: x
-      text: l1
+      l1
 l2
       port: 80
     - name: y
-      text: l1
+      l1
 l2
       port: 80
   a

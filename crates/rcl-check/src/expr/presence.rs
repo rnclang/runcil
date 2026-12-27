@@ -55,7 +55,9 @@ impl Checker<'_> {
             }
             ExprKind::Missing => Presence::Optional,
             ExprKind::Narrow { present: true, .. } => Presence::Present,
-            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => self.presence(value),
+            ExprKind::Narrow { value, .. }
+            | ExprKind::Widen { value }
+            | ExprKind::Line { text: value } => self.presence(value),
             _ => Presence::Present,
         }
     }

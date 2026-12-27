@@ -1004,6 +1004,24 @@ impl<'a> Gen<'a> {
                 let p = self.base(body, base)?;
                 self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
             }
+            ExprKind::Line { text } => {
+                let t = self.temp(body);
+                self.eval(body, text, &t)?;
+                let is_absent = self.absent(body, &t)?;
+                let absent = body.name("absent");
+                let check = body.name("line");
+                let done = body.name("done");
+                body.line(&format!("br i1 {is_absent}, label {absent}, label {check}"));
+                // An absent value goes to the operator that waits for it.
+                body.block(&absent);
+                self.call(body, "rcl_v_copy", &[&t, dest])?;
+                body.line(&format!("br label {done}"));
+                body.block(&check);
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(body, "rcl_one_line", &["%ctx", &pos, &t, dest])?;
+                body.line(&format!("br label {done}"));
+                body.block(&done);
+            }
             ExprKind::Neg { operand } => {
                 let t = self.temp(body);
                 self.eval(body, operand, &t)?;

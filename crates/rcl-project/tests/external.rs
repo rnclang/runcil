@@ -180,6 +180,30 @@ output: render(boxLabel)
     assert_eq!(errors[0].code.to_string(), "RCL2001");
 }
 
+/// An insertion beside other text takes one line only. A default of another
+/// file that stands at the offset of the insertion takes every text.
+#[test]
+fn a_default_at_the_offset_of_an_insertion_can_have_lines() {
+    let source = r#"type Box[T]:
+    value: T
+    note: string = "a\nb"
+template label:
+    param nameab: string
+    source: "./label.rclt"
+output: render(label, "x")
+"#;
+    let start = source.find(r#""a\nb""#).unwrap();
+    let body = format!(
+        "{}$(nameab) $(json.decode[Box[int]](\"{{}}\").value)",
+        "x".repeat(start - 2)
+    );
+    assert_eq!(body.find("nameab"), Some(start));
+    let plan = check(source, &[("label.rclt", &body)]).unwrap().plan;
+    plan.validate().unwrap();
+    let text = serde_json::to_string(&plan.templates[0].body).unwrap();
+    assert_eq!(text.matches(r#""kind":"line""#).count(), 1, "{text}");
+}
+
 #[test]
 fn an_external_file_is_protected_as_a_build_input() {
     let source = "template a:\n    source: \"./body.rclt\"\noutput: render(a)\n";

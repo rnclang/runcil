@@ -67,6 +67,15 @@ impl Type {
         Type::Map(Box::new(value))
     }
 
+    /// Whether this is `string` or `string?`.
+    pub fn is_text(&self) -> bool {
+        match self {
+            Type::String => true,
+            Type::Nullable(inner) => **inner == Type::String,
+            _ => false,
+        }
+    }
+
     /// `inner?`.
     pub fn nullable(inner: Type) -> Type {
         Type::Nullable(Box::new(inner))
