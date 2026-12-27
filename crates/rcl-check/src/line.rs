@@ -123,6 +123,30 @@ impl Joined<'_> {
         }
         part(self.separator, dollar, beside[self.items.len()], out);
     }
+
+    /// What [`edge`] says about the text that the call gives.
+    fn edge(&self, backward: bool) -> Option<bool> {
+        let mut order: Vec<&ast::Expr> = Vec::new();
+        for item in &self.items {
+            order.extend([*item, self.separator]);
+        }
+        if self.repeated {
+            // There can be one element, several, or none.
+            let found = order.into_iter().find_map(|e| edge(e, backward));
+            return found.filter(|text| *text);
+        }
+        order.pop();
+        nearest(&order, backward, |e, backward| edge(e, backward))
+    }
+}
+
+/// The first answer of `edge` from the end of the items, or from their start.
+fn nearest<T>(items: &[T], backward: bool, edge: fn(&T, bool) -> Option<bool>) -> Option<bool> {
+    if backward {
+        items.iter().rev().find_map(|item| edge(item, true))
+    } else {
+        items.iter().find_map(|item| edge(item, false))
+    }
 }
 
 /// The parts of a call of `join`, also as a stage of a pipeline, if the
@@ -174,8 +198,7 @@ fn edge(expr: &ast::Expr, backward: bool) -> Option<bool> {
         _ => None,
     };
     match ungroup(expr) {
-        ast::Expr::Str(literal) if backward => other_text(literal.pieces.iter().rev(), true),
-        ast::Expr::Str(literal) => other_text(literal.pieces.iter(), false),
+        ast::Expr::Str(literal) => nearest(&literal.pieces, backward, piece_edge),
         ast::Expr::Conditional {
             value, fallback, ..
         } => both(edge(value, backward), edge(fallback, backward)),
@@ -204,7 +227,7 @@ fn edge(expr: &ast::Expr, backward: bool) -> Option<bool> {
             };
             edge(near, backward).or_else(|| edge(far, backward))
         }
-        _ => None,
+        other => joined(other)?.edge(backward),
     }
 }
 
@@ -214,12 +237,20 @@ fn mark(value: Span, dollar: Span, beside: Beside, out: &mut HashMap<Span, Span>
     }
 }
 
-fn pieces(pieces: &[Piece], beside: Beside, out: &mut HashMap<Span, Span>) {
-    for (i, piece) in pieces.iter().enumerate() {
+fn pieces(pieces: &[Piece], around: Beside, out: &mut HashMap<Span, Span>) {
+    let mut after = vec![None; pieces.len()];
+    let mut next = None;
+    for (piece, after) in pieces.iter().zip(&mut after).rev() {
+        *after = next;
+        next = piece_edge(piece, false).or(next);
+    }
+    let mut before = None;
+    for (piece, after) in pieces.iter().zip(after) {
         let beside = Beside {
-            before: other_text(pieces[..i].iter().rev(), true).unwrap_or(beside.before),
-            after: other_text(pieces[i + 1..].iter(), false).unwrap_or(beside.after),
+            before: before.unwrap_or(around.before),
+            after: after.unwrap_or(around.after),
         };
+        before = piece_edge(piece, true).or(before);
         match piece {
             Piece::Name(id) => {
                 let dollar = Span {
@@ -234,24 +265,22 @@ fn pieces(pieces: &[Piece], beside: Beside, out: &mut HashMap<Span, Span>) {
     }
 }
 
-/// Whether the line goes on with anything but spaces in the pieces, which
-/// start at the insertion. `None` if they end before the line does.
-fn other_text<'a>(pieces: impl Iterator<Item = &'a Piece>, backward: bool) -> Option<bool> {
+/// Whether the line of a piece has anything but spaces at its end, or at its
+/// start. `None` if the piece has only spaces.
+fn piece_edge(piece: &Piece, backward: bool) -> Option<bool> {
     let end = |c: char| match c {
         ' ' => None,
         '\n' => Some(false),
         _ => Some(true),
     };
-    pieces
-        .map(|piece| match piece {
-            Piece::Text { text, .. } if backward => text.chars().rev().find_map(end),
-            Piece::Text { text, .. } => text.chars().find_map(end),
-            Piece::Escape { ch, .. } => end(*ch),
-            Piece::Name(_) | Piece::Insert { .. } => Some(true),
-            // Fragments have lines of their own.
-            Piece::Fragments { .. } => Some(false),
-        })
-        .find_map(|found| found)
+    match piece {
+        Piece::Text { text, .. } if backward => text.chars().rev().find_map(end),
+        Piece::Text { text, .. } => text.chars().find_map(end),
+        Piece::Escape { ch, .. } => end(*ch),
+        Piece::Name(_) | Piece::Insert { .. } => Some(true),
+        // Fragments have lines of their own.
+        Piece::Fragments { .. } => Some(false),
+    }
 }
 
 impl Checker<'_> {

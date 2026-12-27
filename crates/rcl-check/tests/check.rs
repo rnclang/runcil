@@ -1571,7 +1571,7 @@ fn an_insertion_beside_other_text_takes_one_line() {
     }
     // Each row: the lines of the text, and the dollar signs of the insertions
     // that are checked. The text starts at line 8 and column 9.
-    let rows: [(&str, &[(u32, u32)]); 43] = [
+    let rows: [(&str, &[(u32, u32)]); 49] = [
         ("$a", &[]),
         ("  $(a)  ", &[]),
         ("x\n$a\ny", &[]),
@@ -1613,6 +1613,16 @@ fn an_insertion_beside_other_text_takes_one_line() {
         ("$(join([\"\\nx\", b, a], \"\"))", &[(8, 9), (8, 9)]),
         ("$(join([a], \"x\"))", &[]),
         ("x$(join([a, b], \"\\n\"))", &[(8, 10)]),
+        // The text of a call inside of another one, and beside a value.
+        ("$(a + join([\"=\"], \"\"))", &[(8, 9)]),
+        ("$(join([\"=\"], \"\") + a)", &[(8, 9)]),
+        ("$(a + join([\"\\n\"], \"\"))", &[]),
+        ("$(join([a, join([\"=\"], \"\")], \"\"))", &[(8, 9)]),
+        (
+            "$(a + join([\"=$b\" for i in [n]], \"\"))",
+            &[(8, 9), (8, 23)],
+        ),
+        ("$(a + join([\"\\n=\" for i in [n]], \"-\"))", &[]),
         // The names of the arguments.
         ("$(join(items: [\"k=$a\"], separator: \"\"))", &[(8, 27)]),
         (

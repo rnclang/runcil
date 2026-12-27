@@ -782,8 +782,10 @@ mod tests {
             r#"{"event":"end","status":"failed","error":{"code":"RCL5101","at":"m.rcl:7:1"}}"#,
             "\n"
         );
-        assert_eq!(of_program(1, events), Ok("failed Two".into()));
-        for status in [2, 3, 6, 124] {
+        for status in [1, 3] {
+            assert_eq!(of_program(status, events), Ok("failed Two".into()));
+        }
+        for status in [2, 6, 124] {
             assert!(of_program(status, events).is_err());
         }
     }
