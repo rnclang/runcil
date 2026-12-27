@@ -62,6 +62,20 @@ fn short_forms_give_the_paths_of_their_expanded_forms() {
     }
 }
 
+/// A property whose value is a name or a word has a path too.
+#[test]
+fn the_properties_about_handlers_have_paths() {
+    let source = "handler restart:\n    message \"restart\"\n\n\
+                  exec \"make\":\n    notify: [restart]\n\n\
+                  @[deferHandlers]: true\ngroup \"Deploy\":\n    steps:\n        exec \"make\"\n";
+    let owners = paths(source);
+    let has = |path: &str| {
+        let mut all = owners.iter().flat_map(|(_, paths)| paths);
+        all.any(|p| p == path)
+    };
+    assert!(has("notify") && has("deferHandlers"), "{owners:?}");
+}
+
 /// The advice of `findings` on `source` with the fixture rules `rules`.
 fn advice(source: &str, rules: &[&str], findings: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());

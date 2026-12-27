@@ -48,6 +48,7 @@ fn group_prefix(property: &Property) -> bool {
         | Property::Each(_)
         | Property::Limit { .. }
         | Property::Output(_)
+        | Property::DeferHandlers { .. }
         | Property::Hook { .. } => true,
         Property::Fields { name, fields, .. } => {
             name.name == "policy" || (name.name == "outputs" && !fields.dotted)
@@ -511,7 +512,8 @@ impl Parser<'_> {
                 self.bump();
                 self.prefix_hook(open, token, Hook::Always)
             }
-            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify" | "sensitive" => {
+            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify"
+            | "deferHandlers" | "sensitive" => {
                 self.bump();
                 self.prefix_line(open, token)
             }

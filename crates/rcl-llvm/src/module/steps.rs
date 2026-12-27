@@ -1077,6 +1077,9 @@ impl<'a> Gen<'a> {
             })?;
             props.push(self.prop("notify", &notify.at, Word::Null, Word::Ptr(seq))?);
         }
+        if op.defer_handlers {
+            props.push(self.prop("deferHandlers", &op.at, Word::Null, Word::Null)?);
+        }
         self.frames.pop();
         let table = self.name("args");
         let (args, arg_count) = self.array(&table, "rcl_arg", &args)?;
@@ -1139,6 +1142,9 @@ impl<'a> Gen<'a> {
             props.push(self.session_prop("on", &on.at, Some(on.session))?);
         }
         props.push(steps);
+        if group.defer_handlers {
+            props.push(self.prop("deferHandlers", &group.at, Word::Null, Word::Null)?);
+        }
         self.hooks(group.hooks.as_ref(), &mut props)?;
         self.frames.pop();
         let (props, prop_count) = self.props(&props)?;

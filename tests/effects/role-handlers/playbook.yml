@@ -1,0 +1,37 @@
+# When the handlers of roles run: after the tasks of the play, once, in the order
+# of the roles, and before post_tasks. A failure that rescue catches does not
+# lose the handler of a role in the block.
+- name: Roles with handlers
+  hosts: all
+  gather_facts: false
+  pre_tasks:
+    - name: Say that it begins
+      command: note begin
+  roles:
+    - proxy
+    - role: site
+      site_name: shop
+  tasks:
+    - name: Write a certificate that the proxy names
+      copy:
+        dest: /srv/roles/certificate
+        content: "certificate\n"
+      notify: tell about the certificate
+    - name: Try an installation that fails
+      block:
+        - name: Install the part that works
+          include_role:
+            name: part
+        - name: Fail
+          command: "false"
+      rescue:
+        - name: Go on
+          command: note rescued
+    - name: Say that the tasks end
+      command: note tasks-end
+  post_tasks:
+    - name: Say that it ends
+      command: note end
+  handlers:
+    - name: tell about the certificate
+      command: note certificate

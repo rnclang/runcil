@@ -1,5 +1,5 @@
-# Two roles with defaults, handlers and an included file of tasks. A handler of
-# a role runs at the end of the play in Ansible.
+# Two roles with defaults, handlers and an included file of tasks. The handlers
+# run before post_tasks.
 - name: Install two services
   hosts: all
   gather_facts: false

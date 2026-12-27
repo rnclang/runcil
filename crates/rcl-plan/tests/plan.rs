@@ -105,6 +105,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         private: false,
         output: None,
         notify: Vec::new(),
+        defer_handlers: false,
         hooks: None,
         module: None,
     }
@@ -1147,6 +1148,7 @@ fn group_on_a_session() -> Plan {
             handlers: Vec::new(),
             output: None,
         },
+        defer_handlers: false,
         hooks: Some(Hooks {
             result: None,
             on_failure: None,

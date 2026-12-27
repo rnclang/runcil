@@ -297,13 +297,35 @@ impl Playbook {
             let test = self.test();
             self.line(indent, &format!("when: \"{test}\""));
         }
-        // The handlers of the playbook. A role does not name them.
-        if self.dir.is_empty() && self.random.once_in(4) {
+        if self.random.once_in(4) {
             if self.random.once_in(2) {
                 self.handler = 2;
             }
-            let handler = self.handler;
-            self.line(indent, &format!("notify: handler {handler}"));
+            self.notify(indent);
+        }
+    }
+
+    /// Notifies a handler of the playbook or, in a role, of the role.
+    fn notify(&mut self, indent: usize) {
+        let text = format!("notify: {} {}", self.handlers(), self.handler);
+        self.line(indent, &text);
+    }
+
+    /// The names of the handlers here, without their numbers.
+    fn handlers(&self) -> &'static str {
+        match self.dir {
+            "" => "handler",
+            _ => "part handler",
+        }
+    }
+
+    /// The two handlers of the playbook or of the role.
+    fn two_handlers(&mut self, indent: usize) {
+        for number in 1..=2 {
+            let name = format!("{} {number}", self.handlers());
+            self.line(indent, &format!("- name: {name}"));
+            let call = name.replace(' ', "-");
+            self.line(indent + 2, &format!("command: note {call}"));
         }
     }
 
@@ -430,9 +452,8 @@ impl Playbook {
                     _ => format!("\"{name}.stdout != 'no'\""),
                 };
                 self.line(inner, &format!("changed_when: {changed}"));
-                if self.dir.is_empty() && self.random.once_in(2) {
-                    let handler = self.handler;
-                    self.line(inner, &format!("notify: handler {handler}"));
+                if self.random.once_in(2) {
+                    self.notify(inner);
                 }
                 self.outputs.push(name);
             }
@@ -499,10 +520,18 @@ impl Playbook {
         for _ in 0..2 + self.random.below(3) {
             self.task(0, 1);
         }
-        let tasks = std::mem::replace(&mut self.out, out);
-        self.files
-            .push(("roles/part/defaults/main.yml".into(), defaults));
-        self.files.push(("roles/part/tasks/main.yml".into(), tasks));
+        let tasks = std::mem::take(&mut self.out);
+        self.two_handlers(0);
+        let handlers = std::mem::replace(&mut self.out, out);
+        for (part, text) in [
+            ("defaults", defaults),
+            ("tasks", tasks),
+            ("handlers", handlers),
+        ] {
+            let file = format!("roles/part/{part}/main.yml");
+            self.files.push((file, text));
+        }
+        self.handler = 1;
         (self.root, self.dir) = ("root", "");
         self.back_to(&scope);
         self.line(2, "roles:");
@@ -569,10 +598,7 @@ fn playbook(seed: u64) -> (String, Vec<(String, String)>) {
     p.declare(2);
     p.line(4, &format!("root: /srv/random/{seed}"));
     p.line(2, "handlers:");
-    for number in 1..=2 {
-        p.line(4, &format!("- name: handler {number}"));
-        p.line(6, &format!("command: note handler-{number}"));
-    }
+    p.two_handlers(4);
     // The tasks before the roles.
     p.line(2, "pre_tasks:");
     p.line(4, "- name: the directory");
@@ -589,6 +615,12 @@ fn playbook(seed: u64) -> (String, Vec<(String, String)>) {
     if p.random.once_in(6) {
         p.line(4, "- name: the end fails");
         p.line(6, "command: fail-it");
+    }
+    // The handlers of the role and of the tasks run before these.
+    if p.random.once_in(3) {
+        p.line(2, "post_tasks:");
+        p.line(4, "- name: after the handlers");
+        p.line(6, "command: note after-the-handlers");
     }
     (p.out, p.files)
 }

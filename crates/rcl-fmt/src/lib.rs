@@ -915,6 +915,9 @@ impl<'a> Printer<'a> {
                     format!("notify: {list}")
                 });
             }
+            Property::DeferHandlers { value, .. } => {
+                return Some(format!("deferHandlers: {value}"));
+            }
             Property::Forward(fwd) => return Some(self.forward_text(fwd)),
             Property::Output(_)
             | Property::Hook { .. }

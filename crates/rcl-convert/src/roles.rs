@@ -12,6 +12,7 @@ use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::by_system;
 use crate::disk;
+use crate::flush::{DEFER, Flushing, Waiting};
 use crate::listeners::{Call, Listener, lost};
 use crate::modules::GENERAL;
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, param_ident};
@@ -637,8 +638,9 @@ pub struct Module {
     pub never: bool,
     /// It has `flush_handlers`, or invokes a module that has it.
     pub flushes: bool,
-    /// Its handlers run at its end, and no `flush_handlers` stands there.
-    pub late: bool,
+    /// It has notified handlers at its end, of its own or of a role inside, and
+    /// no `flush_handlers` stands there. The scope around it runs them.
+    pub gives: bool,
 }
 
 /// A variable of the caller of a module.
@@ -925,7 +927,7 @@ fn relative(from: &Path, to: &Path) -> String {
 
 /// The names that a property of an invocation has: an argument with such a
 /// name is written with `args`.
-const PROPERTIES: [&str; 18] = [
+const PROPERTIES: [&str; 19] = [
     "title",
     "sensitive",
     "when",
@@ -937,6 +939,7 @@ const PROPERTIES: [&str; 18] = [
     "env",
     "using",
     "notify",
+    "deferHandlers",
     "output",
     "outputs",
     "always",
@@ -1159,7 +1162,7 @@ fn close(
         tagged: p.st.tagged,
         never: p.st.never,
         flushes: p.st.flushes,
-        late: !file.handlers.is_empty() && !p.st.flushed_last,
+        gives: !p.st.notified.is_empty() && !p.st.flushed_last,
         steps,
     })
 }
@@ -1430,6 +1433,9 @@ impl Play<'_> {
             }
         }
         let mut steps = Vec::new();
+        // Its dependencies and its tasks.
+        let mut own = Vec::new();
+        let mut waiting = None;
         if let Some((input, defaults)) = &role.defaults {
             let values = self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
             if !values.is_empty() {
@@ -1477,17 +1483,19 @@ impl Play<'_> {
         if let Some((input, meta)) = &role.meta
             && let Some(list) = meta.get("dependencies")
         {
-            steps.extend(self.reading(input, |p| {
+            own = self.reading(input, |p| {
                 let end = p.input.lines.len() + 1;
                 p.role_list(list, end, &inh, true)
-            }));
+            });
+            waiting = self.segment.take();
         }
         if let Some((input, tasks)) = &role.tasks {
-            steps.extend(self.reading(input, |p| {
+            own = self.reading(input, |p| {
                 let end = p.input.lines.len() + 1;
-                p.tasks(Some(tasks), end, &Inherit::to_the_end())
-            }));
+                p.tasks_after(own, waiting, Some(tasks), end, &Inherit::to_the_end())
+            });
         }
+        steps.extend(own);
         let handlers = self.file_handlers();
         self.finish(&mut file, steps, 0, handlers);
         file
@@ -1800,13 +1808,17 @@ impl Play<'_> {
             return vec![self.not_converted(list, end, "the roles are not a list".into())];
         };
         let mut out = Vec::new();
+        let mut segment = None;
         for (i, node) in entries.iter().enumerate() {
             let next = entries.get(i + 1).map_or(end, |n| n.line);
             let mut inh = inh.clone();
             self.tags(node, &mut inh);
             let before = self.st.clone();
             let hushed = self.hush(node, &inh);
-            match self.role_entry(node, &inh, dependencies) {
+            let (start, result) = self.step_after(&mut segment, &mut out, |p| {
+                p.role_entry(node, &inh, dependencies)
+            });
+            match result {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
                     self.st = before;
@@ -1815,8 +1827,12 @@ impl Play<'_> {
                 }
             }
             self.hushed = hushed;
+            if self.st.notified.len() > start.notified {
+                segment.get_or_insert(start);
+            }
             self.come_from(&mut out, node.line);
         }
+        self.segment = segment;
         out
     }
 
@@ -1894,6 +1910,9 @@ impl Play<'_> {
             .chain(own_names(node))
             .collect();
         let out = self.role_step(&name, &role, &names, &inh, node, None, &when, None)?;
+        if let Some(last @ Waiting::Included(_)) = self.st.notified.last_mut() {
+            *last = Waiting::Role;
+        }
         self.st.ran.push(given);
         Ok(out)
     }
@@ -2016,18 +2035,6 @@ impl Play<'_> {
         let step = self.invoke(&module, names, inh, node, title, when, each)?;
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
-            if module.late {
-                self.st.with_handlers.push((name.to_owned(), node.line));
-            }
-        }
-        self.st.flushes |= module.flushes;
-        if module.flushes && !self.st.notified.is_empty() {
-            self.note(
-                node.line,
-                format!(
-                    "the role {name} has flush_handlers, which runs the handlers of the tasks before the role too in Ansible: here they run at the end of their own scope"
-                ),
-            );
         }
         let again: Vec<String> = module
             .ran
@@ -2687,6 +2694,30 @@ impl Play<'_> {
         if let Some(e) = each {
             step.prop("each", e);
         }
+        let what = match module.role {
+            true => format!("the role {}", module.name),
+            false => format!("the file of tasks {}", module.name),
+        };
+        if module.flushes {
+            self.st.flushes = true;
+            if !self.st.notified.is_empty() {
+                let name = what.clone();
+                self.st.flushing.push(Flushing { name, line });
+            }
+        }
+        if module.gives {
+            step.prop(DEFER, "true");
+            if inh.hook {
+                self.note(
+                    line,
+                    format!(
+                        "the handlers of {what} run at the end of rescue or always of the block, and Ansible runs them after the tasks of the play"
+                    ),
+                );
+            } else if !inh.handler {
+                self.st.notified.push(Waiting::Included(what));
+            }
+        }
         if forward {
             step.props.push(Prop {
                 key: if module.role {
@@ -2981,22 +3012,6 @@ impl Play<'_> {
         }
         self.st.file.imports.push((path, alias.clone()));
         alias
-    }
-
-    /// Notes once where the handlers of roles run.
-    pub(crate) fn handlers_note(&mut self, line: usize) {
-        let list = std::mem::take(&mut self.st.with_handlers);
-        let names: Vec<&str> = list.iter().map(|(n, _)| n.as_str()).collect();
-        if names.is_empty() {
-            return;
-        }
-        self.note(
-            line,
-            format!(
-                "the handlers of the roles run at the end of each role ({}), and Ansible runs them after the tasks of the play",
-                names.join(", ")
-            ),
-        );
     }
 }
 

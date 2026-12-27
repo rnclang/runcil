@@ -903,9 +903,30 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "the role web has flush_handlers, which runs the handlers of the tasks before the role too in Ansible",
+            "group \"Run the handlers before the role web\":\n    handler one:",
+            "the role web has flush_handlers, which in Ansible also runs the handlers that wait before it: here they run before it starts",
         ],
-        lacks: &["not converted"],
+        lacks: &["not converted", "deferHandlers"],
+    },
+    Row {
+        name: "flush_handlers of a role that reads a result of the task that notified",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: cat /tmp/state\n      register: r\n      notify: one\n    - include_role:\n        name: web\n      when: r.stdout == 'x'\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n- meta: flush_handlers\n- command: c\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\nweb:\n    when: r.text == \"x\"\n",
+            "the role web has flush_handlers, which runs the handlers of the tasks before it too in Ansible: here they run at the end of their own scope",
+        ],
+        lacks: &["not converted", "group"],
     },
     Row {
         name: "a role whose handlers all run at flush_handlers",
@@ -967,7 +988,82 @@ const ROWS: &[Row] = &[
         ],
         paths: &["a.yml"],
         status: 0,
-        has: &["note: the handlers of the roles run at the end of each role (web)"],
+        has: &[
+            "web:\n    deferHandlers: true\n",
+            "note: flush_handlers has a condition: the handlers run with those of the play",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the handlers of roles before post_tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web, quiet]\n  tasks:\n    - command: a\n      notify: one\n  post_tasks:\n    - command: last\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: b\n  notify: two\n"),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: two\n  command: run two\n",
+            ),
+            ("roles/quiet/tasks/main.yml", "- command: c\n"),
+            (
+                "roles/quiet/handlers/main.yml",
+                "- name: three\n  command: run three\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "group \"Run the handlers of roles and tasks\":\n    handler one:",
+            "        web:\n            deferHandlers: true\n",
+            "        quiet\n",
+        ],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "the handlers of a role that depends on another one",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  tasks:\n    - command: a\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: b\n"),
+            ("roles/web/meta/main.yml", "dependencies: [base]\n"),
+            ("roles/base/tasks/main.yml", "- command: c\n  notify: two\n"),
+            (
+                "roles/base/handlers/main.yml",
+                "- name: two\n  command: run two\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\nweb:\n    deferHandlers: true\n",
+            "\nbase:\n    deferHandlers: true\n",
+        ],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "the handlers of a role in a block with rescue",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - name: Try\n      block:\n        - include_role: {name: web}\n        - command: a\n      rescue:\n        - include_role: {name: web}\n    - command: b\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: b\n  notify: two\n"),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: two\n  command: run two\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "        allowFail: true\n    deferHandlers: true\n",
+            "a.yml:8: note: the handlers of the role web run at the end of rescue or always of the block",
+            "a.yml:9: note: Ansible runs the handler one before those of the role web, which a task includes",
+        ],
         lacks: &["not converted"],
     },
     Row {

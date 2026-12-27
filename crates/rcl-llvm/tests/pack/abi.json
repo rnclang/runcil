@@ -2121,6 +2121,7 @@
     "always": 11,
     "case": 13,
     "concurrency": 17,
+    "deferHandlers": 22,
     "each": 16,
     "else": 14,
     "maxFailures": 18,

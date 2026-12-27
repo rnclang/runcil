@@ -9,7 +9,7 @@ use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::disk;
 use crate::expr::both;
-use crate::flush::{Known, Segment, distinct, meta_of};
+use crate::flush::{Flushing, Known, Segment, Waiting, distinct, meta_of, pass_on};
 use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::local::connection;
@@ -149,8 +149,6 @@ pub struct State {
     pub(crate) takes: Vec<Take>,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
-    /// The invoked roles with handlers, and the lines where they stand.
-    pub(crate) with_handlers: Vec<(String, usize)>,
     /// The parts of the values of the play that are texts with insertions, by
     /// the name of the scenario.
     pub(crate) parts: HashMap<String, Vec<Part>>,
@@ -198,7 +196,9 @@ pub struct State {
     /// The pairs of handlers whose other order is reported.
     pub(crate) disordered: HashSet<(String, String)>,
     /// The handlers that were notified and did not run yet.
-    pub(crate) notified: Vec<String>,
+    pub(crate) notified: Vec<Waiting>,
+    /// The modules with `flush_handlers` before which handlers wait.
+    pub(crate) flushing: Vec<Flushing>,
     /// The handlers that a group around the tasks before `flush_handlers` has.
     pub(crate) grouped: HashSet<String>,
     /// The file has `flush_handlers`, also as its last task.
@@ -1241,22 +1241,32 @@ impl<'a> Play<'a> {
 
     /// Converts a list of tasks.
     pub(crate) fn tasks(&mut self, list: Option<&Node>, end: usize, inh: &Inherit) -> Vec<Item> {
+        self.tasks_after(Vec::new(), None, list, end, inh)
+    }
+
+    /// Converts a list of tasks that follow the steps `out` of roles.
+    /// `segment` has those of the steps whose handlers wait.
+    pub(crate) fn tasks_after(
+        &mut self,
+        mut out: Vec<Item>,
+        mut segment: Option<Segment>,
+        list: Option<&Node>,
+        end: usize,
+        inh: &Inherit,
+    ) -> Vec<Item> {
+        self.segment.clone_from(&segment);
         let Some(list) = list else {
-            return Vec::new();
+            return out;
         };
         let Some(items) = list.items() else {
-            if list.is_null() {
-                return Vec::new();
+            if !list.is_null() {
+                let reason = "the tasks are not a list".into();
+                out.push(self.not_converted(list, list.line + 1, reason));
             }
-            return vec![self.not_converted(
-                list,
-                list.line + 1,
-                "the tasks are not a list".into(),
-            )];
+            return out;
         };
-        let mut out = Vec::new();
-        let outside = self.st.notified.len();
-        let mut segment: Option<Segment> = None;
+        let outside = segment.as_ref().map(|s| s.notified);
+        let outside = self.st.notified[..outside.unwrap_or(self.st.notified.len())].to_vec();
         for (i, node) in items.iter().enumerate() {
             if let Some(before) = i.checked_sub(1) {
                 self.come_from(&mut out, items[before].line);
@@ -1269,7 +1279,7 @@ impl<'a> Play<'a> {
             self.tags(node, &mut inh);
             let before = self.st.clone();
             if let Some(action) = meta_of(node) {
-                if let Err(reason) = self.meta(node, action, &inh, outside, &mut segment, &mut out)
+                if let Err(reason) = self.meta(node, action, &inh, &outside, &mut segment, &mut out)
                 {
                     self.st = before;
                     let item = self.not_converted(node, next, reason);
@@ -1277,15 +1287,12 @@ impl<'a> Play<'a> {
                 }
                 continue;
             }
-            let start = Segment {
-                at: out.len(),
-                notified: self.st.notified.len(),
-                scope: self.st.scopes.last().cloned().unwrap_or_default(),
-            };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
             let hushed = self.hush(node, &inh);
-            match self.task_or_fail(node, next, &inh) {
+            let (start, result) =
+                self.step_after(&mut segment, &mut out, |p| p.task_or_fail(node, next, &inh));
+            match result {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
                     self.st = before;
@@ -1293,8 +1300,8 @@ impl<'a> Play<'a> {
                     let item = self.guarded(item, node, &inh);
                     out.push(self.result_of_gap(item, node, &inh));
                     // Its handlers stand where the step by hand needs them.
-                    let handlers = self.notified_by(node);
-                    self.st.notified.extend(handlers);
+                    let handlers = self.notified_by(node).into_iter();
+                    self.st.notified.extend(handlers.map(Waiting::Own));
                 }
             }
             self.hushed = hushed;
@@ -1308,6 +1315,15 @@ impl<'a> Play<'a> {
         }
         self.segment = segment;
         out
+    }
+
+    /// The segment that starts after the steps `out`.
+    pub(crate) fn segment_at(&self, out: &[Item]) -> Segment {
+        Segment {
+            at: out.len(),
+            notified: self.st.notified.len(),
+            scope: self.st.scopes.last().cloned().unwrap_or_default(),
+        }
     }
 
     /// Notes the line of this file for the steps that have no place yet.
@@ -2065,7 +2081,8 @@ impl<'a> Play<'a> {
             }
             if !notify.is_empty() && !looks {
                 self.out_of_order(&notify, line);
-                self.st.notified.extend(notify.iter().cloned());
+                let own = notify.iter().cloned().map(Waiting::Own);
+                self.st.notified.extend(own);
                 if !host {
                     return Err(format!("{} cannot notify a handler", step.head));
                 }
@@ -2738,12 +2755,16 @@ impl<'a> Play<'a> {
             steps.push(Item::Values(Vec::new(), values));
         }
         let sections = ["pre_tasks", "roles", "tasks", "post_tasks"];
+        // The roles are one section with the tasks.
+        let mut roles = Vec::new();
+        let mut waiting = None;
         for (i, key) in sections.iter().enumerate() {
             // The last task ends where the next key of the play stands.
             let next = list_end(node, key, end);
             if *key == "roles" {
                 if let Some(list) = node.get("roles") {
-                    steps.extend(self.role_list(list, next, &inh, false));
+                    roles = self.role_list(list, next, &inh, false);
+                    waiting = self.segment.take();
                 }
                 continue;
             }
@@ -2758,25 +2779,25 @@ impl<'a> Play<'a> {
                 last: !later,
                 ..inh.clone()
             };
-            let mut list = self.tasks(node.get(key), next, &inh);
+            let before = match *key {
+                "tasks" => std::mem::take(&mut roles),
+                _ => Vec::new(),
+            };
+            let count = before.len();
+            let first = waiting.take_if(|_| *key == "tasks");
+            let mut list = self.tasks_after(before, first, node.get(key), next, &inh);
             if later && let Some(segment) = self.segment.take() {
+                let key = match (segment.at < count, list.len() > count) {
+                    (true, true) => "roles and tasks",
+                    (true, false) => "roles",
+                    (false, _) => key,
+                };
                 let title = format!("Run the handlers of {key}");
                 let place = format!("the end of {key}");
                 self.run_handlers(&title, Vec::new(), &place, segment, &mut list);
             }
             steps.extend(list);
         }
-        // The last role has nothing after it that its handlers could follow.
-        let follows = |line: usize| {
-            sections.iter().any(|key| {
-                node.get(key)
-                    .and_then(Node::items)
-                    .and_then(<[Node]>::last)
-                    .is_some_and(|n| n.line > line)
-            })
-        };
-        self.st.with_handlers.retain(|(_, line)| follows(*line));
-        self.handlers_note(node.line);
         let handlers = self.file_handlers();
         self.finish(&mut file, steps, start, handlers);
         Some(file)
@@ -2912,6 +2933,8 @@ impl<'a> Play<'a> {
         }
         let names: HashSet<String> = handlers.iter().map(|h| h.name.clone()).collect();
         distinct(&mut steps, &names);
+        pass_on(&mut steps);
+        self.flushing_notes();
         // Such as the step that reads the facts.
         self.come_from(&mut steps, 1);
         let own = std::mem::take(&mut self.st.file);

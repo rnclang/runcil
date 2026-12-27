@@ -643,6 +643,7 @@ impl<'a> Checker<'a> {
         };
         let mut using_prop = None;
         let mut sensitive_prop = None;
+        let mut defer_handlers = false;
 
         if let Some(primary) = &inv.primary {
             match &op.primary {
@@ -712,6 +713,20 @@ impl<'a> Checker<'a> {
                     Some(checked) => notify = checked,
                     None => failed = true,
                 },
+                Property::DeferHandlers { key, value, .. } => {
+                    defer_handlers = *value;
+                    // An operation of the library that is a module has no
+                    // handlers for its caller either (language.md, section
+                    // 27.8).
+                    if module.is_none() || prelude_name.is_some() {
+                        self.error(
+                            Code::UnknownArgument,
+                            *key,
+                            format!("{} has no argument deferHandlers", op.name),
+                        );
+                        failed = true;
+                    }
+                }
                 Property::Hook { kind, body } => hooks.push((*kind, body)),
                 Property::Fields { name, fields, .. } if name.name == "using" => {
                     using_prop = Some(fields);
@@ -987,6 +1002,7 @@ impl<'a> Checker<'a> {
             private,
             output,
             notify,
+            defer_handlers,
             hooks,
         })
     }
