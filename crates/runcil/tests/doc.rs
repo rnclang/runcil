@@ -819,23 +819,47 @@ worker:
                 assert!(entry["operations"][1].get(key).is_none());
             }
         } else {
-            for name in [
-                "payload",
-                "extra",
-                "sink",
-                "bytes",
-                "ssh",
-                "Job bytes.",
-                "Second machine.",
-            ] {
-                assert!(text.contains(name), "{name}: {text}");
-            }
             assert!(!text.contains("<data>") && !text.contains("<host>"));
-            assert!(text.contains(if format == "md" {
-                "&#60;data&#62; &#124;"
+            let marker = if format == "md" {
+                "<a id=\""
             } else {
-                "&lt;data&gt; |"
-            }));
+                "<section aria-labelledby=\""
+            };
+            let section = |id: &str| {
+                text.split(marker)
+                    .find(|part| part.starts_with(&format!("{id}\"")))
+                    .unwrap_or_else(|| panic!("missing section {id}: {text}"))
+            };
+            let entry = section("d-main_2Ercl");
+            let store = section("d-main_2Ercl--operation--store");
+            let quiet = section("d-main_2Ercl--operation--quiet");
+            assert!(!quiet.contains("Required in"), "{quiet}");
+            for (owner, md, html) in [
+                (
+                    entry,
+                    "| Secret | `payload` | `string` | Send &#60;data&#62; &#124; never publish it. |",
+                    r#"Secret <code>payload: string</code><p class="prose">Send &lt;data&gt; | never publish it.</p>"#,
+                ),
+                (
+                    entry,
+                    "| Session | `extra` | `host` | Second machine. |",
+                    r#"Session <code>extra: host</code><p class="prose">Second machine.</p>"#,
+                ),
+                (
+                    store,
+                    "| Secret | `data` | `bytes` | Job bytes. |",
+                    r#"Secret <code>data: bytes</code><p class="prose">Job bytes.</p>"#,
+                ),
+                (
+                    store,
+                    "| Session | `sink` | `ssh` | Destination &#60;host&#62;. |",
+                    r#"Session <code>sink: ssh</code><p class="prose">Destination &lt;host&gt;.</p>"#,
+                ),
+            ] {
+                let row = if format == "md" { md } else { html };
+                assert!(owner.contains(row), "missing {row}: {owner}");
+                assert_eq!(text.matches(row).count(), 1, "{row}: {text}");
+            }
         }
     }
 }
