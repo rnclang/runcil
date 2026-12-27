@@ -171,6 +171,8 @@ Python does. The converter follows both:
   in an expression: Python writes it with an exponent, and Runcil with all its
   digits.
 - A date with a time of day and without quotes is reported.
+- In a quoted value that continues on another line, leading tabs fold
+  like spaces. Use spaces to indent a block.
 - `!!int`, `!!float`, `!!bool`, `!!str` and `!!null` decide the type. `!unsafe`
   makes a text of `{{ }}`, also in a list and a mapping below it. A value
   under another tag is reported.
@@ -495,7 +497,7 @@ reads a secret becomes a value of the module, with a note.
 
 An empty list or mapping as the default does not say what it holds. The loops
 over it do, and for a mapping `combine` with others (see
-[Mappings](#types-and-values)):
+[Mappings](#mappings)):
 `item.name` gives its elements a field `name`, and `item.state |
 default('present')` an optional field `state`. The converter declares a type
 with these fields. A field that nothing gives a type is a string. A default with
@@ -707,7 +709,9 @@ A variable that only conditions read is a `bool`, and one that also stands in a
 text or a list is a `string`. A variable whose fields are read, such as
 `app.port`, gets a `type` with these fields.
 
-**Mappings.** A mapping becomes a record, whose keys are fixed. A default of a
+### Mappings
+
+A mapping becomes a record, whose keys are fixed. A default of a
 role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
 `map`, so that the run or the caller can give other keys:
 `param options: map[string] = {Port: "22"}`. The values of a map have one type.
@@ -723,11 +727,14 @@ the type is `map[any]`. The converter reports nested mappings and mappings read
 by field, such as `options.port`. It also reports an explicit `list_merge`
 option. The defaults can hold only strings even when a caller supplies lists.
 
+Keys must be strings. A computed key can use a default. When two keys
+give the same string, the last value wins.
+
 A map has no order of its own: a loop goes through its keys in ascending order.
 Ansible keeps the order of the input, and a note says so. The values of a play
 keep their order, because the input gives the keys.
 
-**Results.**
+### Results
 
 | Ansible | Runcil |
 |---|---|

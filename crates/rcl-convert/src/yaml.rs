@@ -117,6 +117,22 @@ pub fn parse(text: &str) -> Result<Node, Error> {
     let mut text = std::borrow::Cow::Borrowed(text);
     for _ in 0..1000 {
         match read(&text) {
+            // The scanner gives this diagnostic only in a quoted scalar.
+            // It points at the continuation line, unlike the error below.
+            Err(e) if e.message == "tab cannot be used as indentation" => {
+                let start: usize = text
+                    .split_inclusive('\n')
+                    .take(e.line - 1)
+                    .map(str::len)
+                    .sum();
+                let line = &text[start..];
+                let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+                if !line[..leading].contains('\t') {
+                    return Err(e);
+                }
+                text.to_mut()
+                    .replace_range(start..start + leading, &" ".repeat(leading));
+            }
             Err(e) if e.message.contains("invalid indentation in quoted scalar") => {
                 match indented(&text, e.line) {
                     Some(better) => text = better.into(),
@@ -395,6 +411,16 @@ mod tests {
         let item = &node.get("list").and_then(Node::items).expect("a list")[0];
         assert_eq!(item.get("c").and_then(Node::text), Some("x y"));
         assert_eq!(node.get("d").map(|n| n.line), Some(7));
+    }
+
+    #[test]
+    fn leading_tabs_in_a_quoted_continuation_are_folded() {
+        let text = "a: 'one\n\ttwo\tthree'\r\nb: \"x\r\n\t\ty\r\n\tz\"\r\nc: 1\r\n";
+        let node = parse(text).expect("quoted lines");
+        assert_eq!(node.get("a").and_then(Node::text), Some("one two\tthree"));
+        assert_eq!(node.get("b").and_then(Node::text), Some("x y z"));
+        assert_eq!(node.get("c").map(|n| n.line), Some(6));
+        assert!(parse("a:\n\tb: 1\n").is_err());
     }
 
     #[test]

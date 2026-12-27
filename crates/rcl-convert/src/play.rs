@@ -1125,7 +1125,16 @@ impl<'a> Play<'a> {
                 let texts = std::mem::replace(&mut self.texts, combined);
                 let t = self.arg(a, map.as_ref(), line);
                 self.texts = texts;
-                t?
+                let t = t?;
+                // Even if all inputs of combine are maps, a field read of
+                // the result needs a record with that field.
+                if matches!(t.ty, Ty::Map(_))
+                    && map.is_none()
+                    && uses::record(name, &self.uses).is_some()
+                {
+                    return Err(crate::expr::COMBINED_MAP.into());
+                }
+                t
             }
             _ => self.arg(a, None, line)?,
         };

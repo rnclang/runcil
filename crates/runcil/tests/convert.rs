@@ -1158,7 +1158,90 @@ const ROWS: &[Row] = &[
             "param more: map[string] = {}\n",
             "param all: map[string] = merge(base, more, {C: \"three\"})\n",
             "param labels: map[string] = {}\n",
-            "merge(labels, {\"$zone\": \"1\", \"x-$zone\": \"2\"})",
+            "merge(labels, merge({\"$zone\": \"1\"}, {\"x-$zone\": \"2\"}))",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "computed keys keep their defaults and the last value wins",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                r#"data: "{{ {} | combine({(zone | default('prod')): 'first', 'prod': 'last'}) }}"
+fixed: "{{ {} | combine({'x' ~ '': 'first', 'x': 'last'}) }}"
+"#,
+            ),
+            (
+                "r/tasks/main.yml",
+                "- copy: {dest: /a, content: '{{ data | to_json }}'}\n- copy: {dest: /b, content: '{{ fixed | to_json }}'}\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param zone: string = \"prod\"\n",
+            "merge[any]({\"$zone\": \"first\"}, {prod: \"last\"})",
+            "merge[any]({\"x\": \"first\"}, {x: \"last\"})",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "numeric and Boolean keys cannot become string keys",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                r#"data: "{{ {} | combine({1: 'a', '1': 'b'}) }}"
+other: "{{ {} | combine({true: 'a'}) }}"
+"#,
+            ),
+            (
+                "r/tasks/main.yml",
+                "- copy: {dest: /a, content: '{{ data | to_json }}'}\n- copy: {dest: /b, content: '{{ other | to_json }}'}\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 1,
+        has: &[
+            "the value of data is not converted (a mapping with a non-string key",
+            "the value of other is not converted (a mapping with a non-string key",
+        ],
+        lacks: &["merge[any]("],
+    },
+    Row {
+        name: "the type of a combined mapping reaches every alias",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "base: {A: 1}\nfirst: '{{ base }}'\nsecond: '{{ first }}'\nmore: {}\nall: '{{ second | combine(more) }}'\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- command: a {{ item.key }} {{ item.value }}\n  loop: '{{ first | dict2items }}'\n- command: b {{ item.key }} {{ item.value }}\n  loop: '{{ all | dict2items }}'\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param base: map[string] = {A: \"1\"}",
+            "param all: map[string] = merge(second, more)",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "whole mappings can be combined in a task",
+        files: &[
+            ("r/defaults/main.yml", "base: {Port: '22'}\nmore: {}\n"),
+            (
+                "r/tasks/main.yml",
+                "- copy: {dest: /a, content: '{{ base | combine(more) | to_json }}'}\n- set_fact: {settings: {}}\n- copy: {dest: /b, content: '{{ settings | combine(base) | to_json }}'}\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param base: map[any] = {Port: \"22\"}",
+            "json(merge[any](base, more))",
+            "settings: merge[any]({})",
         ],
         lacks: &["not converted"],
     },

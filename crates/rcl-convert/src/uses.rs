@@ -169,13 +169,15 @@ pub fn record(name: &str, uses: &HashMap<String, Uses>) -> Option<Ty> {
 /// Whether the type is that of a mapping that holds no other mapping. `merge`
 /// takes maps of one type, and two records have two types.
 pub fn flat(ty: &Ty) -> bool {
-    fn plain(ty: &Ty) -> bool {
-        match ty {
-            Ty::List(t) => plain(t),
-            ty => ty.is_scalar() || *ty == Ty::Any,
-        }
+    matches!(ty, Ty::Map(t) if flat_value(t))
+}
+
+/// A value that can occur in a flat mapping.
+pub fn flat_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::List(t) => flat_value(t),
+        ty => ty.is_scalar() || matches!(ty, Ty::Any | Ty::Empty),
     }
-    matches!(ty, Ty::Map(t) if plain(t))
 }
 
 /// Finds the mappings that the input reads only as a whole, and gives their type
@@ -211,7 +213,9 @@ pub fn flow(vars: &[&Node], known: &Known, out: &mut HashMap<String, Uses>) {
             open.push((*name).to_owned());
         }
     }
-    let defaults = out.iter().filter(|(_, u)| u.defaults.iter().any(empty));
+    let defaults = out
+        .iter()
+        .filter(|(_, u)| u.combined || u.defaults.iter().any(empty));
     open.extend(defaults.map(|(name, _)| name.clone()));
     for name in open {
         if !name.contains('.') && whole(out, &name) {
@@ -219,15 +223,24 @@ pub fn flow(vars: &[&Node], known: &Known, out: &mut HashMap<String, Uses>) {
             uses.ty.get_or_insert_with(|| Ty::Map(Box::new(Ty::Any)));
         }
     }
-    let mut done: HashMap<&str, Ty> = HashMap::new();
+    let mut done: HashMap<&str, (Ty, bool)> = HashMap::new();
     // One round for each step of a chain of variables.
     for _ in 0..10 {
         let mut more = false;
         for (name, e) in &values {
-            let ty = out.get(*name).and_then(|u| u.ty.clone()).filter(flat);
-            let Some(ty) = ty.filter(|ty| done.get(name) != Some(ty)) else {
+            let Some(uses) = out.get(*name) else {
                 continue;
             };
+            let Some(ty) = uses.ty.clone().filter(flat) else {
+                continue;
+            };
+            let combined = uses.combined;
+            if done
+                .get(name)
+                .is_some_and(|(t, c)| *t == ty && *c == combined)
+            {
+                continue;
+            }
             // A field of a mapping needs a record.
             let mut read = HashMap::new();
             walk(e, Some(&ty), known, &mut read);
@@ -235,13 +248,13 @@ pub fn flow(vars: &[&Node], known: &Known, out: &mut HashMap<String, Uses>) {
                 walk(e, Some(&ty), known, out);
                 // A name alone is the same mapping.
                 if let Expr::Name(n) = e
-                    && out.get(*name).is_some_and(|u| u.combined)
+                    && combined
                 {
                     out.entry(n.clone()).or_default().combined = true;
                 }
                 more = true;
             }
-            done.insert(name, ty);
+            done.insert(name, (ty, combined));
         }
         if !more {
             break;
@@ -650,7 +663,10 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
                 Some(Ty::Map(t)) => Some(t.as_ref()),
                 _ => None,
             };
-            entries.iter().for_each(|(_, v)| walk(v, want, known, out));
+            for (key, value) in entries {
+                walk(key, Some(&Ty::Str), known, out);
+                walk(value, want, known, out);
+            }
         }
         Expr::Attr(a, _) | Expr::Neg(a) => walk(a, None, known, out),
         Expr::Index(a, b) => {
