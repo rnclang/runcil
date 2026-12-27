@@ -8491,6 +8491,105 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn with_dict_binds_the_same_pairs_as_dict2items() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  vars:
+    labels: {z: last, a: first}
+    vacant: {}
+  tasks:
+    - debug: {msg: "{{ item.key }}={{ item.value }}"}
+      with_dict: "{{ labels }}"
+    - debug: {msg: "other {{ pair.key }} {{ pair.value }}"}
+      with_dict: "{{ extras }}"
+      loop_control: {loop_var: pair}
+    - debug: {msg: "{{ item.key }}={{ item.value }}"}
+      with_dict: "{{ vacant | default({}) }}"
+    - debug: {msg: "{{ item.key }}={{ item.value }}"}
+      with_dict: "{{ {'z': 'first', 'a': 'middle', 'z': 'last'} }}"
+"#;
+    let explicit = play
+        .lines()
+        .map(|line| {
+            if line.contains("with_dict:") {
+                line.replace("with_dict:", "loop:")
+                    .replace(" }}", " | dict2items }}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_, status, expected, _) = convert_text("dict-items", &explicit);
+    assert_eq!(status, 0);
+    let (dir, status, scenario, report) = convert_text("dict-loop", play);
+    assert_eq!(status, 0, "{report}");
+    assert_eq!(scenario, expected);
+    assert!(
+        scenario.contains(
+            r#"each: item in [{key: "z", value: labels.z}, {key: "a", value: labels.a}]"#
+        )
+    );
+    assert!(scenario.contains("param extras: map[string]"));
+    assert!(scenario.contains("param vacant: map[string] = {}"));
+    assert!(
+        scenario.contains(r#"{z: "last", a: "middle"}.z"#),
+        "{scenario}"
+    );
+    assert!(!scenario.contains(r#""first", a: "middle""#));
+    assert!(scenario.contains("each: pair in"));
+    assert!(report.contains("order of their keys"));
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{report}");
+
+    for (i, input) in [
+        "[a, b]",
+        "{a: one}",
+        r#""prefix {{ labels }}""#,
+        r#""{% if flag %}{{ labels }}{% endif %}""#,
+        r#"!unsafe "{{ labels }}""#,
+        r#""{{ [1, 2] }}""#,
+        r#""{{ {'z': missing, 'z': 'last'} }}""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = play.replace("\"{{ labels }}\"", input);
+        let (_, status, scenario, report) = convert_text(&format!("dict-bad-{i}"), &text);
+        assert_eq!(status, 1, "{text}\n{report}");
+        assert!(scenario.contains("fail "), "{text}\n{scenario}");
+        assert!(report.contains("not converted:"), "{text}\n{report}");
+    }
+}
+
+#[test]
+fn two_loop_keywords_do_not_discard_an_input() {
+    let loops = [
+        "loop: [a]",
+        "with_list: [b]",
+        "with_items: [c]",
+        "with_dict: '{{ labels }}'",
+    ];
+    for (i, first) in loops.iter().enumerate() {
+        for (j, second) in loops.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let play = format!(
+                "- hosts: all\n  tasks:\n    - debug: {{msg: hello}}\n      {first}\n      {second}\n"
+            );
+            let (_, status, scenario, report) = convert_text(&format!("two-loops-{i}-{j}"), &play);
+            assert_eq!(status, 1, "{play}\n{report}");
+            assert!(scenario.contains("fail "), "{play}\n{scenario}");
+            assert!(
+                report.contains("the task has two loops"),
+                "{play}\n{report}"
+            );
+        }
+    }
+}
+
+#[test]
 fn expressions_have_the_forms_of_the_documentation() {
     let mut play = PLAY.to_owned();
     for (from, _) in TEXTS {

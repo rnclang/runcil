@@ -2,6 +2,8 @@
 //! (design/ansible.md, section 3, of rnclang/rnclang). docs/convert.md lists
 //! what is translated and how; every other expression has a reason.
 
+use std::collections::HashMap;
+
 use rcl_value::func::regex::{Pattern, PatternError};
 
 use crate::args::Arg;
@@ -148,6 +150,28 @@ fn literal(e: &Expr) -> bool {
     }
 }
 
+/// A repeated string key keeps its first position and gets its last value.
+/// Never erase an expression that could fail or reorder a computed key.
+fn dictionary(entries: &[(Expr, Expr)]) -> Result<Vec<(&Expr, &Expr)>, Reason> {
+    let mut positions = HashMap::new();
+    let mut out: Vec<(&Expr, &Expr)> = Vec::with_capacity(entries.len());
+    let fixed = entries.iter().all(|(key, _)| matches!(key, Expr::Str(_)));
+    for (key, value) in entries {
+        if let Expr::Str(name) = key {
+            let i = *positions.entry(name).or_insert(out.len());
+            if let Some((_, previous)) = out.get_mut(i) {
+                if !fixed || !literal(previous) {
+                    return Err("a repeated key with a computed key or an earlier expression is not converted".into());
+                }
+                *previous = value;
+                continue;
+            }
+        }
+        out.push((key, value));
+    }
+    Ok(out)
+}
+
 /// A number with a fraction. Python writes a very small and a very large one
 /// with an exponent, which Runcil does not.
 fn float(f: f64, raw: &str) -> Result<Typed, Reason> {
@@ -206,7 +230,7 @@ impl Play<'_> {
                     Some(Ty::Map(t)) => Some(t.as_ref()),
                     _ => None,
                 };
-                for (k, v) in entries {
+                for (k, v) in dictionary(entries)? {
                     let key = match k {
                         Expr::Str(k) => MapKey::Name(k.clone()),
                         _ if element.is_none() => {

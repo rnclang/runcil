@@ -313,14 +313,40 @@ impl Inherit {
     }
 }
 
+/// The loop keywords that bind an item during conversion.
+pub(crate) const LOOPS: [&str; 4] = ["loop", "with_items", "with_list", "with_dict"];
+
+/// Read a single mapping expression just as a loop with dict2items.
+/// The use analysis and the conversion must see the same filter.
+pub(crate) fn dict_items(node: &Node) -> Result<Expr, Reason> {
+    let reason = "with_dict needs a single mapping expression such as {{ labels }}";
+    let Some(Scalar::Template(text)) = value::scalar(node) else {
+        return Err(reason.into());
+    };
+    // A block can also parse as one insertion. Its result need not be a map.
+    if jinja::has_statements(&text) {
+        return Err(reason.into());
+    }
+    let mut pieces = jinja::pieces(&text).map_err(|e| e.0)?.into_iter();
+    let (Some(Piece::Insert(expr)), None) = (pieces.next(), pieces.next()) else {
+        return Err(reason.into());
+    };
+    Ok(Expr::Filter(
+        Box::new(expr),
+        "dict2items".into(),
+        jinja::Args::default(),
+    ))
+}
+
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 24] = [
+const TASK_KEYS: [&str; 25] = [
     "name",
     "when",
     "loop",
     "loop_control",
     "with_items",
     "with_list",
+    "with_dict",
     "register",
     "notify",
     "become",
@@ -1552,6 +1578,11 @@ impl<'a> Play<'a> {
         let Some(module) = module else {
             return Err("the task has no module".into());
         };
+        let mut loops = LOOPS.iter().filter_map(|&k| node.get(k).map(|l| (k, l)));
+        let binding = loops.next();
+        if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
+            return Err(format!("the task has two loops, {first} and {second}"));
+        }
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();
@@ -1590,17 +1621,12 @@ impl<'a> Play<'a> {
         }
 
         // The loop binds item while the arguments are converted.
-        let each = match node
-            .get("loop")
-            .or(node.get("with_items"))
-            .or(node.get("with_list"))
-        {
-            Some(l) => {
+        let each = match binding {
+            Some((keyword, l)) => {
                 let name = loop_name(node.get("loop_control"))?;
                 not_read("the loop sets", &name, &inh.reads)?;
                 let tested = node.get("when").is_some_and(|w| uses::tests(w, l));
-                let flatten = node.get("with_items").is_some();
-                Some(self.each(l, flatten, &name, tested, &inh.when)?)
+                Some(self.each(l, keyword, &name, tested, &inh.when)?)
             }
             None => None,
         };
@@ -1751,13 +1777,14 @@ impl<'a> Play<'a> {
     fn each(
         &mut self,
         l: &Node,
-        flatten: bool,
+        keyword: &str,
         name: &str,
         tested: bool,
         when: &[Typed],
     ) -> Result<String, Reason> {
-        let arg = Arg::of(l);
-        let list = match &arg {
+        let flatten = keyword == "with_items";
+        let list = match &Arg::of(l) {
+            _ if keyword == "with_dict" => self.expr(&dict_items(l)?, None, l.line)?.present()?,
             Arg::List(items) => {
                 let mut values = Vec::new();
                 for item in items {
@@ -1777,7 +1804,7 @@ impl<'a> Play<'a> {
                     self.list_of(values, "item")?
                 }
             }
-            _ => match self.arg(&arg, Some(&Ty::strings()), l.line)? {
+            arg => match self.arg(arg, Some(&Ty::strings()), l.line)? {
                 // Ansible asks the condition of the task first, and then says
                 // that the list of the loop is undefined.
                 t if tested && matches!(t.absent, Absent::Undefined(_)) => {

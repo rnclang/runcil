@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use crate::jinja::{self, Args, Expr, Op, Piece};
+use crate::play::{LOOPS, dict_items};
 use crate::sources::each_item;
 use crate::tree::{self, Node as Block};
 use crate::typed::{Field, Ty};
@@ -291,9 +292,6 @@ fn option_type(name: &str) -> Option<Ty> {
 /// The keywords whose strings are expressions without marks.
 const CONDITIONS: [&str; 4] = ["when", "until", "failed_when", "changed_when"];
 
-/// The keywords of the loops that the converter reads.
-const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
-
 /// Collects the uses of variables below a node of the playbook.
 pub fn collect(node: &Node, files: &Files<'_>, out: &mut HashMap<String, Uses>) {
     below(node, None, files, 0, out);
@@ -314,7 +312,7 @@ fn below(
             let looped = entries
                 .iter()
                 .find(|(k, _)| k.text().is_some_and(|k| LOOPS.contains(&k)));
-            let Some((_, list)) = looped else {
+            let Some((keyword, list)) = looped else {
                 keys(entries, files, depth, false, out);
                 return;
             };
@@ -336,6 +334,13 @@ fn below(
             let ty = Ty::List(Box::new(element(name, &mut inner)));
             for (name, uses) in inner {
                 out.entry(name).or_default().merge(uses);
+            }
+            if keyword.text() == Some("with_dict")
+                && let Ok(items) = dict_items(list)
+            {
+                walk(&items, Some(&ty), files.known, out);
+                shown(&items, out);
+                return;
             }
             match list.text() {
                 Some(t) => text(t, Some(&ty), files.known, out),

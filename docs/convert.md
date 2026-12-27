@@ -71,6 +71,7 @@ Nothing of the result stays then, so the command can run again.
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
 | `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A loop ends at the first item that fails, and in Ansible the other items run before the task fails. A note says so once; `maxFailures` lets more items run. A task that needs several steps for an item, such as `state: touch`, becomes a `group` with `each`; there `register` and `no_log` are reported |
+| `with_dict: "{{ labels }}"` | A loop over `labels` with `dict2items`. Each item has `key` and `value`. A fixed record keeps the order of its fields. A map gives the keys in sorted order and the report says so. A literal YAML mapping, a list of mappings or text around the expression still needs a manual step. A task with two loop keywords is reported. |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
 | `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop with `ignore_errors` gets a note: a changed item notifies them, and in Ansible only a loop without a failed item does |
@@ -103,7 +104,7 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list` and `with_dict`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
@@ -685,6 +686,12 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
 | `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. Without a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
+
+In a mapping expression a repeated string key keeps its first position
+and takes its last value. The converter reports the repetition if any
+key is computed or if replacing a value would drop an expression that
+can fail. This rule applies to expressions inside `{{ ... }}`. A duplicate
+key in YAML is still an error.
 
 Every other filter, test and function is reported, except for the tests in an
 assertion that name a type. So are lookups,

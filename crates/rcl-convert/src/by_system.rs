@@ -9,7 +9,7 @@ use crate::args::Arg;
 use crate::disk;
 use crate::expr::{DISTRIBUTIONS, FAMILIES, foreign_name};
 use crate::jinja::{self, Expr, Op, Piece};
-use crate::play::{Reason, names_in};
+use crate::play::{LOOPS, Reason, names_in};
 use crate::value::Scalar;
 use crate::yaml::{self, Kind, Node};
 
@@ -993,9 +993,7 @@ pub(crate) fn ends(node: &Node, ignores: bool) -> Result<(), Reason> {
     if ignores || node.get("ignore_errors").is_some() || node.get("failed_when").is_some() {
         return Err("a task with ignore_errors or failed_when is not converted if no file exists on some systems: give it a when for those that have one".into());
     }
-    let list = ["loop", "with_items", "with_list"]
-        .iter()
-        .find_map(|k| node.get(k));
+    let list = LOOPS.iter().find_map(|k| node.get(k));
     if list.is_some_and(|l| l.items().is_none_or(<[Node]>::is_empty)) {
         return Err("a task with a loop that can be empty is not converted if no file exists on some systems: give it a when for those that have one".into());
     }

@@ -6,7 +6,7 @@ use crate::args::Arg;
 use crate::jinja::{self, Expr};
 use crate::modules;
 use crate::options::joined_and;
-use crate::play::{Found, Inherit, Play, Reason, names_in};
+use crate::play::{Found, Inherit, LOOPS, Play, Reason, names_in};
 use crate::source::{self, Item, Prop, Step};
 use crate::typed::{Absent, Ty, Typed, level};
 use crate::yaml::Node;
@@ -18,9 +18,6 @@ pub(crate) const HINT: &str =
 /// The keywords whose expressions Ansible evaluates after the task, or prints
 /// as they are.
 const LATER: [&str; 5] = ["name", "vars", "changed_when", "failed_when", "until"];
-
-/// The keywords of a loop.
-const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
 
 /// The variable that the reason of a missing value names.
 fn undefined(reason: &str) -> Option<&str> {
