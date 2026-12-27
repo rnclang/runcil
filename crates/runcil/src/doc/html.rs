@@ -3,7 +3,7 @@
 
 use std::fmt::{self, Write as _};
 
-use super::model::{DefaultValue, Document, Handler, Output, Parameter};
+use super::model::{Bindings, DefaultValue, Document, Handler, Output, Parameter};
 
 struct Text<'a>(&'a str);
 
@@ -58,6 +58,7 @@ pub(super) fn render(document: &Document) -> String {
             let _ = writeln!(page, r#"<p class="usage"><code>{}</code></p>"#, Text(usage));
         }
         signature(&mut page, &entry.params, entry.output.as_ref());
+        bindings(&mut page, &entry.bindings);
         if !entry.tags.is_empty() {
             page.push_str("<p>Tags:");
             for (i, tag) in entry.tags.iter().enumerate() {
@@ -103,6 +104,7 @@ pub(super) fn render(document: &Document) -> String {
                 operation.doc.as_deref(),
             );
             signature(&mut page, &operation.params, operation.output.as_ref());
+            bindings(&mut page, &operation.bindings);
             handlers(&mut page, &operation.handlers);
             page.push_str("</section>\n");
         }
@@ -120,6 +122,31 @@ pub(super) fn render(document: &Document) -> String {
     }
     page.push_str("</main>\n</div>\n</body>\n</html>\n");
     page
+}
+
+fn bindings(page: &mut String, bindings: &Bindings) {
+    if bindings.secrets.is_empty() && bindings.sessions.is_empty() {
+        return;
+    }
+    page.push_str("<h3>Required in <code>using</code></h3>\n<ul>\n");
+    for (kind, list) in [
+        ("Secret", &bindings.secrets),
+        ("Session", &bindings.sessions),
+    ] {
+        for binding in list {
+            let _ = write!(
+                page,
+                "<li>{kind} <code>{}: {}</code>",
+                Text(&binding.name),
+                Text(&binding.ty)
+            );
+            if let Some(doc) = &binding.doc {
+                let _ = write!(page, r#"<p class="prose">{}</p>"#, Text(doc));
+            }
+            page.push_str("</li>\n");
+        }
+    }
+    page.push_str("</ul>\n");
 }
 
 fn handlers(page: &mut String, list: &[Handler]) {

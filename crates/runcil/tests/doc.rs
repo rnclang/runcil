@@ -712,3 +712,130 @@ group "local":
         assert!(!text.contains("<db>"), "{text}");
     }
 }
+
+#[test]
+fn required_bindings_belong_to_their_caller_and_never_show_values() {
+    let p = Project::new("bindings");
+    p.put(
+        "worker.rcl",
+        r#"secret importedOnly: string
+
+session upstream: host
+
+upstream.exec ["cat"], stdin: importedOnly
+"#,
+    );
+    p.put(
+        "main.rcl",
+        r#"import "./worker.rcl"
+
+## Send <data> | never publish it.
+@build: true
+secret payload: string
+@build: false
+secret excluded: string
+
+## Second machine.
+session extra: host
+
+sessions:
+    managed: ssh:
+        host: "hidden.example"
+        user: "hiddenUser"
+        agent: true
+
+operation store:
+    ## Job bytes.
+    secret data: bytes
+
+    ## Destination <host>.
+    session sink: ssh
+
+    sink.exec ["cat"], stdin: data
+
+operation quiet:
+    message "ready"
+
+worker:
+    using:
+        importedOnly: payload
+        upstream: extra
+"#,
+    );
+
+    for format in ["json", "md", "html"] {
+        let out = p
+            .command(&["--format", format, "--show-defaults", "main.rcl"])
+            .env("RUNCIL_SECRET_payload", "fixture-value")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        for absent in [
+            "fixture-value",
+            "excluded",
+            "importedOnly",
+            "upstream",
+            "hidden.example",
+            "hiddenUser",
+            "managed",
+        ] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+        if format == "json" {
+            let doc: Value = serde_json::from_str(&text).unwrap();
+            let entry = &doc["entries"][0];
+            assert_eq!(doc["version"], 1);
+            assert_eq!(
+                entry["secrets"],
+                serde_json::json!([
+                    {"name":"payload","type":"string","doc":"Send <data> | never publish it."}
+                ])
+            );
+            assert_eq!(
+                entry["sessions"],
+                serde_json::json!([
+                    {"name":"extra","type":"host","doc":"Second machine."}
+                ])
+            );
+            let store = &entry["operations"][0];
+            assert_eq!(
+                store["secrets"],
+                serde_json::json!([
+                    {"name":"data","type":"bytes","doc":"Job bytes."}
+                ])
+            );
+            assert_eq!(
+                store["sessions"],
+                serde_json::json!([
+                    {"name":"sink","type":"ssh","doc":"Destination <host>."}
+                ])
+            );
+            for key in ["secrets", "sessions"] {
+                assert!(entry["operations"][1].get(key).is_none());
+            }
+        } else {
+            for name in [
+                "payload",
+                "extra",
+                "sink",
+                "bytes",
+                "ssh",
+                "Job bytes.",
+                "Second machine.",
+            ] {
+                assert!(text.contains(name), "{name}: {text}");
+            }
+            assert!(!text.contains("<data>") && !text.contains("<host>"));
+            assert!(text.contains(if format == "md" {
+                "&#60;data&#62; &#124;"
+            } else {
+                "&lt;data&gt; |"
+            }));
+        }
+    }
+}

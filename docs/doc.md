@@ -5,8 +5,9 @@ one HTML page.
 
 Use whole lines that start with `##` to describe a file or declaration.
 Leave a blank line after the file description unless it ends the file.
-For a parameter, a template, a handler or a declared operation, put
-the comment immediately above it at the same indentation.
+For a parameter, a secret, a required session, a template, a handler or a
+declared operation, put the comment immediately above it at the same
+indentation.
 If the declaration has annotations, put the comment above the first one.
 `runcil fmt` keeps unrelated descriptions separate when it aligns a block.
 
@@ -36,6 +37,14 @@ operations and public template signatures. A template used through two
 aliases appears once.
 See the [example with an imported template](design/doc/project/reference.md)
 and its [version 1 JSON](design/doc/project/reference.json).
+
+When a caller must supply a secret or a session in `using`, the reference
+lists its name, type and any documentation next to the scenario or
+declared operation that requires it. For example, `session backup: host`
+requires the caller to bind `backup`. A session configured in a `sessions`
+block needs no binding. In JSON, `secrets` and `sessions` appear only
+when nonempty. Neither secret values nor session settings appear, even
+with `--show-defaults`. Review the names and comments before sharing.
 
 Each scenario and declared operation lists the handlers it can run at
 its end or pass to its caller. For example, if a call defers a database
