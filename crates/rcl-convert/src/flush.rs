@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::play::{Binding, Inherit, Input, Play, Reason};
+use crate::play::{Binding, Inherit, Input, Play, Reason, State};
 use crate::source::{self, Group, Handler, Item, Prop, Value};
 use crate::yaml::Node;
 
@@ -34,6 +34,61 @@ pub(crate) struct Segment {
     /// The names that the list had before them.
     pub scope: HashMap<String, Binding>,
 }
+
+/// Handlers that were notified and did not run yet.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Waiting {
+    /// One of this file, by its name in the scenario.
+    Own(String),
+    /// Those of a role in `roles` or in the dependencies of a role.
+    Role,
+    /// Those of a module that a task invokes, by its name.
+    Included(String),
+}
+
+impl Waiting {
+    /// The name of a handler of this file.
+    fn own(&self) -> Option<&String> {
+        match self {
+            Waiting::Own(name) => Some(name),
+            Waiting::Role | Waiting::Included(_) => None,
+        }
+    }
+}
+
+/// A module with `flush_handlers`, before which handlers of this file or of
+/// other roles wait.
+#[derive(Debug, Clone)]
+pub(crate) struct Flushing {
+    pub name: String,
+    pub line: usize,
+}
+
+/// Lets the groups give on the handlers that a module inside gives to the
+/// scope around it. Gives whether the list has such a step.
+pub(crate) fn pass_on(list: &mut [Item]) -> bool {
+    let mut gives = false;
+    for item in list {
+        match item {
+            Item::Step(step) => gives |= step.props.iter().any(|p| p.key == DEFER),
+            Item::Group(group) => {
+                let inside = pass_on(&mut group.steps);
+                // A hook is a scope of its own.
+                pass_on(&mut group.on_failure);
+                pass_on(&mut group.always);
+                if inside && !group.runs {
+                    group.props.push(Prop::expr(DEFER, "true"));
+                    gives = true;
+                }
+            }
+            Item::Values(..) | Item::Comment(_) => {}
+        }
+    }
+    gives
+}
+
+/// The property with which the scope around a step runs its handlers.
+pub(crate) const DEFER: &str = "deferHandlers";
 
 /// The value of `meta`, if the task is one.
 pub(crate) fn meta_of(node: &Node) -> Option<&str> {
@@ -132,7 +187,7 @@ impl Play<'_> {
         node: &Node,
         action: &str,
         inh: &Inherit,
-        outside: usize,
+        outside: &[Waiting],
         segment: &mut Option<Segment>,
         out: &mut Vec<Item>,
     ) -> Result<(), Reason> {
@@ -169,14 +224,29 @@ impl Play<'_> {
         // The handlers of the file run there anyway.
         if inh.last {
             self.st.flushed_last = !inh.conditional;
+            if inh.conditional && self.tasks_dir.is_some() && !self.st.notified.is_empty() {
+                self.note(
+                    node.line,
+                    "flush_handlers has a condition: the handlers run with those of the play, also where the condition is true".into(),
+                );
+            }
             return Ok(());
         }
-        if outside > 0 {
+        if outside.iter().any(|w| w.own().is_some()) {
             return Err("flush_handlers is not converted there: a task before the block or the file notified a handler, and the group for flush_handlers has to hold that task too".into());
+        }
+        if !outside.is_empty() {
+            self.note(
+                node.line,
+                "a role before the block or the file notified handlers, which run at the end of their own scope, and flush_handlers runs them in Ansible".into(),
+            );
         }
         let title = node.get("name").and_then(Node::text);
         let comment = title.map(|t| vec![t.to_owned()]).unwrap_or_default();
         let Some(segment) = segment.take() else {
+            if !outside.is_empty() {
+                return Ok(());
+            }
             self.note(
                 node.line,
                 "no converted task before flush_handlers notifies a handler, so it is left out"
@@ -211,8 +281,8 @@ impl Play<'_> {
         segment: Segment,
         out: &mut Vec<Item>,
     ) {
-        let notified = std::mem::take(&mut self.st.notified);
-        let names = self.reached_handlers(notified);
+        let notified = self.st.notified.split_off(segment.notified);
+        let names = self.reached_handlers(&notified);
         let handlers = self.handlers_named(&names);
         self.st.grouped.extend(names);
         let mut steps = out.split_off(segment.at);
@@ -231,6 +301,7 @@ impl Play<'_> {
         };
         group.comments.splice(0..0, comments);
         group.handlers = handlers;
+        group.runs = true;
         out.push(Item::Group(group));
         // A group keeps the names of its steps.
         let scope = self.st.scopes.last_mut().expect("a scope");
@@ -257,6 +328,51 @@ impl Play<'_> {
         }
     }
 
+    /// Whether the step that was just converted, with the result `done`, has
+    /// `flush_handlers` in a module while handlers of the segment wait. In
+    /// Ansible that runs them too, and a module cannot, so they run before the
+    /// step. Then the steps of the segment are a group, the state is that
+    /// `before` the step, and the caller converts it again.
+    pub(crate) fn runs_before(
+        &mut self,
+        done: &Result<Vec<Item>, Reason>,
+        before: &State,
+        segment: &mut Option<Segment>,
+        out: &mut Vec<Item>,
+    ) -> bool {
+        if done.is_err() || self.st.flushing.len() <= before.flushing.len() {
+            return false;
+        }
+        let (Some(waiting), Some(module)) = (segment.take(), self.st.flushing.last().cloned())
+        else {
+            return false;
+        };
+        self.st = before.clone();
+        self.note(
+            module.line,
+            format!(
+                "{} has flush_handlers, which in Ansible also runs the handlers that wait before it: here they run before it starts",
+                module.name
+            ),
+        );
+        let title = format!("Run the handlers before {}", module.name);
+        self.run_handlers(&title, Vec::new(), &module.name, waiting, out);
+        true
+    }
+
+    /// Notes the modules with `flush_handlers` for which that was not possible.
+    pub(crate) fn flushing_notes(&mut self) {
+        for module in std::mem::take(&mut self.st.flushing) {
+            self.note(
+                module.line,
+                format!(
+                    "{} has flush_handlers, which runs the handlers of the tasks before it too in Ansible: here they run at the end of their own scope",
+                    module.name
+                ),
+            );
+        }
+    }
+
     /// The place of a handler in the order of the input.
     pub(crate) fn handler_place(&self, ident: &str) -> Option<usize> {
         self.handlers.iter().position(|h| h.ident == ident)
@@ -269,12 +385,22 @@ impl Play<'_> {
     pub(crate) fn out_of_order(&mut self, notify: &[String], line: usize) {
         for new in notify {
             let place = self.handler_place(new);
-            let waits = self.st.notified.iter();
-            let Some(first) = waits
-                .clone()
-                .find(|n| self.handler_place(n) > place)
-                .cloned()
-            else {
+            let included = self.st.notified.iter().find_map(|w| match w {
+                Waiting::Included(name) => Some(name.clone()),
+                Waiting::Own(_) | Waiting::Role => None,
+            });
+            if let Some(role) = included
+                && self.st.disordered.insert((role.clone(), String::new()))
+            {
+                self.note(
+                    line,
+                    format!(
+                        "Ansible runs the handler {new} before those of {role}, which a task includes: the scenario runs the handlers in the order in which they are notified"
+                    ),
+                );
+            }
+            let mut waits = self.st.notified.iter().filter_map(Waiting::own);
+            let Some(first) = waits.find(|n| self.handler_place(n) > place).cloned() else {
                 continue;
             };
             if self.st.disordered.insert((first.clone(), new.clone())) {
@@ -290,9 +416,9 @@ impl Play<'_> {
 
     /// `names` and the handlers that these handlers notify, in the order of
     /// the input.
-    fn reached_handlers(&mut self, names: Vec<String>) -> Vec<String> {
+    fn reached_handlers(&mut self, waiting: &[Waiting]) -> Vec<String> {
         let mut found: HashSet<String> = HashSet::new();
-        let mut todo = names;
+        let mut todo: Vec<String> = waiting.iter().filter_map(Waiting::own).cloned().collect();
         while let Some(name) = todo.pop() {
             let node = self.handlers.iter().find(|h| h.ident == name);
             let Some(node) = node.map(|h| h.node.clone()) else {
@@ -340,7 +466,7 @@ impl Play<'_> {
     /// steps of groups with their own handlers notify.
     pub(crate) fn file_handlers(&mut self) -> Vec<Handler> {
         let notified = self.st.notified.clone();
-        let reached = self.reached_handlers(notified);
+        let reached = self.reached_handlers(&notified);
         let all = self.handlers.iter().map(|h| h.ident.clone());
         let names: Vec<String> = all
             .filter(|i| reached.contains(i) || !self.st.grouped.contains(i))

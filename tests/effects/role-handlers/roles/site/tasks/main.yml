@@ -1,0 +1,5 @@
+- name: Write the configuration of the site
+  copy:
+    dest: "/srv/roles/{{ site_name }}.conf"
+    content: "site {{ site_name }}\n"
+  notify: restart site

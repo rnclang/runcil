@@ -107,6 +107,9 @@ pub struct Group {
     pub props: Vec<Prop>,
     /// The handlers of the group.
     pub handlers: Vec<Handler>,
+    /// It runs the handlers of the roles inside. Another group gives them to
+    /// the scope around it.
+    pub runs: bool,
     /// The steps.
     pub steps: Vec<Item>,
     /// The hook `on failure`.

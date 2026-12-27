@@ -28,4 +28,5 @@ message "$site_name is in $site_root":
 
 sudo.webserver:
     title: "Set up the web server"
+    deferHandlers: true
     forward args

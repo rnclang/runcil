@@ -254,7 +254,7 @@ fn property<'a>(
             ..
         } => fields(block, &place.at(&name.name), f),
         Property::Hook { body, .. } => items(tree, &body.items, f),
-        Property::Notify { .. } => {}
+        Property::Notify { .. } | Property::DeferHandlers { .. } => {}
         Property::Forward(forward) => f(Part::Expr(&forward.source), place),
     }
 }

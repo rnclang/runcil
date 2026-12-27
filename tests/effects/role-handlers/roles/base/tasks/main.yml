@@ -1,0 +1,5 @@
+- name: Write the settings that every site has
+  copy:
+    dest: /srv/roles/base.conf
+    content: "base\n"
+  notify: reload base

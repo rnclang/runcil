@@ -806,6 +806,10 @@ pub struct Group {
     /// The `values` blocks and the settings of the sessions of the group,
     /// then its steps; its sessions, its handlers and its output.
     pub steps: Sequence,
+    /// `deferHandlers: true`: the scope around the step runs the handlers
+    /// of the group (`language.md`, section 27.8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_handlers: bool,
     /// The hooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Hooks>,
@@ -1066,6 +1070,10 @@ pub struct Operation {
     /// The handlers that the step notifies, in the order of the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notify: Vec<Notify>,
+    /// `deferHandlers: true`: the scope around the step runs the handlers
+    /// of the module (`language.md`, section 27.8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_handlers: bool,
     /// The hooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Hooks>,

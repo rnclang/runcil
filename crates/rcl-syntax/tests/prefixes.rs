@@ -222,6 +222,7 @@ fn summary(prop: &Property) -> String {
         Property::Title { .. } => "title".into(),
         Property::Each(_) => "each".into(),
         Property::Notify { .. } => "notify".into(),
+        Property::DeferHandlers { .. } => "deferHandlers".into(),
         Property::Sensitive { .. } => "sensitive".into(),
         Property::Output(_) => "output".into(),
         Property::Forward(_) => "forward".into(),

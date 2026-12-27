@@ -22,6 +22,7 @@ sudo.common:
 @tags(nginx, web)
 sudo.nginx:
     when: with_nginx
+    deferHandlers: true
     forward args
     nginx_sites: [
         {name: "shop.example.com", root: "/srv/shop/public"},
@@ -31,6 +32,7 @@ sudo.nginx:
 
 @tags(app)
 sudo.app:
+    deferHandlers: true
     forward args
     app_user: app_user
     app_root: app_root

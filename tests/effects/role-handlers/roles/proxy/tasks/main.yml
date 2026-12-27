@@ -1,0 +1,5 @@
+- name: Write the configuration of the proxy
+  copy:
+    dest: /srv/roles/proxy.conf
+    content: "certificate /srv/roles/certificate\n"
+  notify: restart proxy

@@ -1,0 +1,5 @@
+- name: Write a part
+  copy:
+    dest: /srv/roles/part.conf
+    content: "part\n"
+  notify: reload part

@@ -88,7 +88,7 @@ Nothing of the result stays then, so the command can run again.
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible |
-| `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. See "Handlers" |
+| `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. The roles are one section with `tasks`. See "Handlers", and "Order" for the handlers of roles |
 
 A variable that the playbook does not define, such as one of the inventory,
 becomes a parameter, with a note. A value under `!vault` becomes a `secret`
@@ -535,11 +535,26 @@ need different sessions. For a role as the only input, no play says whether
 `become` is set: a task with `become_user` alone runs as that user, and a note
 says so.
 
-**Order.** The handlers of a role run at the end of its module, and those of
-Ansible after the tasks of the play. A note says so where steps follow, and also
-where a role with `flush_handlers` follows a task of the play that notified a
-handler. A role that runs twice with different variables runs its handlers after
-each of the two, and Ansible runs them once, with the variables of the second.
+**Order.** Ansible runs the handlers of all roles after the tasks of the play.
+The invocation of a role that notifies a handler has `deferHandlers: true`: the
+scenario runs its handlers at its own end, with the variables of the role. So
+has a block that is a `group` with such a role inside. The handlers of a role
+that ends with `flush_handlers` run at its end, as in Ansible.
+
+These differences stay:
+
+- `flush_handlers` inside a role also runs the handlers that wait before the
+  role. A module does not see them, so the steps that notified them become a
+  `group`, and they run just before that role. A note says so. Where these steps
+  stand outside the block of the role, they run at the end of their own scope.
+- Ansible runs the handlers of the play before those of a role that
+  `include_role` or `import_role` names, and the scenario runs them in the order
+  in which they are notified. A note says so where a task after the role
+  notifies a handler.
+- The handlers of a role in `rescue` or `always` run at the end of that part. A
+  note says so.
+- A role that runs twice with different variables runs its handlers for each of
+  the two, and Ansible runs them once, with the variables of the second.
 
 Ansible runs a role once in a play for the same variables. The converter leaves
 the second entry out. It cannot leave out a role that two other roles depend on,

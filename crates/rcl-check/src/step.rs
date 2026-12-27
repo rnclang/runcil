@@ -805,6 +805,7 @@ impl<'a> Checker<'a> {
         let mut hooks = Vec::new();
         let mut output_prop = None;
         let mut outputs_prop = None;
+        let mut defer_handlers = false;
         let mut unused = TryBinding {
             ty: None,
             at: self.pos(group.header),
@@ -828,6 +829,7 @@ impl<'a> Checker<'a> {
                 }
                 Property::Hook { kind, body } => hooks.push((*kind, body)),
                 Property::Output(out) => output_prop = Some(out),
+                Property::DeferHandlers { value, .. } => defer_handlers = *value,
                 _ => {
                     self.error(
                         Code::NotSupported,
@@ -968,6 +970,7 @@ impl<'a> Checker<'a> {
                 handlers,
                 output,
             },
+            defer_handlers,
             hooks,
         })
     }

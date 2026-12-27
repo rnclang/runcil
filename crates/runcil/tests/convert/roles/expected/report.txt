@@ -1,4 +1,3 @@
-site.yml:1: note: the handlers of the roles run at the end of each role (nginx, app), and Ansible runs them after the tasks of the play
 site.yml:9: note: the variable with_nginx became the parameter with_nginx
 site.yml:9: note: these defaults of the role nginx are not parameters here: nginx_user, nginx_workers, nginx_conf_dir, nginx_log_dir, nginx_access_log. Declare one and give it to the role to set it from outside
 site.yml:9: note: the role nginx runs common again: Ansible runs a role once in a play with the same variables

@@ -8,3 +8,12 @@ exec "prepare":
     policy: timeout: 30m, allowFail: true
     outputs.path: result.text
     args: when: true, notify: 1
+
+web "a", deferHandlers: true
+
+@[deferHandlers]: false
+group "restart":
+    deferHandlers: true
+    steps:
+        web:
+            deferHandlers: false

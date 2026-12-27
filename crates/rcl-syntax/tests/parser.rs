@@ -579,6 +579,7 @@ fn short_forms_give_the_same_nodes() {
                 Property::Hook { kind, .. } => kind.text().to_owned(),
                 Property::Each(_) => "each".to_owned(),
                 Property::Notify { .. } => "notify".to_owned(),
+                Property::DeferHandlers { .. } => "deferHandlers".to_owned(),
                 Property::Sensitive { .. } => "sensitive".to_owned(),
                 Property::Fields { name, .. }
                 | Property::Limit { name, .. }

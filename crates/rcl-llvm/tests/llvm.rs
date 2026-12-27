@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 59dd6b77afdf. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 2edf1a802cf6. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -126,7 +126,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
 }
 
 /// Modules of the golden projects, by the name of the golden file.
-const MODULES: [(&str, &str, &str); 3] = [
+const MODULES: [(&str, &str, &str); 4] = [
     (
         "module",
         "retention.rcl",
@@ -142,9 +142,14 @@ const MODULES: [(&str, &str, &str); 3] = [
         "archive.rcl",
         "primary param path: string\n\nsession backup: host\n\nexec [\"tar\", \"-czf\", \"/tmp/app.tar.gz\", path]\nbackup.exec \"ls /srv/backup\"\n",
     ),
+    (
+        "deferred-handlers",
+        "retention.rcl",
+        "primary param dir: string\n\nhandler report:\n    message \"Pruned $dir\"\n\nexec [\"prune\", dir]:\n    notify: report\n",
+    ),
 ];
 
-const GOLDEN: [(&str, &str); 22] = [
+const GOLDEN: [(&str, &str); 23] = [
     (
         "sessions",
         "import \"./archive.rcl\"\n\nparam server: string\nsecret pass: string\n\nsessions:\n    web: ssh:\n        host: server\n        user: \"deploy\"\n        password: pass\n    root: sudo via: web\n\nroot.exec \"systemctl restart app\"\n\ngroup \"As the app\":\n    values:\n        user: \"app\"\n\n    sessions:\n        app: sudo via: root, user: user\n\n    on: app\n\n    steps:\n        exec \"id -un\"\n\nsudo.archive \"/var/lib/app\":\n    using:\n        backup: web\n\narchive \"/etc/app\":\n    using:\n        backup: target\n",
@@ -164,6 +169,10 @@ const GOLDEN: [(&str, &str); 22] = [
     (
         "handler",
         "param config: string\n\nhandler reload:\n    exec \"systemctl reload nginx\"\n\ngroup \"Configure\":\n    steps:\n        exec [\"write\", config]:\n            notify: reload\n",
+    ),
+    (
+        "deferred-handlers",
+        "import \"./retention.rcl\" as retention\n\nretention \"/opt/releases\", deferHandlers: true\n\ngroup \"Configure\":\n    deferHandlers: true\n    handler reload:\n        exec \"systemctl reload nginx\"\n\n    steps:\n        exec \"make\":\n            notify: reload\n",
     ),
     (
         "repeated",

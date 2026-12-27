@@ -1,0 +1,2 @@
+- name: reload part
+  command: note reload-part

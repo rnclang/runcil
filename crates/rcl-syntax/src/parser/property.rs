@@ -38,6 +38,7 @@ impl Parser<'_> {
                 Property::Title { key, .. } => ("title", *key),
                 Property::Each(each) => ("each", each.key),
                 Property::Notify { key, .. } => ("notify", *key),
+                Property::DeferHandlers { key, .. } => ("deferHandlers", *key),
                 Property::Sensitive { key, .. } => ("sensitive", *key),
                 Property::Fields { name, .. } => (name.name.as_str(), name.span),
                 Property::Limit { name, value } => {
@@ -125,7 +126,8 @@ impl Parser<'_> {
     }
 
     /// The value of the property `token` after its colon: `each`,
-    /// `notify`, `sensitive`, `concurrency` or `maxFailures`.
+    /// `notify`, `deferHandlers`, `sensitive`, `concurrency` or
+    /// `maxFailures`.
     pub(super) fn control_value(&mut self, token: &Token) -> R<Property> {
         let key = token.span;
         Ok(match self.text(key) {
@@ -152,6 +154,15 @@ impl Parser<'_> {
                     bracketed,
                     span: key.to(rcl_diag::Span::new(self.last_end, self.last_end)),
                 }
+            }
+            "deferHandlers" => {
+                let token = self.peek();
+                let value = self.is_word(token, "true");
+                if !value && !self.is_word(token, "false") {
+                    return Err(self.unexpected(token, "true or false"));
+                }
+                let span = key.to(self.bump().span);
+                Property::DeferHandlers { key, value, span }
             }
             "sensitive" => Property::Sensitive {
                 key,
