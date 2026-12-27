@@ -23,15 +23,11 @@ checkouts of the two repositories next to each other, `runcil/` and
 
 ## Before the first tag
 
-- Release 0.1 has everything that was decided for it
-  ([#40](https://github.com/rnclang/runcil/issues/40)). Two things were
-  open when this page was written:
-  - The review of every area, and the fixes of what it finds
-    ([#361](https://github.com/rnclang/runcil/issues/361)).
-  - The owner has looked through the decisions that were made without an
-    answer ([rnclang/rnclang#333](https://github.com/rnclang/rnclang/issues/333)).
-    They are easy to change until the release, and after it a change can
-    break scenarios.
+- Check the remaining work for [release 0.1](https://github.com/rnclang/runcil/issues/40).
+  The [review of each area](https://github.com/rnclang/runcil/issues/361)
+  is complete. Before the first tag, the owner must review the
+  [decisions made without an answer](https://github.com/rnclang/rnclang/issues/333)
+  and any changes they require. A change after the release can break scenarios.
 
   The label `milestone-7` marks the open issues in all three repositories:
 
@@ -206,10 +202,10 @@ git switch -c build/release-0.1.0 origin/master
 cargo xtask lock --runtime v0.1.0 --kits kit-1.101.0
 ```
 
-The command downloads all eight archives and checks each against
-`SHA256SUMS`. It refuses kits and packs with different versions of LLVM, and
-packs that were built from other contract files. If it refuses, `toolchain.lock`
-stays as it was, and the message says which part differs.
+The command downloads six packs and four kits. It checks each archive
+against `SHA256SUMS`. It refuses kits and packs with different versions
+of LLVM and packs built from other contract files. If it refuses,
+`toolchain.lock` stays as it was. The message says which part differs.
 
 Set `version` in `Cargo.toml` to `0.1.0`, then let cargo update both lock
 files:
@@ -217,6 +213,19 @@ files:
 ```sh
 cargo update --workspace
 cargo update --workspace --manifest-path fuzz/Cargo.toml
+```
+
+The generated LLVM modules contain the CLI version. Update the fixtures
+and then test them with updates off. Check the diff before committing.
+For a version change from 0.0.0 to 0.1.0, only the embedded version
+changes in these files.
+
+```sh
+unset RCL_UPDATE
+RCL_UPDATE=1 cargo test --locked -p rcl-llvm --test llvm golden_modules -- --exact
+cargo test --locked -p rcl-llvm --test llvm
+git diff -- crates/rcl-llvm/tests/golden
+cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
 ```
 
 Check that `runcil` fetches the published parts, with a new cache and without
