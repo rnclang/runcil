@@ -225,11 +225,43 @@ fn an_entry_stays_while_its_program_starts() {
         let early = receive.recv_timeout(Duration::from_millis(200));
         assert!(early.is_err() && program.exists());
         drop(held);
+        // On macOS the loader can still need the path after exec closes
+        // the lock. The old timestamp predates this launch.
+        #[cfg(target_os = "macos")]
+        {
+            assert!(receive.recv_timeout(Duration::from_millis(200)).is_err());
+            assert!(program.exists());
+        }
         for _ in 0..2 {
             receive.recv().expect("the end of the removal");
         }
     });
     assert!(!program.exists());
+}
+
+#[test]
+fn a_cleaner_waiting_on_an_old_entry_leaves_its_replacement_alone() {
+    let temp = Temp::new("replacement");
+    let cache = Cache::open(&temp.0, 0).expect("open");
+    let key = key(1);
+    let original = cache.program(&key, |work| build(work, 1)).unwrap();
+    let held = fs::File::open(original.path.with_file_name(USED)).unwrap();
+    held.lock().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let cleaner = scope.spawn(|| {
+            cache.clean().unwrap();
+            send.send(()).unwrap();
+        });
+        assert!(receive.recv_timeout(Duration::from_millis(200)).is_err());
+        // The first cleaner unlinks the entry while holding its lock.
+        fs::remove_dir_all(cache.entry(&key)).unwrap();
+        let next = cache.program(&key, |work| build(work, 2)).unwrap();
+        age(&next.path.with_file_name(USED), DAY);
+        drop(held);
+        cleaner.join().unwrap();
+        assert_eq!(fs::read(next.path).unwrap(), b"xx");
+    });
 }
 
 #[test]
