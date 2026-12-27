@@ -194,7 +194,7 @@
     "licenses/crates/rustls-webpki-0.103.17/LICENSE": "5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a",
     "licenses/crates/salsa20-0.11.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
     "licenses/crates/salsa20-0.11.0/LICENSE-MIT": "6bfc9e0412997fc00de5379aa3b2e919449d2adee1aee3b0cb9ee0a5fd367956",
-    "licenses/crates/saphyr-parser-0.4.1/LICENSE": "932dc213b1bbd3d5950e155cf0c8f065aaa6e520d01f410cfaacec5798b8215b",
+    "licenses/crates/saphyr-parser-0.5.0/LICENSE": "932dc213b1bbd3d5950e155cf0c8f065aaa6e520d01f410cfaacec5798b8215b",
     "licenses/crates/scrypt-0.12.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
     "licenses/crates/scrypt-0.12.0/LICENSE-MIT": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88",
     "licenses/crates/sec1-0.8.1/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
@@ -255,8 +255,8 @@
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
     "rt-native.a": "574050c3e356f4e35d84090ce2a9b6d96172314ff9af24dfe90f7286ae1218d9",
-    "rt.a": "783ad0c89aef22440fe22ca16468da3a5d7b956c0632b833a13b1446c7dca5aa",
-    "rt.bc": "1ff80413e9c2411562a84cf688556f28389c841b72575ebc84ab446e6f566908"
+    "rt.a": "1b8bb9f6e3ffaee6c9e9f550acff5732edbc93948d07117de30803183525244b",
+    "rt.bc": "dd511dc55aa306913f5688255a7f4f5f5139fe6c5263ffc533b79c0d1a7bd561"
   },
   "link": {
     "flavor": "darwin",

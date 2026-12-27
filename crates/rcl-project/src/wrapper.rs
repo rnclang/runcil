@@ -336,14 +336,17 @@ impl Wrapper {
             let _ = writeln!(text, "        args{n}: @args{n}@");
         }
         text.push_str(READY);
+        // The hosts that go on, and how many failed before.
+        let (mut ready, mut failed) = ("@ready@".to_owned(), "@failed@".to_owned());
         for (n, play, module) in &plays {
             let _ = write!(
                 text,
                 "\ngroup \"Run on the hosts\" as @ran{n}@:
-    each: @c@ in @ready@
+    each: @c@ in {ready}
     when: @c@.args{n} != null
     concurrency: @parallel@
-    maxFailures: max(1, @failureLimit@ - @failed@)
+    maxFailures: max(1, @failureLimit@ - {failed})
+    policy.allowFail: true
 
 "
             );
@@ -355,8 +358,20 @@ impl Wrapper {
                 "\n    steps:\n        @play{n}@:\n            forward @c@.args{n}\n"
             );
             using(&mut text, &secrets_of(&module.scenario, &module.variables));
+            let _ = write!(
+                text,
+                "
+values:
+    @ready{n}@: collect
+        each: @i@, @c@ in {ready}
+        when: not @ran{n}@.iterations[@i@].failed
+        item: @c@
+    @failed{n}@: {failed} + len({ready}) - len(@ready{n}@)
+"
+            );
+            (ready, failed) = (format!("@ready{n}@"), format!("@failed{n}@"));
         }
-        text.push_str(END);
+        let _ = write!(text, "\nfail \"Hosts failed\":\n    when: {failed} > 0\n");
         let of_play = |play: &Play, module: &Module| {
             let params = params_of(&module.scenario, &module.variables).into_iter();
             let params = params.map(|(name, _)| name.to_owned());

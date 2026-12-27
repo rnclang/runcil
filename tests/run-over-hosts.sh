@@ -310,4 +310,32 @@ content web2 'from three plays'
 has '^  failed +web1 \(RCL5101\)$'
 has '^  not started +web2$'
 
+case="with a higher limit the later plays run on the other hosts"
+play 1 --limit web --max-failures 2
+content web1 'from three plays'
+content web2 'after a failure'
+has '^  failed +web1 \(RCL5101\)$'
+has '^  changed +web2$'
+
+case="the failures of all plays count together"
+book=limit.yml
+cat >"$work/ansible/limit.yml" <<EOF
+- hosts: web1,web2
+  tasks:
+    - command: "test {{ inventory_hostname }} != web1"
+- hosts: web1,web2
+  tasks:
+    - command: "test {{ inventory_hostname }} != web2"
+- hosts: localhost
+  tasks:
+    - copy: {content: "{{ inventory_hostname }}\n", dest: $work/last}
+EOF
+play 1 --max-failures 2
+[ ! -e "$work/last" ] || fail "a play runs after the second failure"
+has '^  not started +localhost$'
+play 1 --max-failures 3
+[ "$(cat "$work/last")" = localhost ] || fail "the last play did not run"
+has '^  changed +localhost$'
+for name in web1 web2; do has "^  failed +$name \\(RCL5101\\)\$"; done
+
 echo "run-over-hosts.sh: every run behaves as expected"
