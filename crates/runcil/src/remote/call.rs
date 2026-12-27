@@ -66,7 +66,7 @@ impl Host {
     /// get. `ssh` passes none of them on.
     fn command(&self, words: &str, large: bool, hidden: &[OsString]) -> Command {
         if self.local() {
-            let mut command = Command::new("sh");
+            let mut command = crate::vault::scenario_command("sh");
             command.args(["-c", words]);
             for name in hidden {
                 command.env_remove(name);
@@ -83,7 +83,7 @@ impl Host {
             }
             return command;
         }
-        let mut command = Command::new("ssh");
+        let mut command = crate::vault::scenario_command("ssh");
         for option in [
             // A connection that is shared does not notice its loss.
             "ControlPath=none",

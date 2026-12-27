@@ -510,10 +510,19 @@ fn the_secrets_come_from_here() {
     far.plan(&["pass", "pass", &cut]);
     let source = "secret token: string\nsecret key: bytes\n\nexec [\"login\"]:\n    stdin: token\n";
     fs::write(far.world.dir.join("login.rcl"), source).unwrap();
-    let manifest = "language: 1\nsecrets:\n  key: {command: [printf, 'a\\n']}\n";
+    let manifest = r#"language: 1
+secrets:
+  key:
+    command: [sh, -c, 'test -z "${VAULT_TOKEN+x}${VAULT_SECRET_ID+x}" && printf "a\n"']
+"#;
     fs::write(far.world.dir.join("runcil.yaml"), manifest).unwrap();
     let mut command = far.command(&["run", "--remote=far", "login.rcl", "--secret-env=token=T"]);
-    let output = command.env("T", "it's \"x\"").output().unwrap();
+    let output = command
+        .env("T", "it's \"x\"")
+        .env("VAULT_TOKEN", "test-token")
+        .env("VAULT_SECRET_ID", "test-id")
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", report(&output));
     let want = r#"{"key":{"$bytes":"YQo="},"token":"it's \"x\""}"#;
     assert_eq!(far.home("secrets"), format!("{want}\n"));
@@ -847,6 +856,9 @@ fn a_run_on_this_machine_outlives_its_terminal() {
     .envs([
         ("TOKEN", "hidden 1"),
         ("KEY", "hidden 2"),
+        ("VAULT_TOKEN", "hidden 4"),
+        ("VAULT_SECRET_ID", "hidden 5"),
+        ("VAULT_NAMESPACE", "test-space"),
         ("PLAIN", "seen"),
     ])
     .env("RUNCIL_SECRET_other", "hidden 3")
@@ -857,7 +869,8 @@ fn a_run_on_this_machine_outlives_its_terminal() {
     assert_eq!(far.home("secrets"), format!("{want}\n"));
     let env = far.home("env");
     assert!(env.contains("PLAIN=seen\n"), "{env}");
-    assert!(!env.contains("hidden"), "{env}");
+    assert!(env.contains("VAULT_NAMESPACE=test-space\n"));
+    assert!(!env.contains("hidden"));
 }
 
 /// A connection that takes nothing holds the tool no longer than until a

@@ -28,6 +28,31 @@ fn warnings(world: &World) -> String {
 }
 
 #[test]
+fn a_scenario_does_not_inherit_vault_login_variables() {
+    let world = World::new("vault-env");
+    let script = r#"#!/bin/sh
+test -z "${VAULT_TOKEN+x}${VAULT_SECRET_ID+x}" || exit 11
+test "$VAULT_NAMESPACE" = test-space || exit 12
+echo ready
+"#;
+    fs::write(world.dir.join("program.sh"), script).unwrap();
+    let env = [
+        ("VAULT_TOKEN", "test-token"),
+        ("VAULT_SECRET_ID", "test-id"),
+        ("VAULT_NAMESPACE", "test-space"),
+    ];
+    for args in [
+        &["run", "hello.rcl"][..],
+        &["run", "hello.rcl"],
+        &["run", "--no-cache", "hello.rcl"],
+    ] {
+        let out = world.runcil_with(args, &env);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(text(&out.stdout), "ready\n");
+    }
+}
+
+#[test]
 fn run_passes_the_arguments_and_ends_with_the_status_of_the_program() {
     let world = World::new("args");
     fs::write(world.dir.join("f.yaml"), "{}\n").expect("write");
