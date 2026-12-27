@@ -29,6 +29,8 @@ pub struct Uses {
     /// The filter `combine` joins the variable with other mappings, so the
     /// values of all of them have one type.
     pub combined: bool,
+    /// The list filter also accepts a mapping and returns its keys.
+    pub listed: bool,
 }
 
 impl Uses {
@@ -54,6 +56,7 @@ impl Uses {
         self.truth |= other.truth;
         self.shown |= other.shown;
         self.combined |= other.combined;
+        self.listed |= other.listed;
         self.omitted |= other.omitted;
         for d in other.defaults {
             if !self.defaults.contains(&d) {
@@ -220,6 +223,11 @@ pub fn flow(vars: &[&Node], known: &Known, out: &mut HashMap<String, Uses>) {
     for name in open {
         if !name.contains('.') && whole(out, &name) {
             let uses = out.entry(name).or_default();
+            // An empty mapping or a merge is stronger evidence than the
+            // list filter, which would otherwise suggest a list of texts.
+            if uses.listed && matches!(uses.ty, Some(Ty::List(_))) {
+                uses.ty = None;
+            }
             uses.ty.get_or_insert_with(|| Ty::Map(Box::new(Ty::Any)));
         }
     }
@@ -742,6 +750,12 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             }
         }
         Expr::Filter(a, filter, args) => {
+            if filter == "list"
+                && args == &Args::default()
+                && let Expr::Name(n) = a.as_ref()
+            {
+                out.entry(n.clone()).or_default().listed = true;
+            }
             let want = filter_type(filter, args, want);
             if matches!(filter.as_str(), "default" | "d")
                 && let Some(n) = name(a)

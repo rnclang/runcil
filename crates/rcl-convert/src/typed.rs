@@ -261,6 +261,8 @@ pub struct Given {
     element: Option<Box<Given>>,
     /// The texts of the fields of a record.
     fields: Vec<(String, Given)>,
+    /// All alternatives have the same keys in the same order.
+    fixed_keys: bool,
     /// The fields of the record whose keys are not strings in the YAML file.
     pub others: Vec<String>,
 }
@@ -308,8 +310,16 @@ impl Given {
         Given {
             all: true,
             fields,
+            fixed_keys: true,
             ..Given::default()
         }
+    }
+
+    /// The exact key order can be lost when a loop joins two records or
+    /// when a caller can replace a default.
+    pub fn keys(&self) -> Option<impl Iterator<Item = &str>> {
+        (self.all && self.fixed_keys && self.others.is_empty())
+            .then(|| self.fields.iter().map(|(name, _)| name.as_str()))
     }
 
     /// The value of a parameter: a caller can give another one.
@@ -339,6 +349,13 @@ impl Given {
     pub fn or(self, other: Given) -> Given {
         let mut out = self;
         out.all &= other.all;
+        out.fixed_keys = out.fixed_keys
+            && other.fixed_keys
+            && out
+                .fields
+                .iter()
+                .map(|(k, _)| k)
+                .eq(other.fields.iter().map(|(k, _)| k));
         for text in other.texts {
             if !out.texts.contains(&text) {
                 out.texts.push(text);

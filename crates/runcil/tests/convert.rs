@@ -4914,6 +4914,112 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["param a"],
     },
     Row {
+        name: "an explicit list of the keys of a fixed mapping or a list",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars:
+    labels: {z: web, a: app}
+    words: [cat, dog]
+    empty: {}
+  tasks:
+    - debug: {msg: "{{ labels.keys() | list | join(',') }}"}
+    - debug: {msg: "{{ labels | list | join(':') }}"}
+    - debug: {msg: "{{ words | list | join(',') }}"}
+    - debug: {msg: "{{ ({'z': 1, 'a': 2, 'z': 3}) | list | join('-') }}"}
+    - debug: {msg: "empty={{ empty | list | join(',') }}."}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            r#"join(["z", "a"], ",")"#,
+            r#"join(["z", "a"], ":")"#,
+            r#"join(words, ",")"#,
+            r#"join(["z", "a"], "-")"#,
+            r#"join(keys(empty), ",")"#,
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the keys of a mapping from a caller",
+        files: &[
+            ("r/defaults/main.yml", "labels: {}\n"),
+            (
+                "r/tasks/main.yml",
+                r#"- debug: {msg: "{{ labels.keys() | list | join(',') }}"}
+"#,
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &["keys(labels)", "the order of their keys"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "keys of a required mapping with no default",
+        files: &[(
+            "main.yml",
+            r#"- debug: {msg: "{{ options.keys() | list | join(',') }}"}
+"#,
+        )],
+        paths: &["main.yml"],
+        status: 0,
+        has: &[
+            "param options: map[any]",
+            "keys(options)",
+            "the order of their keys",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a list of keys needs one order and string keys",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars:
+    labels: [{z: 1, a: 2}, {a: 3, z: 4}]
+    numbers: {1: abc, 2: def}
+  tasks:
+    - debug: {msg: "{{ item.keys() | list | join(',') }}"}
+      loop: "{{ labels }}"
+    - debug: {msg: "{{ numbers | list | join(',') }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "the order of the mapping keys can vary",
+            "a mapping with a non-string key",
+        ],
+        lacks: &["message join("],
+    },
+    Row {
+        name: "only a mapping has keys and only a list requests them",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars:
+    labels: {z: web, a: app}
+    words: [cat, dog]
+  tasks:
+    - debug: {msg: "{{ labels.keys('a') | list }}"}
+    - debug: {msg: "{{ words.keys() | list }}"}
+    - debug: {msg: "{{ labels.keys() }}"}
+    - debug: {msg: "{{ 'ab' | list }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:6: not converted",
+            "play.yml:7: not converted",
+            "play.yml:8: not converted",
+            "play.yml:9: not converted",
+        ],
+        lacks: &["keys(labels)", "keys(words)"],
+    },
+    Row {
         name: "filters for the elements of a list",
         files: &[(
             "a.yml",

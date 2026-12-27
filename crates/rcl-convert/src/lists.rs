@@ -248,12 +248,17 @@ impl Play<'_> {
         Ok((out?, own))
     }
 
+    /// The order of a map can differ from the input order.
+    pub(crate) fn note_key_order(&mut self, map: &Typed, line: usize) {
+        self.note(line, format!("the entries of {} come in the order of their keys, and Ansible keeps the order of the input", map.code));
+    }
+
     /// The filter `dict2items` for a map.
     fn items_of_map(&mut self, map: &Typed, value: &Ty, line: usize) -> Result<Typed, Reason> {
         let other = value
             .stand_in()
             .ok_or("dict2items of a mapping of mappings is not converted")?;
-        self.note(line, format!("the entries of {} come in the order of their keys, and Ansible keeps the order of the input", map.code));
+        self.note_key_order(map, line);
         let x = self.iteration();
         let field = |name: &str, ty: Ty| Field {
             name: name.into(),
