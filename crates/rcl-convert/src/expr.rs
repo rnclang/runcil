@@ -7,7 +7,7 @@ use rcl_value::func::regex::{Pattern, PatternError};
 use crate::args::Arg;
 use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
-use crate::modules::ONLY_ASCII;
+use crate::modules::{ONLY_ASCII, WRITES_NOTHING};
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
@@ -698,7 +698,20 @@ impl Play<'_> {
     ) -> Result<Typed, Reason> {
         let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
         if let [Piece::Insert(e)] = pieces.as_slice() {
-            return self.expr(e, want, line).map_err(|r| self.about(text, r));
+            // A string that is one `{% if %}` without `{% else %}`, or one that
+            // stands in a text, where a number is its digits.
+            let statement = text.contains("{%") && matches!(e, Expr::If(..));
+            let filled = match statement {
+                true if want == Some(&Ty::Str) => Some(closed(e, true)),
+                true if open(e) => Some(closed(e, false)),
+                _ => None,
+            };
+            if filled.is_some() && open(e) {
+                self.note(line, WRITES_NOTHING.to_owned());
+            }
+            return self
+                .expr(filled.as_ref().unwrap_or(e), want, line)
+                .map_err(|r| self.about(text, r));
         }
         let around = std::mem::take(&mut self.st.sensitive);
         let parts = self
@@ -2467,27 +2480,8 @@ impl Play<'_> {
     /// The value of `{{ e }}` in a text. An `if` without `else` writes nothing
     /// where its condition is false.
     pub(crate) fn inserted(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
-        fn closed(e: &Expr) -> Expr {
-            let text = |e: Expr| Expr::Filter(Box::new(e), "string".into(), Args::default());
-            match e {
-                Expr::If(a, test, b) => {
-                    let b = match b {
-                        Some(b) => text(closed(b)),
-                        None => Expr::Str(String::new()),
-                    };
-                    Expr::If(Box::new(text(closed(a))), test.clone(), Some(Box::new(b)))
-                }
-                e => e.clone(),
-            }
-        }
-        fn open(e: &Expr) -> bool {
-            match e {
-                Expr::If(a, _, b) => open(a) || b.as_ref().is_none_or(|b| open(b)),
-                _ => false,
-            }
-        }
         match open(e) {
-            true => self.expr(&closed(e), Some(&Ty::Str), line),
+            true => self.expr(&closed(e, true), Some(&Ty::Str), line),
             false => self.expr(e, Some(&Ty::Str), line),
         }
     }
@@ -2856,6 +2850,30 @@ fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
         given: then.given.or(other.given),
         ..Typed::new(code, ty, level::IF)
     })
+}
+
+/// Whether an `if` in the expression has no `else`.
+fn open(e: &Expr) -> bool {
+    match e {
+        Expr::If(a, _, b) => open(a) || b.as_ref().is_none_or(|b| open(b)),
+        _ => false,
+    }
+}
+
+/// The expression with an empty text for each `else` that is missing. With
+/// `texts`, every other value is a text too.
+fn closed(e: &Expr, texts: bool) -> Expr {
+    let Expr::If(a, test, b) = e else {
+        return match (e, texts) {
+            (Expr::Str(_), _) | (_, false) => e.clone(),
+            _ => Expr::Filter(Box::new(e.clone()), "string".into(), Args::default()),
+        };
+    };
+    let b = match b {
+        Some(b) => closed(b, texts),
+        None => Expr::Str(String::new()),
+    };
+    Expr::If(Box::new(closed(a, texts)), test.clone(), Some(Box::new(b)))
 }
 
 /// `then` where `test` is true, and else the value from before.

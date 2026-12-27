@@ -213,6 +213,17 @@ impl Playbook {
         }
     }
 
+    /// A text that depends on a condition, sometimes without `else`.
+    fn choice(&mut self) -> String {
+        let (test, text) = (self.test(), self.text());
+        let other = match self.random.below(3) {
+            0 => String::new(),
+            1 => "{% else %}other".to_owned(),
+            _ => format!("{{% else %}}{{{{ {} }}}}", self.text()),
+        };
+        format!("{{% if {test} %}}{{{{ {text} }}}}{other}{{% endif %}}")
+    }
+
     /// The text of a file or an argument, with insertions. Ansible replaces
     /// `$HOME` in an argument, and `convert` refuses it.
     fn content(&mut self) -> String {
@@ -221,8 +232,14 @@ impl Playbook {
             if part > 0 {
                 out.push(' ');
             }
-            match self.random.below(3) {
+            match self.random.below(4) {
                 0 => out.push_str(self.random.pick(&["word", "a: b", "# x", "100%", "$ x"])),
+                // A text in front of it, because Ansible has no text for a
+                // string that is only an `if` which writes nothing.
+                3 => {
+                    let choice = self.choice();
+                    let _ = write!(out, "is {choice}");
+                }
                 1 => {
                     let number = self.number();
                     let _ = write!(out, "{{{{ {number} }}}}");
@@ -243,6 +260,11 @@ impl Playbook {
             Ty::Text if self.random.once_in(4) && !self.of(Ty::Text).is_empty() => {
                 let other = self.var(Ty::Text).expect("a text");
                 format!("\"{{{{ {other} }}}} more\"")
+            }
+            Ty::Text if self.random.once_in(4) => {
+                let (test, text) = (self.test(), self.text());
+                let word = WORDS[self.random.below(WORDS.len())];
+                format!("\"{{% if {test} %}}{{{{ {text} }}}}{{% else %}}{word}{{% endif %}}\"")
             }
             Ty::Text => format!("\"{}\"", WORDS[self.random.below(WORDS.len())]),
             Ty::Number => self.random.below(9).to_string(),
@@ -299,6 +321,19 @@ impl Playbook {
                 let file = self.random.below(5);
                 self.line(inner, "copy:");
                 self.line(inner + 2, &format!("dest: \"{{{{ {root} }}}}/file{file}\""));
+                if self.random.once_in(3) {
+                    // Whole lines between the tags.
+                    let (test, last) = (self.test(), self.content());
+                    self.line(inner + 2, "content: |");
+                    self.line(inner + 4, "first");
+                    self.line(inner + 4, &format!("{{% if {test} %}}"));
+                    self.line(inner + 4, &content);
+                    self.line(inner + 4, "{% endif %}");
+                    self.line(inner + 4, &last);
+                    self.line(inner + 2, &format!("mode: \"{mode}\""));
+                    self.keywords(inner);
+                    return;
+                }
                 // YAML keeps the backslash, so the file ends with two signs.
                 self.line(
                     inner + 2,

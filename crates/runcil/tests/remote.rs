@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -890,10 +891,15 @@ fn a_signal_ends_a_call_that_takes_nothing() {
     let mut command = far.command(&args);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    until("the run does not end", || {
-        far.runs().iter().any(|r| r.join("status").exists())
+    // The tool writes the output when it knows the end of the run, and it
+    // waits there, because the pipe takes less than the output has.
+    let out = child.stdout.as_ref().unwrap().as_raw_fd();
+    until("the tool does not write the output", || {
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: the descriptor is open, and the call writes one int.
+        let rc = unsafe { libc::ioctl(out, libc::FIONREAD, &raw mut waiting) };
+        rc == 0 && waiting > 0
     });
-    std::thread::sleep(Duration::from_millis(1500));
     // SAFETY: as above.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     assert_eq!(child.wait().unwrap().code(), Some(1));
