@@ -751,6 +751,31 @@ left out shows a message in place of its work.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 
+`{% if %}` in a string becomes the same expression as `{{ a if b else c }}`, and
+`{% set %}` the value of its name:
+
+```yaml
+- copy:
+    dest: /etc/app.conf
+    content: "listen {% if tls %}443{% else %}{{ port }}{% endif %}\n"
+```
+
+```rcl
+param tls: bool
+param port: int
+
+file "/etc/app.conf":
+    content: "listen $("443" if tls else "$port")\n"
+```
+
+- The line break after a tag goes, as in a template, and Ansible adds those that
+  are missing at the end of the string.
+- A string that is one `{% if %}` has the type of its values. If they have
+  different types, it is reported.
+- Without `{% else %}`, such a string is `None` in Ansible where the condition is
+  false, and an empty text in the scenario. A note says so.
+- `{% for %}` and the other tags are reported in a string.
+
 ## Templates
 
 A file of `templates/` becomes a file `templates/<name>.rclt` and a `template`

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::{collections::HashMap, mem};
 
-use crate::jinja::{self, Args, Blocks, Expr, Order, Piece};
+use crate::jinja::{self, Args, Blocks, Expr, Op, Order, Piece};
 use crate::play::Reason;
 use crate::sets::Names;
 
@@ -83,6 +83,182 @@ pub(crate) fn tree(
 ) -> Result<Vec<Node>, Reason> {
     let mut reader = Reader::new(pieces.into(), blocks, files, true);
     reader.whole(&mut Names::default())
+}
+
+/// The pieces of a string of a playbook, in which every `if` is an expression
+/// now, as `{{ a if b else c }}`, and every `set` its value. The pieces stay as
+/// they are if the string has another tag. The string ends with `breaks` line
+/// breaks.
+///
+/// Ansible gives a result the line breaks at the end of its string, and leaves
+/// out those that the result has: `{% endif %}` has taken one, and a branch can
+/// bring one.
+pub(crate) fn expressions(pieces: Vec<Piece>, breaks: usize) -> Vec<Piece> {
+    let numbered = pieces.iter().cloned().map(|piece| (piece, 1)).collect();
+    tree(numbered, Blocks::default(), &|_| None)
+        .ok()
+        .and_then(|nodes| in_line(nodes, breaks))
+        .unwrap_or(pieces)
+}
+
+/// [`expressions`] of the nodes, or `None` for a string that is not converted.
+fn in_line(mut nodes: Vec<Node>, breaks: usize) -> Option<Vec<Piece>> {
+    // Jinja2 does not read the last line break of a string.
+    if let [.., Node::If(..), Node::Text(end, _)] = nodes.as_mut_slice()
+        && end.bytes().all(|b| b == b'\n')
+    {
+        end.pop();
+        if end.is_empty() {
+            nodes.pop();
+        }
+    }
+    if nodes.is_empty() {
+        // Only statements that write nothing. This is no text at all, whatever
+        // line break follows them.
+        return Some(vec![Piece::Text(String::new())]);
+    }
+    let whole = matches!(nodes.as_slice(), [Node::If(..)]);
+    let empty = whole && open(&nodes);
+    if empty && breaks > 0 && alone(&nodes) {
+        // A number loses the line break, and a text keeps it.
+        return None;
+    }
+    end_with(&mut nodes, breaks, empty)?;
+    let mut out: Vec<Piece> = Vec::new();
+    for node in nodes {
+        match (out.last_mut(), node) {
+            (Some(Piece::Text(last)), Node::Text(next, _)) => last.push_str(&next),
+            (_, Node::Text(text, _)) => out.push(Piece::Text(text)),
+            (_, Node::Insert(e, _)) => out.push(Piece::Insert(e)),
+            // The value of the whole string keeps its type.
+            (_, node) if whole => out.push(Piece::Insert(value(&[node])?)),
+            (_, node) => out.push(Piece::Insert(text_of(&[node])?)),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether the `if` writes nothing in some case.
+fn open(nodes: &[Node]) -> bool {
+    let [Node::If(branches, _)] = nodes else {
+        return nodes.is_empty();
+    };
+    branches.last().is_none_or(|(test, _)| test.is_some())
+        || branches.iter().any(|(_, body)| open(body))
+}
+
+/// Whether a branch of the `if` is one insertion, so that its value has a type.
+fn alone(nodes: &[Node]) -> bool {
+    match nodes {
+        [Node::Insert(..)] => true,
+        [Node::If(branches, _)] => branches.iter().any(|(_, body)| alone(body)),
+        _ => false,
+    }
+}
+
+/// Adds the line breaks that are missing at the end of the string. `empty`: the
+/// string is one `if`, and where it writes nothing the string is no text at
+/// all. `None` if the end of a branch is not known and decides about them.
+fn end_with(nodes: &mut Vec<Node>, breaks: usize, empty: bool) -> Option<()> {
+    fn end(node: Option<&Node>) -> usize {
+        match node {
+            Some(Node::Text(text, _)) => text.len() - text.trim_end_matches('\n').len(),
+            _ => 0,
+        }
+    }
+    let there = end(nodes.last());
+    let Some(missing) = breaks.checked_sub(there).filter(|n| *n > 0) else {
+        return Some(());
+    };
+    let only = |node: &Node| matches!(node, Node::Text(t, _) if t.bytes().all(|b| b == b'\n'));
+    let at = nodes.len() - usize::from(nodes.last().is_some_and(only));
+    let (before, last) = nodes[..at].split_at_mut(at.saturating_sub(1));
+    let [Node::If(branches, _)] = last else {
+        nodes.push(Node::Text("\n".repeat(missing), 1));
+        return Some(());
+    };
+    if branches.last().is_some_and(|(test, _)| test.is_some()) {
+        branches.push((None, Vec::new()));
+    }
+    // A branch can bring line breaks. Behind one that has nothing else, those
+    // that stand before the `if` count too.
+    let mut each = Vec::new();
+    for (_, body) in &*branches {
+        let brings = match body.as_slice() {
+            [] if empty => missing,
+            [.., Node::If(..)] => return None,
+            body if body.iter().all(only) => {
+                let own: usize = body.iter().map(|node| end(Some(node))).sum();
+                own + end(before.last())
+            }
+            body => end(body.last()),
+        };
+        each.push(missing.saturating_sub(brings));
+    }
+    if each.windows(2).all(|w| w[0] == w[1]) {
+        if let Some(more) = each.first().filter(|n| **n > 0) {
+            nodes.insert(at, Node::Text("\n".repeat(*more), 1));
+        }
+        return Some(());
+    }
+    for ((_, body), more) in branches.iter_mut().zip(each) {
+        if more > 0 {
+            if matches!(body.last(), Some(Node::Insert(..))) {
+                // The value can bring line breaks of its own.
+                return None;
+            }
+            body.push(Node::Text("\n".repeat(more), 1));
+        }
+    }
+    Some(())
+}
+
+/// The value of the nodes as one expression, with the type that it has.
+fn value(nodes: &[Node]) -> Option<Expr> {
+    match nodes {
+        [Node::Insert(e, _)] => Some(e.clone()),
+        [Node::If(branches, _)] => chosen(branches, value, false),
+        _ => text_of(nodes),
+    }
+}
+
+/// The text of the nodes as one expression.
+fn text_of(nodes: &[Node]) -> Option<Expr> {
+    let mut items = Vec::new();
+    for node in nodes {
+        items.push(match node {
+            Node::Text(text, _) if text.is_empty() => continue,
+            Node::Text(text, _) => Expr::Str(text.clone()),
+            Node::Insert(e, _) => {
+                Expr::Filter(Box::new(e.clone()), "string".into(), Args::default())
+            }
+            Node::If(branches, _) => chosen(branches, text_of, true)?,
+            Node::For { .. } => return None,
+        });
+    }
+    let concat = |a, b| Expr::Op(Op::Concat, Box::new(a), Box::new(b));
+    let text = items.into_iter().reduce(concat);
+    Some(text.unwrap_or(Expr::Str(String::new())))
+}
+
+/// The branches of an `if`, each as `of` gives it. Without `else`, the other
+/// value is an empty text in a `text`, and otherwise the expression has none.
+fn chosen(
+    branches: &[(Option<Expr>, Vec<Node>)],
+    of: fn(&[Node]) -> Option<Expr>,
+    text: bool,
+) -> Option<Expr> {
+    let ((test, body), rest) = branches.split_first()?;
+    let Some(test) = test else {
+        return of(body);
+    };
+    let other = match rest {
+        [] if text => Some(Box::new(Expr::Str(String::new()))),
+        [] => None,
+        [(None, body)] if body.is_empty() && !text => None,
+        rest => Some(Box::new(chosen(rest, of, text)?)),
+    };
+    Some(Expr::If(Box::new(of(body)?), Box::new(test.clone()), other))
 }
 
 /// The nodes of a template for the search for its variables. What is not

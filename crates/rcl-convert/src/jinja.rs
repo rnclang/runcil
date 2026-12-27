@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use crate::tree;
+
 /// An expression of Jinja2.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -791,14 +793,27 @@ pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
             (_, piece) => pieces.push(piece),
         }
     }
+    let breaks = |text: &str| text.len() - text.trim_end_matches('\n').len();
+    if pieces.iter().any(|piece| matches!(piece, Piece::Tag(..))) {
+        return Ok(tree::expressions(pieces, breaks(text)));
+    }
     // Ansible gives a result the line breaks at the end of the string, and
     // `{% endraw %}` has taken one.
-    let breaks = |text: &str| text.len() - text.trim_end_matches('\n').len();
     if let Some(Piece::Text(last)) = pieces.last_mut() {
         let missing = breaks(text).saturating_sub(breaks(last));
         last.push_str(&"\n".repeat(missing));
     }
     Ok(pieces)
+}
+
+/// Whether the string has a tag, such as `{% if %}`, and not only a text that
+/// looks like one.
+pub fn has_statements(text: &str) -> bool {
+    split(text, 0, Escapes::Kept, Blocks::default()).is_ok_and(|pieces| {
+        pieces
+            .iter()
+            .any(|(piece, _)| matches!(piece, Piece::Tag(..)))
+    })
 }
 
 /// The pieces of a template file, and of a condition with `{{ }}`.
@@ -1043,17 +1058,93 @@ mod tests {
         let text = |s: &str| Piece::Text(s.into());
         let name = |s: &str| Piece::Insert(Expr::Name(s.into()));
         let tag = |s: &str, line| Piece::Tag(s.into(), line);
+        let choice = |a: Expr, test: &str, b: Option<Expr>| {
+            let test = Box::new(Expr::Name(test.into()));
+            Piece::Insert(Expr::If(Box::new(a), test, b.map(Box::new)))
+        };
+        let string = |s: &str| Expr::Str(s.into());
         let rows = [
             ("a {{ b }}\n", vec![text("a "), name("b"), text("\n")]),
             (
                 "x\n{% if a %}\ny\n{% endif %}\nz",
                 vec![
                     text("x\n"),
-                    tag("if a", 2),
-                    text("y\n"),
-                    tag("endif", 4),
+                    choice(string("y\n"), "a", Some(string(""))),
                     text("z"),
                 ],
+            ),
+            (
+                "{% if a %}y{% else %}{{ b }}{% endif %}",
+                vec![choice(string("y"), "a", Some(Expr::Name("b".into())))],
+            ),
+            // Ansible adds the line break that a branch does not bring.
+            (
+                "{% if a %}y\n{% else %}z{% endif %}\n",
+                vec![choice(
+                    string("y\n"),
+                    "a",
+                    Some(Expr::Op(
+                        Op::Concat,
+                        Box::new(string("z")),
+                        Box::new(string("\n")),
+                    )),
+                )],
+            ),
+            (
+                "x{% if a %}y{% endif %}\n",
+                vec![
+                    text("x"),
+                    choice(string("y"), "a", Some(string(""))),
+                    text("\n"),
+                ],
+            ),
+            // Where the condition is false, this is no text at all.
+            (
+                "{% if a %}y{% endif %}\n\n",
+                vec![choice(
+                    Expr::Op(Op::Concat, Box::new(string("y")), Box::new(string("\n\n"))),
+                    "a",
+                    None,
+                )],
+            ),
+            // Nothing but a statement that writes nothing is no text.
+            ("{% if false %}y{% endif %}\n", vec![text("")]),
+            ("{% if true %}y{% endif %}\n", vec![text("y\n")]),
+            // A branch with line breaks only ends as the text before it.
+            (
+                "x\n{% if a %}\n\n{% else %}z{% endif %}\n\n",
+                vec![
+                    text("x\n"),
+                    choice(
+                        string("\n"),
+                        "a",
+                        Some(Expr::Op(
+                            Op::Concat,
+                            Box::new(string("z")),
+                            Box::new(string("\n\n")),
+                        )),
+                    ),
+                ],
+            ),
+            // Nobody knows whether the value brings the line break.
+            (
+                "{% if a %}y\n{% else %}{{ b }}{% endif %}\n",
+                vec![
+                    tag("if a", 1),
+                    text("y\n"),
+                    tag("else", 2),
+                    name("b"),
+                    tag("endif", 2),
+                ],
+            ),
+            // The type of the value decides about the line break.
+            (
+                "{% if a %}{{ b }}{% endif %}\n",
+                vec![tag("if a", 1), name("b"), tag("endif", 1)],
+            ),
+            (
+                "{% for a in b %}c{% endfor %}",
+                vec![tag("for a in b", 1), text("c"), tag("endfor", 1)],
             ),
             ("a {# {{ b }} #}\nc", vec![text("a c")]),
             ("a{# raw #}\nb{# c #}\n\n", vec![text("ab\n\n")]),

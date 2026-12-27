@@ -7419,6 +7419,63 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "conditions in strings",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars:\n    tls: true\n    port: 80\n    other: 81\n    plain: \"8080\"\n    listen: \"{% if tls %}443{% else %}{{ plain }}{% endif %}\"\n    mixed: \"{% if tls %}443{% else %}{{ port }}{% endif %}\"\n    number: \"{% if tls %}{{ port }}{% else %}{{ other }}{% endif %}\"\n    option: \"{% if tls %}--tls{% endif %}\"\n  tasks:\n    - copy:\n        dest: /etc/a\n        content: \"listen {% if tls %}443{% elif port > 90 %}90{% else %}{{ port }}{% endif %}\\n\"\n    - copy: {dest: /etc/b, content: \"{{ listen }} {{ number }}\"}\n    - command: {argv: [a, \"{{ option }}\"]}\n    - copy:\n        dest: /etc/c\n        content: \"a\\n{% if tls %}\\nb\\n{% endif %}\\n\"\n",
+            ),
+            (
+                "q.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {tls: true, port: 80}\n  tasks:\n    - command: \"a {% if tls %}--tls{% endif %} b\"\n    - debug: {msg: \"{% set n = port %}{{ n }}\"}\n    - debug: {msg: \"{% if tls %}{{ port }}{% endif %}\\n\"}\n",
+            ),
+        ],
+        paths: &["p.yml", "q.yml"],
+        status: 1,
+        has: &[
+            "listen: \"443\" if tls else plain\n",
+            "p.yml:9: not converted: the value of mixed is not converted (the two values of an if have different types",
+            "number: port if tls else other\n",
+            "option: \"--tls\" if tls else \"\"\n",
+            "content: \"listen $(\"443\" if tls else \"90\" if port > 90 else \"$port\")\\n\"",
+            "content: \"a\\n$(\"b\\n\" if tls else \"\")\"",
+            "p.yml:11: note: a string that is only an {% if %} without {% else %} is an empty text here",
+            // The words of a command that can be missing.
+            "when w != \"\"]) b\"",
+            // The type of the value decides about the line break behind it.
+            "q.yml:7: not converted: {% if %} in a string is not converted",
+            "message \"$port\"",
+        ],
+        lacks: &["p.yml:8: ", "p.yml:10: ", "p.yml:11: not converted"],
+    },
+    Row {
+        name: "line breaks behind a value that can bring one",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {on: true, motd: \"x\\n\"}\n  tasks:\n    - copy: {dest: /etc/a, content: \"{{ motd if on else 'a' }}\\n\"}\n    - copy: {dest: /etc/b, content: \"{% if on %}{{ motd }}{% else %}z{% endif %}\\n\"}\n    - copy: {dest: /etc/c, content: \"{% if on %}y{% else %}z{% endif %}\\n\"}\n    - command: {argv: [a, \"{{ 'b{%' if on }}\"]}\n",
+            ),
+            ("r.yml", "- hosts: all\n  gather_facts: no\n  roles: [r]\n"),
+            ("roles/r/defaults/main.yml", "motd: |\n  a\n  b\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- copy: {dest: /etc/d, content: \"{{ motd }}\\n\"}\n",
+            ),
+        ],
+        paths: &["p.yml", "r.yml"],
+        status: 1,
+        has: &[
+            "p.yml:5: not converted: Ansible adds the line break at the end only where the value before it brings none",
+            "p.yml:6: not converted: Ansible adds the line break at the end only where the value before it brings none",
+            "content: \"$(\"y\" if on else \"z\")\\n\"",
+            // No statement, only a text that looks like one.
+            "p.yml:8: not converted: an if without else is not converted",
+            // A run can give the parameter a value without a line break.
+            "content: \"$motd$(\"\" if endsWith(motd, \"\\n\") else \"\\n\")\"",
+        ],
+        lacks: &["p.yml:7: not converted"],
+    },
+    Row {
         // The report has the note once, so the first file has no reason for it.
         name: "the letters of a fact, and of a result with the name of the facts",
         files: &[
@@ -7974,8 +8031,8 @@ const REPORTED: &[(&str, &str)] = &[
     ),
     ("hosts[port]", "a computed index is not converted"),
     (
-        "{% if enabled %}a{% endif %}",
-        "{% if %} in a string is not converted",
+        "{% for host in hosts %}{{ host }}{% endfor %}",
+        "{% for %} in a string is not converted",
     ),
     (
         "ansible_distribution",
