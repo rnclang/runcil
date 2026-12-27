@@ -3,13 +3,14 @@
 //! or a module, and every name is declared. They read the tree with the
 //! contracts that name the operations.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use rcl_contract::{Argument, Change, Contract, Literal, Operation, Sink, manifest};
 use rcl_diag::{Code, Span};
 use rcl_syntax::ast::{
-    ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Hook, Invoke, Item, Key,
+    ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Hook, Ident, Invoke, Item, Key,
     Property,
 };
 
@@ -249,6 +250,69 @@ pub(crate) fn unguarded_reboot(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                 }
             }
             Node::Binding(_) => {}
+        }
+    });
+}
+
+/// `RCL7023`: a list after `notify` in another order than that of the run
+/// (language.md, section 27.2). The handlers of an inner scope run before
+/// those around it, and in one scope the declarations decide.
+pub(crate) fn notify_order(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    // The handlers with the start of their scope, and where they are visible.
+    let mut handlers: Vec<(&str, Span, u32)> = Vec::new();
+    tree.walk(&mut |node, _| match node {
+        Node::Group(group) => {
+            let own = group.parts.iter().filter_map(|part| match part {
+                GroupPart::Handler(handler) => Some(&handler.name),
+                _ => None,
+            });
+            let own = own.map(|name| (name.name.as_str(), group.span, name.span.start));
+            handlers.extend(own);
+        }
+        Node::Handler(handler) => {
+            let name = &handler.name;
+            // The walk visits a group before the handlers in it.
+            if !handlers.iter().any(|h| h.2 == name.span.start) {
+                let all = Span::new(0, u32::MAX);
+                handlers.push((&name.name, all, name.span.start));
+            }
+        }
+        _ => {}
+    });
+    // No handler hides another one, so the innermost scope with the name has
+    // it: a group beside this one can have the same name.
+    let place = |name: &Ident| {
+        let at = name.span.start;
+        let around = |h: &&(&str, Span, u32)| h.0 == name.name && h.1.start <= at && at < h.1.end;
+        let found = handlers.iter().filter(around).max_by_key(|h| h.1.start)?;
+        Some((Reverse(found.1.start), found.2))
+    };
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        for property in properties(invoke) {
+            let Property::Notify { names, .. } = property else {
+                continue;
+            };
+            let mut last: Option<(_, &Ident)> = None;
+            for name in names {
+                let Some(at) = place(name) else { return };
+                match last {
+                    Some((before, other)) if at < before => {
+                        out.push(tree.finding(
+                            Code::NotifyOrder,
+                            name.span.start,
+                            format!(
+                                "{} runs before {}, whatever the list says: the order of the text decides, and an inner scope comes first",
+                                name.name, other.name
+                            ),
+                            Some(invoke.head[0].span.start),
+                            Some("notify"),
+                        ));
+                        break;
+                    }
+                    _ => last = Some((at, name)),
+                }
+            }
         }
     });
 }

@@ -16,7 +16,7 @@
       copy:
         dest: /srv/roles/certificate
         content: "certificate\n"
-      notify: tell about the certificate
+      notify: [tell at the end, tell about the certificate]
     - name: Try an installation that fails
       block:
         - name: Install the part that works
@@ -35,3 +35,5 @@
   handlers:
     - name: tell about the certificate
       command: note certificate
+    - name: tell at the end
+      command: note at-the-end

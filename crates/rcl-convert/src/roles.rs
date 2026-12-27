@@ -2716,6 +2716,7 @@ impl Play<'_> {
                 );
             } else if !inh.handler {
                 self.st.notified.push(Waiting::Included(what));
+                self.order_note(line);
             }
         }
         if forward {

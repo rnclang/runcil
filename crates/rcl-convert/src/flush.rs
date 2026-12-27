@@ -21,6 +21,10 @@ pub(crate) struct Known {
     pub input: Input,
     pub node: Node,
     pub end: usize,
+    /// Whether a later handler has the same name. Only that one runs for it.
+    pub replaced: bool,
+    /// The handlers that it notifies in the input and that run before it.
+    pub closing: Vec<String>,
 }
 
 /// The tasks of a list since the first one that notified a handler which did
@@ -89,6 +93,25 @@ pub(crate) fn pass_on(list: &mut [Item]) -> bool {
 
 /// The property with which the scope around a step runs its handlers.
 pub(crate) const DEFER: &str = "deferHandlers";
+
+/// Adds the handler `at` to `order`, behind those that notify it.
+fn behind(
+    at: usize,
+    list: &[Known],
+    notified: &[Vec<String>],
+    open: &mut [bool],
+    order: &mut Vec<usize>,
+) {
+    if std::mem::replace(&mut open[at], true) {
+        return;
+    }
+    for (other, names) in notified.iter().enumerate() {
+        if names.contains(&list[at].ident) {
+            behind(other, list, notified, open, order);
+        }
+    }
+    order.push(at);
+}
 
 /// The value of `meta`, if the task is one.
 pub(crate) fn meta_of(node: &Node) -> Option<&str> {
@@ -391,39 +414,69 @@ impl Play<'_> {
         self.handlers.iter().position(|h| h.ident == ident)
     }
 
-    /// Reports the handlers that Ansible runs before one that waits already.
-    /// It runs them in the order of their definition, and a scenario in the
-    /// order in which they are notified. A handler that an earlier step
-    /// notifies too is no exception: that step can change nothing.
-    pub(crate) fn out_of_order(&mut self, notify: &[String], line: usize) {
-        for new in notify {
-            let place = self.handler_place(new);
-            let included = self.st.notified.iter().find_map(|w| match w {
-                Waiting::Included(name) => Some(name.clone()),
-                Waiting::Own(_) | Waiting::Role => None,
-            });
-            if let Some(role) = included
-                && self.st.disordered.insert((role.clone(), String::new()))
-            {
-                self.note(
-                    line,
-                    format!(
-                        "Ansible runs the handler {new} before those of {role}, which a task includes: the scenario runs the handlers in the order in which they are notified"
-                    ),
-                );
+    /// Puts each handler behind those that notify it. A scenario runs them in
+    /// the order of their declarations and each of them once, so a handler
+    /// notifies only later ones. The others keep the order of the input, in
+    /// which Ansible runs them.
+    pub(crate) fn order_handlers(&mut self) {
+        let mut list = self.handlers.clone();
+        let notified: Vec<Vec<String>> = list.iter().map(|h| self.notified_by(&h.node)).collect();
+        let mut order = Vec::new();
+        let mut open = vec![false; list.len()];
+        for at in 0..list.len() {
+            behind(at, &list, &notified, &mut open, &mut order);
+        }
+        let place = |ident: &String| order.iter().position(|&i| list[i].ident == *ident);
+        let mut closing = vec![Vec::new(); list.len()];
+        for (at, &from) in order.iter().enumerate() {
+            let own = &list[from].ident;
+            let line = list[from].node.line;
+            for to in &notified[from] {
+                let later = place(to).is_some_and(|p| p > at);
+                if !later {
+                    closing[from].push(to.clone());
+                    self.report(
+                        line,
+                        format!(
+                            "the handler {own} notifies {to}, which has run by then, because they notify each other: put them into one handler. The notification is left out"
+                        ),
+                    );
+                } else if list.iter().position(|h| h.ident == *to) < Some(from) {
+                    self.note(
+                        line,
+                        format!(
+                            "the handler {to} stands behind {own}, which notifies it, and runs once: Ansible runs it before {own} too if a task notifies it"
+                        ),
+                    );
+                }
             }
-            let mut waits = self.st.notified.iter().filter_map(Waiting::own);
-            let Some(first) = waits.find(|n| self.handler_place(n) > place).cloned() else {
-                continue;
-            };
-            if self.st.disordered.insert((first.clone(), new.clone())) {
-                self.report(
-                    line,
-                    format!(
-                        "Ansible runs the handler {new} before {first}, in the order of their definition; the scenario runs first what is notified first, and that is {first}: notify {new} in an earlier step, or put both into one handler"
-                    ),
-                );
-            }
+        }
+        for (handler, closing) in list.iter_mut().zip(closing) {
+            handler.closing.extend(closing);
+        }
+        self.handlers = order.into_iter().map(|i| list[i].clone()).collect();
+    }
+
+    /// Notes once that the handlers of a module which a task invokes run
+    /// before those of this file: in Ansible they run after them.
+    pub(crate) fn order_note(&mut self, line: usize) {
+        let mut own = self.st.notified.iter().filter_map(Waiting::own);
+        let Some(own) = own.next().cloned() else {
+            return;
+        };
+        let included = self.st.notified.iter().find_map(|w| match w {
+            Waiting::Included(name) => Some(name.clone()),
+            Waiting::Own(_) | Waiting::Role => None,
+        });
+        if let Some(role) = included
+            && self.st.mixed.insert(role.clone())
+        {
+            self.note(
+                line,
+                format!(
+                    "Ansible runs the handler {own} before those of {role}, which a task includes: the scenario runs those of {role} first"
+                ),
+            );
         }
     }
 
@@ -478,12 +531,11 @@ impl Play<'_> {
     /// The handlers of the file: all of them, except those that only the
     /// steps of groups with their own handlers notify.
     pub(crate) fn file_handlers(&mut self) -> Vec<Handler> {
-        let notified = self.st.notified.clone();
-        let reached = self.reached_handlers(&notified);
-        let all = self.handlers.iter().map(|h| h.ident.clone());
-        let names: Vec<String> = all
-            .filter(|i| reached.contains(i) || !self.st.grouped.contains(i))
-            .collect();
+        let own = self.handlers.iter().map(|h| h.ident.clone());
+        let own = own.filter(|i| !self.st.grouped.contains(i));
+        let mut start = self.st.notified.clone();
+        start.extend(own.map(Waiting::Own));
+        let names = self.reached_handlers(&start);
         self.handlers_named(&names)
     }
 }

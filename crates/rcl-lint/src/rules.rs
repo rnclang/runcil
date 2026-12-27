@@ -203,6 +203,11 @@ pub static RULES: &[Rule] = &[
         needs: Needs::Check,
         find: check::unguarded_reboot,
     },
+    Rule {
+        code: Code::NotifyOrder,
+        needs: Needs::Check,
+        find: check::notify_order,
+    },
 ];
 
 /// The implemented rule with the name `name`.
