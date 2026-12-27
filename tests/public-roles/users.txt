@@ -19,6 +19,6 @@ users/tasks/manage_user_home.yml:11: note: the variable user became the paramete
 users/tasks/manage_user_home.yml:11: note: the variable users_group became the parameter users_group
 users/tasks/manage_user_home.yml:11: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 users/tasks/manage_user_home.yml:19: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
-users/tasks/manage_user_home.yml:29: not converted: the key ssh_keys can be undefined there: give it a default, or test it in the when of the task
+users/tasks/manage_user_home.yml:37: note: the entries of user.ssh_keys ?? {} come in the order of their keys, and Ansible keeps the order of the input
 users/tasks/manage_user_home.yml:39: not converted: exclusive that a variable decides is not converted
 users/tasks/manage_user_home.yml:46: not converted: a src that is not literal is not converted

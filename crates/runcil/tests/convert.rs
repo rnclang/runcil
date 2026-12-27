@@ -8708,6 +8708,24 @@ fn guarded_dictionary_loops_skip_only_the_missing_input() {
     let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
     assert_eq!(status, 0, "{report}");
 
+    // The pinned users role tests an optional field and excludes a sibling.
+    let field = r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - debug: {msg: "{{ item.key }}={{ item.value }}"}
+      when: row.single is not defined and row.labels is defined
+      with_dict: "{{ row.labels }}"
+"#;
+    let (dir, status, scenario, report) = convert_text("guarded-field", field);
+    assert_eq!(status, 0, "{report}");
+    assert!(scenario.contains("keys(row.labels ?? {})"), "{scenario}");
+    assert!(
+        scenario.contains("when: row.single is missing and row.labels is present"),
+        "{scenario}"
+    );
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{report}");
+
     let other = play.replace("labels is defined", "other is defined");
     let (_, status, scenario, report) = convert_text("required-map", &other);
     assert_eq!(status, 0, "{report}");
