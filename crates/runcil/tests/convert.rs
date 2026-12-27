@@ -7449,6 +7449,33 @@ const ROWS: &[Row] = &[
         lacks: &["p.yml:8: ", "p.yml:10: ", "p.yml:11: not converted"],
     },
     Row {
+        name: "line breaks behind a value that can bring one",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {on: true, motd: \"x\\n\"}\n  tasks:\n    - copy: {dest: /etc/a, content: \"{{ motd if on else 'a' }}\\n\"}\n    - copy: {dest: /etc/b, content: \"{% if on %}{{ motd }}{% else %}z{% endif %}\\n\"}\n    - copy: {dest: /etc/c, content: \"{% if on %}y{% else %}z{% endif %}\\n\"}\n    - command: {argv: [a, \"{{ 'b{%' if on }}\"]}\n",
+            ),
+            ("r.yml", "- hosts: all\n  gather_facts: no\n  roles: [r]\n"),
+            ("roles/r/defaults/main.yml", "motd: |\n  a\n  b\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- copy: {dest: /etc/d, content: \"{{ motd }}\\n\"}\n",
+            ),
+        ],
+        paths: &["p.yml", "r.yml"],
+        status: 1,
+        has: &[
+            "p.yml:5: not converted: Ansible adds the line break at the end only where the value before it brings none",
+            "p.yml:6: not converted: Ansible adds the line break at the end only where the value before it brings none",
+            "content: \"$(\"y\" if on else \"z\")\\n\"",
+            // No statement, only a text that looks like one.
+            "p.yml:8: not converted: an if without else is not converted",
+            // A run can give the parameter a value without a line break.
+            "content: \"$motd$(\"\" if endsWith(motd, \"\\n\") else \"\\n\")\"",
+        ],
+        lacks: &["p.yml:7: not converted"],
+    },
+    Row {
         // The report has the note once, so the first file has no reason for it.
         name: "the letters of a fact, and of a result with the name of the facts",
         files: &[

@@ -112,6 +112,11 @@ fn in_line(mut nodes: Vec<Node>, breaks: usize) -> Option<Vec<Piece>> {
             nodes.pop();
         }
     }
+    if nodes.is_empty() {
+        // Only statements that write nothing. This is no text at all, whatever
+        // line break follows them.
+        return Some(vec![Piece::Text(String::new())]);
+    }
     let whole = matches!(nodes.as_slice(), [Node::If(..)]);
     let empty = whole && open(&nodes);
     if empty && breaks > 0 && alone(&nodes) {
@@ -153,7 +158,7 @@ fn alone(nodes: &[Node]) -> bool {
 
 /// Adds the line breaks that are missing at the end of the string. `empty`: the
 /// string is one `if`, and where it writes nothing the string is no text at
-/// all. `None` if a branch ends with another `if`, whose end is not known.
+/// all. `None` if the end of a branch is not known and decides about them.
 fn end_with(nodes: &mut Vec<Node>, breaks: usize, empty: bool) -> Option<()> {
     fn end(node: Option<&Node>) -> usize {
         match node {
@@ -175,25 +180,33 @@ fn end_with(nodes: &mut Vec<Node>, breaks: usize, empty: bool) -> Option<()> {
     if branches.last().is_some_and(|(test, _)| test.is_some()) {
         branches.push((None, Vec::new()));
     }
-    // A branch can bring line breaks, and one without a text leaves those that
-    // stand before it.
+    // A branch can bring line breaks. Behind one that has nothing else, those
+    // that stand before the `if` count too.
     let mut each = Vec::new();
     for (_, body) in &*branches {
-        let brings = match body.last() {
-            Some(Node::If(..)) => return None,
-            Some(node) => end(Some(node)),
-            None if empty => missing,
-            None => end(before.last()),
+        let brings = match body.as_slice() {
+            [] if empty => missing,
+            [.., Node::If(..)] => return None,
+            body if body.iter().all(only) => {
+                let own: usize = body.iter().map(|node| end(Some(node))).sum();
+                own + end(before.last())
+            }
+            body => end(body.last()),
         };
         each.push(missing.saturating_sub(brings));
     }
     if each.windows(2).all(|w| w[0] == w[1]) {
-        let more = "\n".repeat(each.first().copied().unwrap_or(0));
-        nodes.insert(at, Node::Text(more, 1));
+        if let Some(more) = each.first().filter(|n| **n > 0) {
+            nodes.insert(at, Node::Text("\n".repeat(*more), 1));
+        }
         return Some(());
     }
     for ((_, body), more) in branches.iter_mut().zip(each) {
         if more > 0 {
+            if matches!(body.last(), Some(Node::Insert(..))) {
+                // The value can bring line breaks of its own.
+                return None;
+            }
             body.push(Node::Text("\n".repeat(more), 1));
         }
     }

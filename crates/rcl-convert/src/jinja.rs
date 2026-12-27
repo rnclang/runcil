@@ -806,6 +806,16 @@ pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
     Ok(pieces)
 }
 
+/// Whether the string has a tag, such as `{% if %}`, and not only a text that
+/// looks like one.
+pub fn has_statements(text: &str) -> bool {
+    split(text, 0, Escapes::Kept, Blocks::default()).is_ok_and(|pieces| {
+        pieces
+            .iter()
+            .any(|(piece, _)| matches!(piece, Piece::Tag(..)))
+    })
+}
+
 /// The pieces of a template file, and of a condition with `{{ }}`.
 pub fn file_pieces(text: &str) -> Result<Vec<Piece>, Error> {
     Ok(plain(template(text, Blocks::default())?.1))
@@ -1096,6 +1106,36 @@ mod tests {
                     "a",
                     None,
                 )],
+            ),
+            // Nothing but a statement that writes nothing is no text.
+            ("{% if false %}y{% endif %}\n", vec![text("")]),
+            ("{% if true %}y{% endif %}\n", vec![text("y\n")]),
+            // A branch with line breaks only ends as the text before it.
+            (
+                "x\n{% if a %}\n\n{% else %}z{% endif %}\n\n",
+                vec![
+                    text("x\n"),
+                    choice(
+                        string("\n"),
+                        "a",
+                        Some(Expr::Op(
+                            Op::Concat,
+                            Box::new(string("z")),
+                            Box::new(string("\n\n")),
+                        )),
+                    ),
+                ],
+            ),
+            // Nobody knows whether the value brings the line break.
+            (
+                "{% if a %}y\n{% else %}{{ b }}{% endif %}\n",
+                vec![
+                    tag("if a", 1),
+                    text("y\n"),
+                    tag("else", 2),
+                    name("b"),
+                    tag("endif", 2),
+                ],
             ),
             // The type of the value decides about the line break.
             (

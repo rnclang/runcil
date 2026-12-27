@@ -11,6 +11,7 @@ use crate::modules::{ONLY_ASCII, WRITES_NOTHING};
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
+use crate::template::string_code;
 use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
 use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
@@ -700,7 +701,7 @@ impl Play<'_> {
         if let [Piece::Insert(e)] = pieces.as_slice() {
             // A string that is one `{% if %}` without `{% else %}`, or one that
             // stands in a text, where a number is its digits.
-            let statement = text.contains("{%") && matches!(e, Expr::If(..));
+            let statement = matches!(e, Expr::If(..)) && jinja::has_statements(text);
             let filled = match statement {
                 true if want == Some(&Ty::Str) => Some(closed(e, true)),
                 true if open(e) => Some(closed(e, false)),
@@ -763,11 +764,27 @@ impl Play<'_> {
             && end.bytes().all(|b| b == b'\n')
             && let [before @ .., Part::Text(_)] = out.as_slice()
         {
-            let value = crate::typed::shown(before);
-            let brought = value.len() - value.trim_end_matches('\n').len();
-            let missing = end.len().saturating_sub(brought);
+            let breaks = |text: &str| text.len() - text.trim_end_matches('\n').len();
+            let missing = end
+                .len()
+                .saturating_sub(breaks(&crate::typed::shown(before)));
+            // The value of a run can bring one where the input has such a text.
+            let part = match before.last() {
+                Some(Part::Code(c))
+                    if c.known.is_none() && c.given.texts.iter().any(|t| breaks(t) > 0) =>
+                {
+                    if c.level < level::ATOM || end.len() > 1 {
+                        return Err("Ansible adds the line break at the end only where the value before it brings none, and one of its values does: write the line break into the values".into());
+                    }
+                    Part::Code(string_code(
+                        format!("\"\" if endsWith({}, \"\\n\") else \"\\n\"", c.code),
+                        level::IF,
+                    ))
+                }
+                _ => Part::Text("\n".repeat(missing)),
+            };
             out.pop();
-            out.push(Part::Text("\n".repeat(missing)));
+            out.push(part);
         }
         Ok(out)
     }
