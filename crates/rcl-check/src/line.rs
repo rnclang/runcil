@@ -105,18 +105,19 @@ impl Joined<'_> {
         let items = (0..rounds).flat_map(|_| 0..self.items.len());
         let mut order: Vec<Option<usize>> = items.flat_map(|i| [Some(i), None]).collect();
         order.pop();
-        let at = |part: Option<usize>| part.map_or(self.separator, |i| self.items[i]);
+        let ends = self.edges(true);
+        let starts = self.edges(false);
         let mut beside = vec![Beside::default(); self.items.len() + 1];
         let place = |part: Option<usize>| part.unwrap_or(self.items.len());
         let mut before = None;
         for part in &order {
             beside[place(*part)].before |= before.unwrap_or(around.before);
-            before = edge(at(*part), true).or(before);
+            before = ends[place(*part)].or(before);
         }
         let mut after = None;
         for part in order.iter().rev() {
             beside[place(*part)].after |= after.unwrap_or(around.after);
-            after = edge(at(*part), false).or(after);
+            after = starts[place(*part)].or(after);
         }
         for (item, beside) in self.items.iter().zip(&beside) {
             part(item, dollar, *beside, out);
@@ -124,19 +125,33 @@ impl Joined<'_> {
         part(self.separator, dollar, beside[self.items.len()], out);
     }
 
+    /// What [`edge`] says about each element, and at the end about the
+    /// separator. A separator can hold another call, so it is read once and
+    /// not for each of its places.
+    fn edges(&self, backward: bool) -> Vec<Option<bool>> {
+        let parts = self.items.iter().copied().chain([self.separator]);
+        parts.map(|part| edge(part, backward)).collect()
+    }
+
     /// What [`edge`] says about the text that the call gives.
     fn edge(&self, backward: bool) -> Option<bool> {
-        let mut order: Vec<&ast::Expr> = Vec::new();
-        for item in &self.items {
-            order.extend([*item, self.separator]);
-        }
+        let mut items = self.edges(backward);
+        let separator = items.pop().flatten();
         if self.repeated {
             // There can be one element, several, or none.
-            let found = order.into_iter().find_map(|e| edge(e, backward));
-            return found.filter(|text| *text);
+            let item = items.first().copied().flatten();
+            return item.or(separator).filter(|text| *text);
         }
-        order.pop();
-        nearest(&order, backward, |e, backward| edge(e, backward))
+        if backward {
+            items.reverse();
+        }
+        let (first, rest) = items.split_first()?;
+        if rest.is_empty() {
+            return *first;
+        }
+        first
+            .or(separator)
+            .or_else(|| rest.iter().copied().flatten().next())
     }
 }
 

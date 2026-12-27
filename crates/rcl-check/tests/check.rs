@@ -1561,6 +1561,18 @@ fn a_source_template_needs_the_project_loader() {
     assert_eq!((errors[0].position.line, errors[0].position.column), (2, 5));
 }
 
+/// A separator can hold another call of `join`. Its text is read once at each
+/// depth, and not once for each of its places.
+#[test]
+fn separators_inside_of_separators_are_read_once() {
+    let mut text = "\"\"".to_owned();
+    for _ in 0..24 {
+        text = format!("join([\"\", \"\", \"\", \"\", \"\"], {text})");
+    }
+    let source = format!("template t:\n    text: \"x$({text})\"\n\noutput: render(t)\n");
+    check_all(&source).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
 #[test]
 fn an_insertion_beside_other_text_takes_one_line() {
     fn lines(expr: &rcl_plan::Expr, out: &mut Vec<(u32, u32)>) {
