@@ -30,7 +30,10 @@ writes below the output directory and replaces no file there.
 
 - A play becomes a scenario file. `site.yml` with one play gives
   `site.rcl`. With several plays it gives `site-1.rcl`, `site-2.rcl` and so
-  on, in the order of the plays.
+  on, in the order of the plays. Each of them is a run of its own, so start
+  the next one only after a run that succeeded. To go on without a host that
+  failed, leave it out: `--limit '!web1'`. A run of the playbook itself does
+  that with `--max-failures`: [Several plays](ansible.md).
 - The name of the play becomes the summary of the file, and the hosts of the
   play are named in its description. A run over an inventory selects the
   hosts: `runcil run --inventory hosts.yaml --limit web site.rcl`.

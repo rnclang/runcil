@@ -279,7 +279,8 @@ on every selected host, after a check that reaches all of them. Before the
 path, such a run takes:
 
   --forks n                How many hosts at the same time (default 5)
-  --max-failures n         Start no further host after n failures (default 1)
+  --max-failures n         After n failed hosts, start no further one and no
+                           later play (default 1)
   --user name              The user to log in as
   --identity-file path     A file with a private key for the login
   --ask-password           Ask for the password of the login

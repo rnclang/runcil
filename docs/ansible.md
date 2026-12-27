@@ -44,7 +44,11 @@ tasks as the scenario. Its variables that nothing sets are options, as `runcil
 doc site.yml` shows, and `web_port` is the option `--web-port`.
 
 - **Several plays** run in their order, with those of each `import_playbook`.
-  The next play starts only if no host failed. The options are those of
+  The next play starts only if no host failed. Over an inventory,
+  `--max-failures n` lets the run go on while fewer than `n` hosts have failed:
+  a failed host is left out of the later plays, as with Ansible. A number above
+  that of the hosts never stops the others. The run still fails at its end, and
+  its list of the hosts names the failed ones. The options are those of
   all plays, and `--tags` selects in each of them. No value goes from one play to
   the next: a play that reads a variable which a task of an earlier play sets is
   an error. Set it in the later play too, without a condition and before the
