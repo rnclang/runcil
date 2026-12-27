@@ -1,0 +1,14 @@
+# A value with a line break beside other text. Ansible writes the second line
+# into the file, and the scenario stops before it writes anything.
+- name: Write a unit
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ask for the user
+      command: users
+      register: user
+
+    - name: Write the unit
+      template:
+        src: app.service.j2
+        dest: /srv/app.service

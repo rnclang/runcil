@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'app\nExecStartPre=/bin/other\n'
