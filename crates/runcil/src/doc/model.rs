@@ -38,6 +38,7 @@ pub(super) struct Entry {
     pub usage: Option<String>,
     pub params: Vec<Parameter>,
     pub imports: Vec<Import>,
+    /// Inputs a caller supplies when it uses this entry as a module.
     #[serde(flatten)]
     pub bindings: Bindings,
     /// The tags that the annotations of the file write.
@@ -59,6 +60,7 @@ pub(super) struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     pub params: Vec<Parameter>,
+    /// Inputs a caller supplies to this operation in its own `using` block.
     #[serde(flatten)]
     pub bindings: Bindings,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -71,17 +73,23 @@ pub(super) struct Operation {
 /// to the declaration and its settings never reach a renderer.
 #[derive(Default, Serialize)]
 pub(super) struct Bindings {
+    /// Required secret declarations in source order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<Binding>,
+    /// Required sessions in source order, excluding locally configured ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Binding>,
 }
 
+/// The public part of a required secret or session declaration.
 #[derive(Serialize)]
 pub(super) struct Binding {
+    /// Name the caller uses on the left side of the binding.
     pub name: String,
+    /// Declared type name, serialized as `type`.
     #[serde(rename = "type")]
     pub ty: String,
+    /// Documentation attached to the declaration, if present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
 }
