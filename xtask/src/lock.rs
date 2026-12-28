@@ -22,10 +22,38 @@ pub const SUMS: &str = "SHA256SUMS";
 /// The contract files in the paths of the specification.
 const CONTRACTS: &str = "spec/contracts/";
 
-/// Writes `toolchain.lock` of the repository `root` from the archives of the
-/// directory `dir`.
+/// Checks the archives in `dir` together before writing `toolchain.lock`.
+/// A local build may have only a subset of the targets of a release.
 pub fn from_dir(root: &Path, dir: &Path) -> Result<()> {
-    write(root, &Toolchain::lock_from_dir(dir).map_err(|e| e.0)?)
+    let lock = Toolchain::lock_from_dir(dir).map_err(|e| e.0)?;
+    // The source may itself be under target/. Remove only our own cache.
+    let toolchain = Toolchain {
+        lock,
+        development: Vec::new(),
+        release: None,
+        cache: rcl_toolchain::new_dir(&root.join("target")).map_err(|e| e.0)?,
+        offline: true,
+        network: Network::default(),
+    };
+    let result = check_local(root, dir, &toolchain);
+    after_cleanup(result, crate::remove(&toolchain.cache))?;
+    write(root, &toolchain.lock)
+}
+
+/// Verify each archive with the same installer that reads a local copy.
+fn check_local(root: &Path, dir: &Path, toolchain: &Toolchain) -> Result<()> {
+    let mut parts = Vec::new();
+    for archive in &toolchain.lock.archives {
+        let file = dir.join(&archive.name);
+        let part = toolchain.install(&file).map_err(|e| e.0)?;
+        // The installer accepts a renamed copy by digest. Here the name
+        // must still correspond to the bytes we saw when making the lock.
+        if part.digest != archive.digest {
+            return Err(format!("{} changed while making the lock", file.display()));
+        }
+        parts.push(part);
+    }
+    check(root, &parts)
 }
 
 /// Writes `toolchain.lock` of the repository `root` from the release
@@ -53,8 +81,17 @@ pub fn from_releases(root: &Path, packs: &str, runtime: &str, kits: &str, kit: &
         archives: Vec::new(),
     };
     let result = compare(root, lock, &work);
-    crate::remove(&work)?;
-    write(root, &result?)
+    let lock = after_cleanup(result, crate::remove(&work))?;
+    write(root, &lock)
+}
+
+/// Keep the reason for refusing a lock even if removing the cache also fails.
+fn after_cleanup<T>(checked: Result<T>, cleanup: Result<()>) -> Result<T> {
+    match (checked, cleanup) {
+        (Err(reason), Err(error)) => Err(format!("{reason}\ncache cleanup failed: {error}")),
+        (Ok(_), Err(error)) => Err(error),
+        (result, Ok(())) => result,
+    }
 }
 
 /// Fills `lock` with the archives that `SHA256SUMS` of its two addresses
@@ -205,6 +242,70 @@ fn write(root: &Path, lock: &Lock) -> Result<()> {
 mod tests {
     use super::*;
     use crate::fixture::{BEFORE, CORE, Change, Fixture, NET};
+
+    #[test]
+    fn a_cleanup_error_prevents_a_write_and_keeps_the_validation_error() {
+        let cleanup = || Err("permission denied".to_owned());
+        assert_eq!(
+            after_cleanup(Ok(()), cleanup()),
+            Err("permission denied".to_owned())
+        );
+        assert_eq!(
+            after_cleanup::<()>(Err("incompatible kit".to_owned()), cleanup()),
+            Err("incompatible kit\ncache cleanup failed: permission denied".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_local_lock_checks_the_supplied_parts_before_writing() {
+        let rows = [
+            ("llvm", Change::KitLlvm, Some("has LLVM 23.1.4")),
+            (
+                "contracts",
+                Change::Contracts(&[(CORE, '1'), (NET, '3')]),
+                Some(NET),
+            ),
+            ("subset", Change::None, None),
+        ];
+        for (name, change, error) in rows {
+            let fixture = Fixture::new(&format!("local-{name}"), &change);
+            let root = &fixture.0;
+            // Even the usual work directory for a release can hold local inputs.
+            let dir = root.join("target/lock");
+            fs::create_dir_all(&dir).unwrap();
+            let inputs = [
+                ("packs/v0.1.0", "pack-darwin-arm64.tar.zst"),
+                ("kits/kit-1.100.1", "kit-x86_64-apple-darwin.tar.zst"),
+                ("kits/kit-1.100.1", "kit-aarch64-unknown-linux-gnu.tar.zst"),
+            ];
+            for (source, file) in inputs {
+                fs::copy(root.join(source).join(file), dir.join(file)).unwrap();
+            }
+            let result = from_dir(root, &dir);
+            assert_eq!(
+                fs::read_dir(root.join("target")).unwrap().count(),
+                1,
+                "{name}"
+            );
+            for (source, file) in inputs {
+                assert_eq!(
+                    fs::read(root.join(source).join(file)).unwrap(),
+                    fs::read(dir.join(file)).unwrap()
+                );
+            }
+            let text = fs::read_to_string(root.join("toolchain.lock")).unwrap();
+            if let Some(expected) = error {
+                let message = result.expect_err(name);
+                assert!(message.contains(expected), "{name}: {message}");
+                assert_eq!(text, BEFORE, "{name}");
+            } else {
+                result.unwrap();
+                let lock = Lock::parse(&text).unwrap();
+                assert_eq!(lock.archives.len(), inputs.len());
+                assert_eq!(lock, Toolchain::lock_from_dir(&dir).unwrap());
+            }
+        }
+    }
 
     #[test]
     fn a_lock_names_the_archives_of_two_releases_that_belong_together() {

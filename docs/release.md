@@ -391,7 +391,11 @@ git push --delete origin rehearsal
 
 Before `toolchain.lock` names published parts, a rehearsal of `Release`
 builds the packs and kits itself and locks them with
-`cargo xtask lock --from`.
+`cargo xtask lock --from`. This command checks the supplied archives in
+a temporary cache. Each kit must agree with every pack on the LLVM
+version. The contract files of each pack must match `spec.lock`. A local
+build can use a subset of the targets. If a check fails, the previous
+lock stays in place. A lock with local file addresses is for testing only.
 
 ## What the rehearsals of 0.1 showed
 
