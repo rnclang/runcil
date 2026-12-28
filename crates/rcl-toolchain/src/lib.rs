@@ -30,7 +30,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use sha2::Digest as _;
 
-pub use archive::{Network, Progress, download, remove, sha256_file};
+pub use archive::{Network, Progress, download, new_dir, remove, sha256_file};
 pub use lock::{Archive, HEADER, Kind, Lock};
 
 /// The text of `toolchain.lock` that this crate was built with.

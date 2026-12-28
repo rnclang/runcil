@@ -33,7 +33,9 @@ Tasks:
                        tar with xz and zstd
   lock --from <dir>    Write toolchain.lock from the archives
                        pack-*.tar.zst and kit-*.tar.zst of a directory, with
-                       the address file:<dir>
+                       the address file:<dir>. It checks the supplied kits
+                       and packs for matching LLVM versions and checks pack
+                       contracts against spec.lock
   lock --runtime <tag> --kits <tag>
                        Write toolchain.lock from the release <tag> of
                        rnclang/runtime and the release kit-<rust version> of
