@@ -36,8 +36,7 @@ pub fn from_dir(root: &Path, dir: &Path) -> Result<()> {
         network: Network::default(),
     };
     let result = check_local(root, dir, &toolchain);
-    crate::remove(&toolchain.cache)?;
-    result?;
+    after_cleanup(result, crate::remove(&toolchain.cache))?;
     write(root, &toolchain.lock)
 }
 
@@ -82,8 +81,17 @@ pub fn from_releases(root: &Path, packs: &str, runtime: &str, kits: &str, kit: &
         archives: Vec::new(),
     };
     let result = compare(root, lock, &work);
-    crate::remove(&work)?;
-    write(root, &result?)
+    let lock = after_cleanup(result, crate::remove(&work))?;
+    write(root, &lock)
+}
+
+/// Keep the reason for refusing a lock even if removing the cache also fails.
+fn after_cleanup<T>(checked: Result<T>, cleanup: Result<()>) -> Result<T> {
+    match (checked, cleanup) {
+        (Err(reason), Err(error)) => Err(format!("{reason}\ncache cleanup failed: {error}")),
+        (Ok(_), Err(error)) => Err(error),
+        (result, Ok(())) => result,
+    }
 }
 
 /// Fills `lock` with the archives that `SHA256SUMS` of its two addresses
@@ -234,6 +242,19 @@ fn write(root: &Path, lock: &Lock) -> Result<()> {
 mod tests {
     use super::*;
     use crate::fixture::{BEFORE, CORE, Change, Fixture, NET};
+
+    #[test]
+    fn a_cleanup_error_prevents_a_write_and_keeps_the_validation_error() {
+        let cleanup = || Err("permission denied".to_owned());
+        assert_eq!(
+            after_cleanup(Ok(()), cleanup()),
+            Err("permission denied".to_owned())
+        );
+        assert_eq!(
+            after_cleanup::<()>(Err("incompatible kit".to_owned()), cleanup()),
+            Err("incompatible kit\ncache cleanup failed: permission denied".to_owned())
+        );
+    }
 
     #[test]
     fn a_local_lock_checks_the_supplied_parts_before_writing() {
