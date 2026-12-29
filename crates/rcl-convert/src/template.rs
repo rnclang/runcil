@@ -25,6 +25,8 @@ pub struct Render {
     passed: Vec<(Expr, Typed)>,
     /// The names of the loops around the expression, as Jinja2 has them.
     locals: Vec<String>,
+    /// The position in an unfiltered section over a named list.
+    position: Option<Position>,
     /// The names that sections and loops of the template have.
     names: HashSet<String>,
     sections: Vec<Section>,
@@ -32,6 +34,25 @@ pub struct Render {
     numbers: bool,
     /// The line of the template with the tag that is being converted.
     at: usize,
+}
+
+/// A section needs a second binding only when its body reads the position.
+#[derive(Debug, Clone)]
+struct Position {
+    list: String,
+    index: Option<String>,
+}
+
+/// Take a name that no parameter or loop variable already uses.
+fn take_name(names: &mut HashSet<String>, base: String) -> String {
+    let mut name = base.clone();
+    let mut n = 1;
+    while names.contains(&name) || crate::play::RESERVED.contains(&name.as_str()) {
+        n += 1;
+        name = format!("{base}_{n}");
+    }
+    names.insert(name.clone());
+    name
 }
 
 /// A line of the converted template, or an insertion of lines.
@@ -387,10 +408,33 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Option<Result<Typed, Reason>> {
-        let render = self.st.render.as_ref()?;
+        let render = self.st.render.as_mut()?;
         let name = root(e)?;
         if render.locals.iter().any(|l| l == name) {
             return None;
+        }
+        // A nested loop has its own position. Its comprehension has no
+        // index binding, so it must never read the index of the section.
+        if name == "loop"
+            && render.locals.len() == 1
+            && let Some(position) = &mut render.position
+            && let Expr::Attr(base, field) = e
+            && matches!(base.as_ref(), Expr::Name(_))
+            && matches!(field.as_str(), "index" | "last")
+        {
+            let index = position
+                .index
+                .get_or_insert_with(|| take_name(&mut render.names, "loop_index".into()));
+            let one_based = format!("{index} + 1");
+            return Some(Ok(if field == "index" {
+                Typed::new(one_based, Ty::Int, level::SUM)
+            } else {
+                Typed::new(
+                    format!("{one_based} == len({})", position.list),
+                    Ty::Bool,
+                    level::TEST,
+                )
+            }));
         }
         if name == "ansible_managed" {
             return Some(Ok(Typed::text("Ansible managed")));
@@ -433,13 +477,7 @@ impl Play<'_> {
         };
         let base = ident(&param_name(e));
         let render = self.st.render.as_mut().ok_or("no template")?;
-        let mut name = base.clone();
-        let mut n = 1;
-        while render.names.contains(&name) || crate::play::RESERVED.contains(&name.as_str()) {
-            n += 1;
-            name = format!("{base}_{n}");
-        }
-        render.names.insert(name.clone());
+        let name = take_name(&mut render.names, base);
         let ty = if undefined { format!("{ty}?") } else { ty };
         render.params.push((name.clone(), ty, value));
         let out = Typed {
@@ -483,20 +521,13 @@ impl Play<'_> {
         } else {
             ident(name)
         };
-        let mut own = base.clone();
-        let mut n = 1;
-        while render.names.contains(&own) || crate::play::RESERVED.contains(&own.as_str()) {
-            n += 1;
-            own = format!("{base}_{n}");
-        }
-        render.names.insert(own.clone());
-        Ok(own)
+        Ok(take_name(&mut render.names, base))
     }
 
     /// Runs `f` where the names of a loop are bound. It gets what stands
     /// behind `each`, or `inline` behind the `for` of an expression, which has
-    /// one name. `guard` is the condition around a section, which its list
-    /// does not see.
+    /// one name. For a list it also gets the source of the list.
+    /// `guard` is the condition around a section, which its list does not see.
     fn over<T>(
         &mut self,
         (name, key): (&str, Option<&(String, Order)>),
@@ -504,19 +535,23 @@ impl Play<'_> {
         guard: Option<&Typed>,
         inline: bool,
         line: usize,
-        f: impl FnOnce(&mut Self, String) -> Result<T, Reason>,
+        f: impl FnOnce(&mut Self, String, Option<&str>) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
         let Some((key, order)) = key else {
             let (mut items, ty) = self.loop_list(list, line)?;
             outside(&mut items, guard, "[]");
-            return self.with_local(name, ty, |p, own| f(p, format!("{own} in {}", items.code)));
+            return self.with_local(name, ty, |p, own| {
+                f(p, format!("{own} in {}", items.code), Some(&items.code))
+            });
         };
         let want = Ty::Map(Box::new(Ty::Str));
         let before = self.st.clone();
         let seen = self.expr(list, Some(&want), line).map(|t| t.ty);
         let Ty::Map(value) = seen? else {
             self.st = before;
-            return self.over_known((name, key), *order, list, guard, line, f);
+            return self.over_known((name, key), *order, list, guard, line, |p, each| {
+                f(p, each, None)
+            });
         };
         self.st = before;
         let mut map = self.expr(list, Some(&want), line)?.present()?;
@@ -548,7 +583,7 @@ impl Play<'_> {
             (key.as_str(), Binding::new(own_key.clone(), Ty::Str)),
             (name, value),
         ];
-        let out = self.with_bound(bound, |p| f(p, each));
+        let out = self.with_bound(bound, |p| f(p, each, None));
         if let Some(render) = self.st.render.as_mut() {
             render.names.remove(&own_key);
             own.iter().for_each(|own| {
@@ -716,7 +751,7 @@ impl Play<'_> {
         body: &[Node],
         line: usize,
     ) -> Result<String, Reason> {
-        self.over(names, list, None, true, line, |p, each| {
+        self.over(names, list, None, true, line, |p, each, _| {
             let test = test.map(|t| p.truth(t, line)).transpose()?;
             let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
             let body = p.under(&known, |p| p.inline(body, line))?;
@@ -878,7 +913,7 @@ impl Play<'_> {
     ) -> Result<Insertion, Reason> {
         let at = self.st.render.as_ref().map_or(1, |r| r.at);
         if self.in_loop() {
-            return self.over(names, list, None, true, line, |p, each| {
+            return self.over(names, list, None, true, line, |p, each, _| {
                 let test = test.map(|t| p.truth(t, line)).transpose()?;
                 let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
                 let body = p.under(&known, |p| p.inline(body, line))?;
@@ -891,17 +926,35 @@ impl Play<'_> {
             });
         }
         let hint = section_name(list);
-        let (each, when, lines) = self.over(names, list, guard, false, line, |p, each| {
-            let test = test.map(|t| p.truth(t, line)).transpose()?;
-            let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
-            let lines = p.under(&known, |p| p.lines(body, None, line))?;
-            let when = match (guard, test) {
-                (Some(g), Some(t)) => Some(crate::expr::both(g.clone(), t).code),
-                (Some(g), None) => Some(g.code.clone()),
-                (None, t) => t.map(|t| t.code),
-            };
-            Ok((each, when, lines))
-        })?;
+        let (each, when, lines) =
+            self.over(names, list, guard, false, line, |p, mut each, items| {
+                let test = test.map(|t| p.truth(t, line)).transpose()?;
+                let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
+                // Jinja2 counts only the items that pass a loop filter.
+                // A section counts every item, even if its when skips one.
+                if test.is_none()
+                    && matches!(list, Expr::Name(_))
+                    && let Some(items) = items
+                {
+                    p.st.render.as_mut().ok_or("no template")?.position = Some(Position {
+                        list: items.to_owned(),
+                        index: None,
+                    });
+                }
+                let lines = p.under(&known, |p| p.lines(body, None, line));
+                let render = p.st.render.as_mut().ok_or("no template")?;
+                if let Some(index) = render.position.take().and_then(|pos| pos.index) {
+                    render.names.remove(&index);
+                    each = format!("{index}, {each}");
+                }
+                let lines = lines?;
+                let when = match (guard, test) {
+                    (Some(g), Some(t)) => Some(crate::expr::both(g.clone(), t).code),
+                    (Some(g), None) => Some(g.code.clone()),
+                    (None, t) => t.map(|t| t.code),
+                };
+                Ok((each, when, lines))
+            })?;
         self.at(at);
         self.section(&hint, Some(each), when, &lines)
     }

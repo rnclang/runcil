@@ -863,6 +863,12 @@ template.
   or for a field of a `namespace` is reported, and so are a value that changes
   with a method such as `append`, a value that reads a name which a loop uses
   again, and one that grows too long.
+- A loop over a named list that forms a section can read `loop.index`
+  and `loop.last`. For example, in `{% for site in sites %}`, the index
+  starts at one and only the last position has `loop.last` set to true,
+  even when two sites have the same value. These fields are reported
+  for a loop with a filter such as `for site in sites if site.enabled`,
+  a loop inside a line or another loop, or a loop over a mapping.
 - `{% for key, value in options.items() %}` and `options | dictsort` become a
   section with `each: key, value in options` for a map, and with a list of the
   entries for a mapping whose keys the input gives. `dictsort` with arguments is
@@ -887,9 +893,9 @@ template.
   `User={{ user }}`, fails with `RCL4014` when the program runs. Ansible writes
   the second line to the file. An insertion alone on its line takes every text.
 - `{{ ansible_managed }}` is the text `Ansible managed`.
-- Every other tag, such as `call`, `extends` and `filter`, the variable
-  `loop`, and a template that is not in the directory of the playbook make
-  their task not converted.
+- Other tags such as `call`, `extends` and `filter`, other uses of `loop`
+  and a template outside the directory of the playbook stop conversion
+  of that task.
 
 ## Inventories
 

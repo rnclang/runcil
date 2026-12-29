@@ -1,3 +1,6 @@
 {% for site in sites %}
 site {{ site }} on {{ port }}
 {% endfor %}
+{% for backend in backends %}
+backend {{ loop.index }} {{ backend }}{{ ',' if not loop.last else '.' }}
+{% endfor %}
