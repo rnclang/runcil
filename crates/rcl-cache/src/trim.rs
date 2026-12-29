@@ -32,6 +32,7 @@ impl Cache {
     ///
     /// 1. Removes work directories and idle lock files older than one day. They
     ///    belong to builds that were killed, and to runs with `--no-cache`.
+    ///    On macOS, remove launch paths only for processes that have exited.
     /// 2. Removes entries that were not used for 30 days.
     /// 3. While the entries together are larger than the size limit,
     ///    removes the one that was used least recently.
@@ -55,8 +56,7 @@ impl Cache {
         }
 
         for path in children(&self.root.join("work"))? {
-            let time = fs::symlink_metadata(&path).and_then(|m| m.modified());
-            if time.is_ok_and(|t| age(now, t) > DAY) {
+            if expired_work(&path, now) {
                 remove(&path).map_err(|e| Error::io(&path, &e))?;
             }
         }
@@ -161,6 +161,17 @@ pub(crate) fn children(dir: &Path) -> Result<Vec<PathBuf>, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(Error::io(dir, &e)),
     }
+}
+
+/// An exec on macOS owns its launch path until it exits. Other work
+/// directories expire after one day.
+fn expired_work(path: &Path, now: SystemTime) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(done) = crate::launch::finished(path) {
+        return done;
+    }
+    let time = fs::symlink_metadata(path).and_then(|m| m.modified());
+    time.is_ok_and(|t| age(now, t) > DAY)
 }
 
 /// Whether `name` holds lowercase hex digits only.

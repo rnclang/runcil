@@ -611,10 +611,15 @@ the cache. `runcil cache trim` does it at once:
 
 A trim never removes an entry that was used in the last hour.
 `runcil cache clean` removes every entry. Both wait for a run that starts the
-program of an entry at that moment. On macOS the system still needs the
-file after the program starts. A cleanup that waited for a reader keeps
-the file for another 2 seconds after it gets the lock. A cleanup that
-waited for another cleanup leaves a newly built replacement in place.
+program of an entry at that moment. On macOS the system can still need
+the path after it closes the lock. For a cached run, `runcil` starts the
+program from a private hard link in a work directory, or a copy if the
+file system cannot make the link. A cleanup can remove the entry while
+that path stays in place. The next cached run, trim or cleanup after the
+process exits removes the path. If the system has reused the process ID
+or cannot confirm that the process is gone, the path stays until a
+later check. A cleanup that waited for another cleanup leaves a newly
+built replacement in place.
 If the entry goes away before, `run` builds it once more. The packs and kits
 stay; [`runcil toolchain clean`](build.md#the-toolchain) removes them.
 

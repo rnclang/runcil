@@ -11,6 +11,7 @@
 //!     ab/abcdef…/used        The size of the program. The time of this file is the
 //!                            time of the last use
 //!     work/<random>/         One build
+//!     work/run-…/launch      A temporary link or copy for a cached macOS run
 //!     lock/abcdef…           One lock file for each key that is being built
 //!     trimmed                An empty file. Its time is the time of the last trim
 //! ```
@@ -28,12 +29,15 @@
 //! A process holds a shared lock on `used` while it starts or copies the
 //! program ([`Cache::hold`]), and an entry is removed under the exclusive
 //! lock. macOS kills a program, or never starts it, if its file goes away
-//! while it starts.
+//! while it starts. A cached exec on macOS therefore uses a separate link
+//! in a work directory until the process exits.
 //!
 //! [`Cache::trim`] removes old work directories, entries that were not used
 //! for 30 days, and the least recently used entries above a size limit. It
 //! never removes an entry that was used in the last hour.
 
+#[cfg(target_os = "macos")]
+mod launch;
 mod trim;
 
 use std::fmt;
@@ -336,6 +340,10 @@ impl Cache {
     ///
     /// A directory that cannot be made.
     pub fn work(&self) -> Result<PathBuf, Error> {
+        self.new_work("")
+    }
+
+    fn new_work(&self, prefix: &str) -> Result<PathBuf, Error> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let parent = self.root.join("work");
         private_dir(&parent)?;
@@ -344,7 +352,7 @@ impl Cache {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
             let name = format!(
-                "{}-{nanos}-{}",
+                "{prefix}{}-{nanos}-{}",
                 std::process::id(),
                 COUNT.fetch_add(1, Ordering::Relaxed)
             );
@@ -413,6 +421,8 @@ impl Cache {
             // A build can have published a new entry in the meantime.
             let _ = fs::remove_dir(&shard);
         }
+        #[cfg(target_os = "macos")]
+        self.reap_launches()?;
         Ok(())
     }
 }

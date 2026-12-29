@@ -569,6 +569,79 @@ fn a_program_that_lost_its_content_is_built_again() {
     }
 }
 
+// An exec closes the entry lock before the macOS loader finishes with the
+// path. Keep the process alive while a cleanup and a rebuild take place.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_launch_path_stays_until_the_process_exits() {
+    let world = World::new("launch-path");
+    let script = world.dir.join("program.sh");
+    fs::write(&script, "#!/bin/sh\necho \"$0\"\nread -r line || :\n").unwrap();
+    let mut child = world
+        .command(&["run", "hello.rcl"], &[])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut path = String::new();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    assert!(reader.read_line(&mut path).unwrap() > 0);
+    let path = Path::new(path.trim_end());
+    let first = fs::read(path).unwrap();
+    let entries = world.entries();
+    assert_eq!(entries.len(), 1);
+    assert_ne!(path.file_name(), entries[0].file_name());
+    assert_eq!(fs::read(&entries[0]).unwrap(), first);
+    let clean = || assert!(world.runcil(&["cache", "clean"]).status.success());
+    clean();
+    assert!(world.entries().is_empty());
+    let after_clean = fs::read(path);
+    // Even a trim that thinks the directory is old must keep this path.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    let work =
+        fs::File::open(path.parent().unwrap()).expect("cleanup removed the launch directory");
+    work.set_modified(old).unwrap();
+    drop(work);
+    assert!(world.runcil(&["cache", "trim"]).status.success());
+    fs::write(script, "#!/bin/sh\necho replacement\n").unwrap();
+    let run = world.runcil(&["run", "hello.rcl"]);
+    assert_eq!(text(&run.stdout), "replacement\n");
+    let after_rebuild = fs::read(path);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(after_clean.expect("cleanup removed the launch path"), first);
+    assert_eq!(
+        after_rebuild.expect("rebuild removed the launch path"),
+        first
+    );
+    clean();
+    assert!(!path.exists());
+    assert!(world.entries().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn another_run_and_a_trim_reap_only_finished_launches() {
+    let world = World::new("reap");
+    fs::write(world.dir.join("program.sh"), "#!/bin/sh\necho \"$0\"\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = world.runcil(args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        std::path::PathBuf::from(text(&out.stdout).trim_end())
+    };
+    let work = run(&["run", "--no-cache", "hello.rcl"]);
+    let first = run(&["run", "hello.rcl"]);
+    assert!(first.is_file());
+    let second = run(&["run", "hello.rcl"]);
+    assert!(!first.exists());
+    assert!(second.is_file());
+    assert!(world.runcil(&["cache", "trim"]).status.success());
+    assert!(!second.exists());
+    assert!(work.is_file());
+    assert_eq!(world.entries().len(), 1);
+    assert!(world.entries()[0].is_file());
+}
+
 #[test]
 fn a_clean_of_the_cache_disturbs_no_run_and_no_build() {
     let world = World::new("clean");
