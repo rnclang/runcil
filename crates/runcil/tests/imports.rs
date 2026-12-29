@@ -1,6 +1,8 @@
 //! Tests of files of Ansible in an import: what `check` and `lint` say about
 //! them, and which files they take.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +26,13 @@ impl Temp {
         }
         Temp(dir)
     }
+
+    /// The run reached the build and reported the missing parts for this lock.
+    fn stopped_at_build(&self, err: &str) -> bool {
+        let host = rcl_toolchain::Target::host().expect("the host");
+        let missing = support::no_toolchain(host.name(), &self.0.join("cache"), false);
+        err.lines().any(|line| line == missing)
+    }
 }
 
 impl Drop for Temp {
@@ -32,14 +41,18 @@ impl Drop for Temp {
     }
 }
 
-/// The status and standard error of `runcil` with `args` in `dir`. Without a
-/// toolchain, a run ends where it would start the program.
+/// The status and standard error of `runcil` with `args` in `dir`. Keep runs
+/// offline with a private cache so they stop before building the program.
 fn runcil(dir: &Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_runcil"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env_remove("RUNCIL_TOOLCHAIN")
+        .env_remove("RUNCIL_LINK")
+        .env("RUNCIL_CACHE", dir.join("cache"))
+        .env("RUNCIL_OFFLINE", "1")
+        .env("RUNCIL_HISTORY", "off")
         .output()
         .expect("start runcil");
     (
@@ -633,7 +646,7 @@ fn a_run_of_an_imported_playbook() {
     // The run comes to the program, which only a toolchain can build.
     let (status, err) = runcil(&dir.0, &["run", "--dry-run", "site.yml"]);
     assert_eq!(status, 1, "{err}");
-    assert!(err.contains("no released toolchain"), "{err}");
+    assert!(dir.stopped_at_build(&err), "{err}");
     let bad = web("command: a\n      loop_with: b");
     let files = [("site.yml", site), ("web.yml", &*bad), ("db.yml", db)];
     let dir = Temp::new("wrong-import", &files);
@@ -857,7 +870,6 @@ fn a_run_over_an_inventory_that_starts_nothing() {
 /// can build: tests/run-over-hosts.sh runs one.
 #[test]
 fn a_run_over_an_inventory_that_starts() {
-    let missing = "this runcil has no released toolchain";
     let local = HOSTS.to_owned() + "web2 port=80 ansible_connection=local\n";
     let own = "hosts:\n  web1: {groups: [web], vars: {port: 80}}\n";
     let accept = "language: 1\nansible:\n  accept: [hosts]\n";
@@ -882,7 +894,10 @@ fn a_run_over_an_inventory_that_starts() {
         let dir = Temp::new("starts", &files);
         let (status, err) = runcil(&dir.0, &["run", "--inventory", name, "site.yml"]);
         assert_eq!(status, 1, "{name}: {err}");
-        assert!(err.contains(missing) && err.contains(note), "{name}: {err}");
+        assert!(
+            dir.stopped_at_build(&err) && err.contains(note),
+            "{name}: {err}"
+        );
     }
     // Each play has its own hosts, and one can be for this machine.
     let local = "- hosts: localhost\n  tasks: [{command: b}]\n";
@@ -896,7 +911,7 @@ fn a_run_over_an_inventory_that_starts() {
     let (status, err) = runcil(&dir.0, &["run", "--inventory=hosts", "site.yml"]);
     let note = "runcil: site.yml:6: the inventory has no host and no group db\n";
     assert_eq!(status, 1, "{err}");
-    assert!(err.contains(missing) && err.contains(note), "{err}");
+    assert!(dir.stopped_at_build(&err) && err.contains(note), "{err}");
     // The tasks of the module say themselves that they have become: true.
     let files = [
         (
@@ -911,7 +926,10 @@ fn a_run_over_an_inventory_that_starts() {
     let dir = Temp::new("starts-modules", &files);
     let run = |options: &[&str]| {
         let (status, err) = runcil(&dir.0, &[&["run"], options, &["site.yml"]].concat());
-        assert!(status == 1 && err.contains(missing), "{options:?}: {err}");
+        assert!(
+            status == 1 && dir.stopped_at_build(&err),
+            "{options:?}: {err}"
+        );
     };
     run(&["--inventory=hosts", "--ask-become-password"]);
     // Nothing reads the inventory for the tags.
