@@ -715,7 +715,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x \| type_debug` | The Ansible type name for a scalar literal or a variable with a plain YAML value. For example, `"007"` gives `str`, `true` gives `bool`, a list gives `list` and a mapping gives `dict` |
 | `map('trim')`, `map(attribute='name')`, `map(attribute='uid', default=0)` | `[trim(x) for x in list]`, `[x.name for x in list]`, `[x.uid ?? 0 for x in list]`, for each filter that is converted alone |
 | `select`, `reject`, `selectattr`, `rejectattr` | `[x for x in list when x.admin]`, for each test that is converted alone and for `equalto`, `in`, `>` and the other comparisons |
-| `flatten`, `flatten(levels=1)` | `flatten`, once for each level. Ansible also leaves out the texts `null` and `None` |
+| `flatten`, `flatten(levels=1)` | `flatten` once per level. In a list of strings, the conversion skips the exact texts `null` and `None` at the levels visited. A limit of zero or less keeps inner lists intact |
 | `union`, `intersect`, `difference` | `unique` of `concat`, or of a list expression. Ansible gives the elements in any order, and a note says so |
 | `combine` | `merge(a, b)`, for mappings that are read only as a whole. A computed key becomes an insertion: `{"$zone": value}` |
 | `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose values have one type: in the order of the input where the input gives the keys, and else in the order of the keys |

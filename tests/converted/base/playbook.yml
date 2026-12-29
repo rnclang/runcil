@@ -2,6 +2,9 @@
 # are joined and searched.
 - name: Set up the base
   hosts: all
+  vars:
+    # Keep x in scope when the converter picks a name for each label.
+    x: [["alpha", "null"], ["None", "NULL", "alpha", ""]]
   tasks:
     - name: Create the directory
       file:
@@ -12,6 +15,15 @@
       template:
         src: motd.j2
         dest: /srv/base/motd
+
+    - name: Join labels at different depths
+      copy:
+        dest: /srv/base/labels
+        content: |
+          {{ x | flatten | join('/') }}
+          {{ x[0] | flatten(0) | join('/') }}
+          {{ (x | flatten(levels=-1))[0] | join('/') }}
+          {{ ([x] | flatten(levels=1))[0] | join('/') }}
 
     - name: Write the time servers
       copy:

@@ -7259,6 +7259,26 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["names_lines_4"],
     },
     Row {
+        name: "flatten inside a template loop keeps the loop name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    rows: [[a, 'None', b], [c, 'null', d]]\n  tasks:\n    - template: {src: sample.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/sample.j2",
+                "{% for x in rows %}{{ x | flatten(0) | join(',') }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: x in rows",
+            r#"[x_2 for x_2 in x when x_2 not in ["null", "None"]]"#,
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
         name: "loop position in a list section",
         files: &[
             (
@@ -9275,7 +9295,20 @@ const TEXTS: &[(&str, &str)] = &[
     ),
     (
         "[hosts, ['b']] | flatten | join",
-        "join(flatten([hosts, [\"b\"]]), \"\")",
+        r#"join([x for x in flatten([hosts, ["b"]]) when x not in ["null", "None"]], "")"#,
+    ),
+    (
+        "hosts | flatten(0) | join",
+        r#"join([x for x in hosts when x not in ["null", "None"]], "")"#,
+    ),
+    (
+        "['a'] | flatten(0) | map('upper') | join",
+        r#"join([upper(x) for x in [x for x in ["a"] when x not in ["null", "None"]]], "")"#,
+    ),
+    ("[ports] | flatten | length", "\"$(len(flatten([ports])))\""),
+    (
+        "[hosts] | flatten(-1) | first | join",
+        "join([hosts][0], \"\")",
     ),
     ("path.split('/')[1]", "split(path, \"/\")[1]"),
     (
@@ -9511,6 +9544,18 @@ const CONDITIONS: &[(&str, &str)] = &[
 
 /// An expression of each kind that is not converted, and a part of the reason.
 const REPORTED: &[(&str, &str)] = &[
+    (
+        "['\u{e9}'] | flatten(0) | map('upper') | join",
+        "upper changes only those of ASCII",
+    ),
+    (
+        "['\u{e9}'] | flatten | map('upper') | join",
+        "upper changes only those of ASCII",
+    ),
+    (
+        "[['\u{c9}']] | flatten | map('lower') | join",
+        "lower changes only those of ASCII",
+    ),
     ("unknown_value | type_debug", "type_debug"),
     ("r | type_debug", "type_debug"),
     ("(1 / 0) | type_debug", "type_debug"),

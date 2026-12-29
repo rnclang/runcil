@@ -133,11 +133,9 @@ impl Play<'_> {
             }
             "flatten" => {
                 let levels = match (args.list.as_slice(), args.named.as_slice()) {
-                    ([], []) => usize::MAX,
-                    ([Expr::Int(n)], []) => usize::try_from(*n).unwrap_or(usize::MAX),
-                    ([], [(name, Expr::Int(n))]) if name == "levels" => {
-                        usize::try_from(*n).unwrap_or(usize::MAX)
-                    }
+                    ([], []) => i64::MAX,
+                    ([Expr::Int(n)], []) => *n,
+                    ([], [(name, Expr::Int(n))]) if name == "levels" => *n,
                     _ => {
                         return Err(
                             "the filter flatten with these arguments is not converted".into()
@@ -145,6 +143,7 @@ impl Play<'_> {
                     }
                 };
                 let (mut code, mut ty) = (list.code.clone(), list.ty.clone());
+                let mut given = list.given.clone();
                 let mut left = levels;
                 while let Ty::List(inner) = &ty
                     && matches!(**inner, Ty::List(_))
@@ -152,12 +151,26 @@ impl Play<'_> {
                 {
                     code = format!("flatten({code})");
                     ty = (**inner).clone();
+                    // The known texts follow the same list levels as the type.
+                    given = given.element();
                     left -= 1;
                 }
-                if left == levels {
+                // Ansible skips these strings even at depth zero. A depth
+                // limit can leave inner lists whose contents it never visits.
+                if ty == texts {
+                    if left == levels {
+                        code = list.at(level::OR);
+                    }
+                    let name = self.free_ident("x");
+                    self.st.used.remove(&name);
+                    code = format!(
+                        r#"[{name} for {name} in {code} when {name} not in ["null", "None"]]"#
+                    );
+                } else if left == levels {
                     return Ok(list);
                 }
                 Ok(Typed {
+                    given,
                     secret: list.secret,
                     ..Typed::new(code, ty, level::ATOM)
                 })

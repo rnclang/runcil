@@ -36,6 +36,13 @@ pub struct Render {
     at: usize,
 }
 
+impl Render {
+    /// Whether a parameter, section or active loop already has this name.
+    pub(crate) fn has_name(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+}
+
 /// A section needs a second binding only when its body reads the position.
 #[derive(Debug, Clone)]
 struct Position {

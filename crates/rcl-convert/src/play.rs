@@ -886,6 +886,11 @@ impl<'a> Play<'a> {
         let mut n = 1;
         while RESERVED.contains(&candidate.as_str())
             || self.st.used.contains(&candidate)
+            || self
+                .st
+                .render
+                .as_ref()
+                .is_some_and(|render| render.has_name(&candidate))
             || self.project.is_key(&candidate)
         {
             n += 1;
