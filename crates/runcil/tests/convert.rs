@@ -3335,6 +3335,46 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "uri converts literal request header names",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {media: text/plain}
+  tasks:
+    - uri:
+        url: https://example.invalid/status
+        headers: {Accept: '{{ media }}', X-Trace: request}
+    - uri: {url: https://example.invalid/status, headers: {}}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["Accept: media", "\"X-Trace\": \"request\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "uri reports request header names it cannot resolve",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - uri:
+        url: https://example.invalid/status
+        headers: {'{{ header_name }}': value}
+    - uri:
+        url: https://example.invalid/status
+        headers: '{{ headers }}'
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: uri headers need literal header names",
+            "a.yml:6: not converted: uri headers need a mapping with literal names",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "a block with delegate_to localhost",
         files: &[(
             "a.yml",
@@ -8109,6 +8149,10 @@ const OPTIONS: &[(&str, bool)] = &[
     ("uri: {url: \"http://a/{}\"}", true),
     (
         "uri: {url: \"http://a/\", method: POST, body: \"{}\"}",
+        true,
+    ),
+    (
+        "uri: {url: \"http://a/\", headers: {Authorization: \"{}\"}}",
         true,
     ),
     (
