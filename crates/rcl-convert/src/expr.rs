@@ -212,7 +212,16 @@ impl Play<'_> {
             Expr::Float(f) => float(*f, &format!("{f:?}")),
             Expr::Bool(b) => Ok(Typed::bool(*b)),
             Expr::None => Err("none is converted only in a comparison".into()),
-            Expr::Name(n) => self.named(n, want, line),
+            Expr::Name(n) => {
+                let mut value = self.named(n, want, line)?;
+                if value.ty == Ty::Str
+                    && self.st.takes.iter().any(|t| t.ident == value.code)
+                    && !value.given.string_params.contains(&value.code)
+                {
+                    value.given.string_params.push(value.code.clone());
+                }
+                Ok(value)
+            }
             Expr::List(items) => {
                 let element = match want {
                     Some(Ty::List(t)) => Some(t.as_ref()),
@@ -2533,7 +2542,9 @@ impl Play<'_> {
             }
             ("string", 0) => {
                 let t = self.expr(e, text, line)?;
-                self.string_of(t)
+                let mut text = self.string_of(t)?;
+                text.given.string_params.clear();
+                Ok(text)
             }
             ("bool", 0) => {
                 let t = self.expr(e, Some(&Ty::Bool), line)?.present()?;
@@ -2688,21 +2699,26 @@ impl Play<'_> {
         }
     }
 
+    /// Require strings at role calls, including when a choice or a default
+    /// can select a parameter. A conversion to string accepts other types.
+    fn required_string(&mut self, e: &Expr, line: usize, reason: &str) -> Result<Typed, Reason> {
+        let text = self.expr(e, Some(&Ty::Str), line)?.present()?;
+        if text.ty != Ty::Str {
+            return Err(reason.into());
+        }
+        for take in &mut self.st.takes {
+            if take.checked_type.is_none() && text.given.string_params.contains(&take.ident) {
+                take.checked_type = Some("str");
+            }
+        }
+        Ok(text)
+    }
+
     /// Join a nonempty sequence of POSIX components. Joining is associative,
     /// so splitting in half keeps the generated expression shallow.
     fn path_join(&mut self, parts: &[Expr], line: usize) -> Result<Typed, Reason> {
         if let [part] = parts {
-            let item = self.expr(part, Some(&Ty::Str), line)?.present()?;
-            if item.ty != Ty::Str {
-                return Err("path_join needs string components".into());
-            }
-            // Do not turn a caller's number or Boolean into a file name.
-            if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == item.code)
-                && take.checked_type.is_none()
-            {
-                take.checked_type = Some("str");
-            }
-            return Ok(item);
+            return self.required_string(part, line, "path_join needs string components");
         }
 
         let (left, right) = parts.split_at(parts.len().div_ceil(2));
@@ -2723,18 +2739,8 @@ impl Play<'_> {
                  {pair}.next for {pair} in [{{base: {}, next: {}}}]][0]",
             base.code, item.code
         );
-        // Keep the text the play supplies for path and command checks.
-        let prefix = base.known.as_deref().unwrap_or("\0");
-        let suffix = item.known.as_deref().unwrap_or("\0");
-        let mut given = Given::text(&joined_path(prefix, suffix)).open();
-        for text in &base.given.texts {
-            given = given.or(Given::text(&joined_path(text, suffix)));
-        }
-        for text in &item.given.texts {
-            given = given.or(Given::text(&joined_path(prefix, text)));
-        }
         Ok(Typed {
-            given,
+            given: joined_texts(&base, &item),
             secret: base.secret || item.secret,
             ..Typed::new(code, Ty::Str, level::ATOM)
         })
@@ -3130,6 +3136,53 @@ fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
         }),
         _ => Err("a computed index is not converted".into()),
     }
+}
+
+/// Check the supplied alternatives together, including an empty base. A
+/// component of a loop can have hundreds of values. Avoid an exponential
+/// product there by retaining each side with a marker for the other side.
+/// A slash separates them unless the base is empty or the suffix absolute.
+fn joined_texts(base: &Typed, item: &Typed) -> Given {
+    fn alternatives(t: &Typed) -> Vec<&str> {
+        if let Some(text) = &t.known {
+            return vec![text];
+        }
+        let mut out: Vec<_> = t.given.texts.iter().map(String::as_str).collect();
+        if out.is_empty() || !t.given.all {
+            out.push("\0");
+        }
+        out
+    }
+
+    let left = alternatives(base);
+    let right = alternatives(item);
+    let mut texts = std::collections::BTreeSet::new();
+    let mut given = Given::default();
+    if left.len().saturating_mul(right.len()) <= 1024 {
+        for a in left {
+            for b in &right {
+                texts.insert(joined_path(a, b));
+            }
+        }
+        if base.given.all && item.given.all {
+            given = Given::word();
+        }
+    } else {
+        if right.iter().any(|b| !b.starts_with('/')) {
+            for a in &left {
+                texts.insert(joined_path(a, "\0"));
+            }
+        }
+        let empty = left.contains(&"");
+        for b in right {
+            texts.insert(joined_path("\0", b));
+            if empty {
+                texts.insert(b.to_owned());
+            }
+        }
+    }
+    given.texts.extend(texts);
+    given
 }
 
 /// Joining paths does not resolve dots or collapse repeated separators.
