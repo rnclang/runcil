@@ -3702,6 +3702,47 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "uri checks scalar types at each role call before encoding JSON",
+        files: &[
+            ("roles/send/defaults/main.yml", "payload: text\n"),
+            (
+                "roles/send/tasks/main.yml",
+                "- uri: {url: https://example.invalid, method: POST, body_format: json, body: '{{ payload }}'}\n",
+            ),
+            ("roles/wrap/defaults/main.yml", "item_id: text\n"),
+            (
+                "roles/wrap/tasks/main.yml",
+                "- uri: {url: https://example.invalid, method: POST, body_format: json, body: {id: '{{ item_id }}'}}\n",
+            ),
+            (
+                "p.yml",
+                r#"- hosts: all
+  roles:
+    - {role: send, payload: 'true'}
+    - {role: send, payload: true}
+    - {role: wrap, item_id: '0042'}
+    - {role: wrap, item_id: 42}
+"#,
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "body: payload",
+            "payload: \"true\"",
+            "p.yml:4: not converted: the module send takes payload with another type",
+            "body: json({id: item_id})",
+            "item_id: \"0042\"",
+            "p.yml:6: not converted: the module wrap takes item_id with another type",
+        ],
+        lacks: &[
+            "payload: \"True\"",
+            "item_id: \"42\"",
+            "p.yml:3: not converted",
+            "p.yml:5: not converted",
+        ],
+    },
+    Row {
         name: "uri still reports unsupported formats, keys and a GET body",
         files: &[(
             "a.yml",

@@ -574,7 +574,7 @@ pub struct Take {
     pub ty: Ty,
     /// The original YAML type of the default, if the input gives a plain value.
     pub default_yaml_type: Option<&'static str>,
-    /// The YAML type on which a filter or a type test depends.
+    /// The YAML type on which a filter, a type test or a JSON body depends.
     pub checked_type: Option<&'static str>,
     /// The default of the module.
     pub default: Option<String>,

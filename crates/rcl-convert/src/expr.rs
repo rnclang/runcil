@@ -199,6 +199,16 @@ impl Play<'_> {
         let mut t = value?;
         t.secret |= read;
         self.st.sensitive |= t.secret;
+        // A role normally accepts a scalar where it expects text. That
+        // would turn true into "True" before the body reaches the encoder.
+        if self.st.in_json_body
+            && !t.secret
+            && t.ty == Ty::Str
+            && let Some(take) = self.st.takes.iter_mut().find(|take| take.ident == t.code)
+            && take.checked_type.is_none()
+        {
+            take.checked_type = Some("str");
+        }
         Ok(t)
     }
 
@@ -2793,7 +2803,10 @@ impl Play<'_> {
         if matches!(body, Arg::Map(entries) if entries.is_empty()) {
             return Ok(source::string("{}"));
         }
-        let value = self.arg(body, None, line)?.present()?;
+        let before = std::mem::replace(&mut self.st.in_json_body, true);
+        let value = self.arg(body, None, line);
+        self.st.in_json_body = before;
+        let value = value?.present()?;
         match value.ty {
             Ty::Str => return Ok(value.code),
             Ty::Empty => return Ok(source::string("[]")),
