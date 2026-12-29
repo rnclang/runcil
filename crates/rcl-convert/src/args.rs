@@ -115,6 +115,24 @@ impl Arg {
             _ => None,
         }
     }
+
+    /// What Ansible's `type_debug` returns for plain YAML data. Do not
+    /// replace a template or a value under a vault with a constant.
+    pub fn yaml_type(&self) -> Option<&'static str> {
+        match self {
+            Arg::List(items) if items.iter().all(|v| v.yaml_type().is_some()) => Some("list"),
+            Arg::Map(items) if items.iter().all(|(_, v)| v.yaml_type().is_some()) => Some("dict"),
+            Arg::Scalar { value, .. } => match value {
+                Scalar::Str(_) => Some("str"),
+                Scalar::Int(_) => Some("int"),
+                Scalar::Bool(_) => Some("bool"),
+                Scalar::Float(_) => Some("float"),
+                Scalar::Null => Some("NoneType"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// How a module reads a string in the place of its arguments.

@@ -572,6 +572,8 @@ pub struct Take {
     pub ident: String,
     /// The type.
     pub ty: Ty,
+    /// The YAML type on which a filter or a type test depends.
+    pub checked_type: Option<&'static str>,
     /// The default of the module.
     pub default: Option<String>,
     /// The default means the same in another file: it reads no parameter and
@@ -1680,6 +1682,7 @@ impl Play<'_> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: Ty::Str,
+            checked_type: None,
             default: None,
             nullable: false,
             constant: false,
@@ -2014,6 +2017,7 @@ impl Play<'_> {
             }
         };
         self.takes_changes(&module);
+        self.check_yaml_types(&module, node.line)?;
         if !module.steps {
             let text = match module.sets.is_empty() {
                 true => format!("the role {name} has no tasks, so nothing invokes its module"),
@@ -2349,6 +2353,7 @@ impl Play<'_> {
             }
         };
         self.takes_changes(&module);
+        self.check_yaml_types(&module, node.line)?;
         if !module.steps {
             self.keeps(&module);
             return Ok(Vec::new());
@@ -2890,6 +2895,40 @@ impl Play<'_> {
             todo.extend(dependencies(&role).into_iter().map(|n| (n, dirs.clone())));
         }
         vars
+    }
+
+    /// Check every call before dropping a role that only asserted a type
+    /// or adapting a number to a parameter that takes a string.
+    fn check_yaml_types(&mut self, module: &Module, line: usize) -> Result<(), Reason> {
+        for take in &module.takes {
+            let Some(expected) = take.checked_type else {
+                continue;
+            };
+            if take.give == Give::Nothing {
+                continue;
+            }
+            let name = &take.name;
+            let actual = match self.lookup(name) {
+                Some(found) => self.checked_yaml_type(found, line)?,
+                None if !self.outer.wins.contains(name) && !self.project.in_inventory(name) => {
+                    continue;
+                }
+                None => None,
+            };
+            if actual.is_none() {
+                return Err(format!(
+                    "the module {} checks the type of {name}, so its caller needs a plain YAML value of type {expected}",
+                    module.name
+                ));
+            }
+            if actual != Some(expected) {
+                return Err(format!(
+                    "the module {} takes {name} with another type than the value here: its type check assumes {expected}",
+                    module.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The source of a value for a parameter of a module.

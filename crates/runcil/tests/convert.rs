@@ -259,6 +259,197 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
+        name: "type_debug uses the YAML value in the current scope",
+        files: &[(
+            "p.yml",
+            r#"- hosts: all
+  vars:
+    enabled: true
+    names: []
+    labels: {}
+  tasks:
+    - debug: {msg: "{{ enabled | type_debug }} {{ names | type_debug }} {{ labels | type_debug }}"}
+    - debug: {msg: "override {{ enabled | type_debug }}"}
+      vars: {enabled: 'false'}
+    - debug: {msg: unreachable}
+      when: 'enabled | type_debug == "str"'
+    - debug: {msg: "after {{ enabled | type_debug }}"}
+      when: '"int" != (enabled | type_debug)'
+"#,
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "message \"bool list dict\"",
+            "message \"override str\"",
+            "message \"unreachable\":\n    when: false",
+            "message \"after bool\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a type assertion on a role default",
+        files: &[
+            ("roles/server/defaults/main.yml", "enabled: true\n"),
+            (
+                "roles/server/tasks/main.yml",
+                r#"- assert:
+    that: enabled | type_debug == 'bool'
+- debug: {msg: "{{ enabled | type_debug }}"}
+"#,
+            ),
+        ],
+        paths: &["roles/server"],
+        status: 0,
+        has: &[
+            "param enabled: bool = true",
+            "message \"bool\"",
+            "the type check of enabled assumes bool",
+        ],
+        lacks: &["fail ", "not converted"],
+    },
+    Row {
+        name: "a type assertion on a role default still rejects a different input type",
+        files: &[
+            ("roles/server/defaults/main.yml", "enabled: true\n"),
+            (
+                "roles/server/tasks/main.yml",
+                "- assert: {that: \"enabled | type_debug == 'bool'\"}\n",
+            ),
+            (
+                "p.yml",
+                "- hosts: all\n  roles:\n    - {role: server, enabled: 'false'}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "param enabled: bool = true",
+            "the module server takes enabled with another type",
+            "fail \"Not converted:",
+        ],
+        lacks: &["the filter type_debug is not converted"],
+    },
+    Row {
+        name: "type_debug checks every caller before a number can become a string",
+        files: &[
+            ("roles/server/defaults/main.yml", "label: '007'\n"),
+            (
+                "roles/server/tasks/main.yml",
+                "- debug: {msg: \"{{ label | type_debug }}\"}\n",
+            ),
+            ("roles/outer/defaults/main.yml", "label: 'outer'\n"),
+            (
+                "roles/outer/tasks/main.yml",
+                "- debug: {msg: \"{{ label }}\"}\n- include_role: {name: server}\n",
+            ),
+            (
+                "p.yml",
+                r#"- hosts: all
+  roles:
+    - {role: server, label: '123'}
+    - {role: server, label: 123}
+    - {role: outer, label: 123}
+    - {role: outer, label: "{{ missing }}"}
+"#,
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "message \"str\"",
+            "label: \"123\"",
+            "p.yml:4: not converted: the module server takes label with another type",
+            "p.yml:5: not converted: the module outer takes label with another type",
+            "p.yml:6: not converted: the module outer checks the type of label",
+        ],
+        lacks: &["p.yml:3: not converted"],
+    },
+    Row {
+        name: "a type test on a plain default checks the argument before adapting it",
+        files: &[
+            ("roles/flag/defaults/main.yml", "enabled: true\n"),
+            (
+                "roles/flag/tasks/main.yml",
+                "- assert: {that: enabled is boolean}\n",
+            ),
+            ("roles/text/defaults/main.yml", "label: '007'\n"),
+            (
+                "roles/text/tasks/main.yml",
+                "- assert: {that: label is string}\n- debug: {msg: public}\n",
+            ),
+            (
+                "p.yml",
+                r#"- hosts: all
+  roles:
+    - {role: flag, enabled: 'false'}
+    - {role: text, label: 123}
+    - {role: text, label: '456'}
+"#,
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:3: not converted: the module flag takes enabled with another type",
+            "p.yml:4: not converted: the module text takes label with another type",
+            "label: \"456\"",
+        ],
+        lacks: &["p.yml:5: not converted", "label: \"123\""],
+    },
+    Row {
+        name: "type_debug never trusts an inferred or replaced binding",
+        files: &[(
+            "p.yml",
+            r#"- hosts: all
+  vars:
+    major: "{{ ansible_distribution_major_version }}"
+    enabled: true
+  tasks:
+    - debug: {msg: "{{ other }}"}
+      when: other == 3
+    - debug: {msg: "{{ other | type_debug }}"}
+    - debug: {msg: "{{ major | type_debug }}"}
+    - debug: {msg: "{{ enabled | type_debug }}"}
+      loop: ["a"]
+      loop_control: {loop_var: enabled}
+    - set_fact: {enabled: 5}
+    - debug: {msg: "{{ enabled | type_debug }}"}
+    - debug: {msg: "{{ nested | type_debug }}"}
+      vars: {nested: ["{{ missing }}"]}
+"#,
+        )],
+        paths: &["p.yml"],
+        status: 1,
+        has: &["param other: int", "the filter type_debug needs"],
+        lacks: &[
+            "message \"str\"",
+            "message \"int\"",
+            "message \"bool\"",
+            "message \"list\"",
+        ],
+    },
+    Row {
+        name: "type_debug leaves secrets and their uses for manual review",
+        files: &[(
+            "p.yml",
+            r#"- hosts: all
+  vars:
+    pw: !vault |
+      $ANSIBLE_VAULT;1.1;AES256
+      00
+  tasks:
+    - debug: {msg: "{{ pw | type_debug }}"}
+    - debug: {msg: "protected"}
+      when: pw | type_debug == 'str'
+"#,
+        )],
+        paths: &["p.yml"],
+        status: 1,
+        has: &["the filter type_debug needs", "under !vault"],
+        lacks: &["message \"str\"", "message \"protected\""],
+    },
+    Row {
         name: "text after a non-ASCII letter",
         files: &[(
             "a.yml",
@@ -8249,6 +8440,15 @@ const PLAY: &str = r#"- hosts: all
 
 /// An expression of Jinja2 in a text, and the argument of `message` for it.
 const TEXTS: &[(&str, &str)] = &[
+    // The filter names the input type, even when the value is a record here.
+    ("name | type_debug", "\"str\""),
+    ("port | type_debug", "\"int\""),
+    ("ratio | type_debug", "\"float\""),
+    ("enabled | ansible.builtin.type_debug", "\"bool\""),
+    ("hosts | type_debug", "\"list\""),
+    ("app | type_debug", "\"dict\""),
+    ("'042' | type_debug", "\"str\""),
+    ("none | type_debug", "\"NoneType\""),
     // Names, fields and literals.
     ("name", "name"),
     ("port", "\"$port\""),
@@ -8386,6 +8586,7 @@ const TEXTS: &[(&str, &str)] = &[
 
 /// A condition of Jinja2 and the `when` for it. `true` leaves it out.
 const CONDITIONS: &[(&str, &str)] = &[
+    ("(enabled | type_debug) == 'bool'", "true"),
     ("enabled", "enabled"),
     ("not enabled", "not enabled"),
     ("enabled == true", "enabled"),
@@ -8510,6 +8711,14 @@ const CONDITIONS: &[(&str, &str)] = &[
 
 /// An expression of each kind that is not converted, and a part of the reason.
 const REPORTED: &[(&str, &str)] = &[
+    ("unknown_value | type_debug", "type_debug"),
+    ("r | type_debug", "type_debug"),
+    ("(1 / 0) | type_debug", "type_debug"),
+    ("[1, 2] | type_debug", "type_debug"),
+    ("(1, 2) | type_debug", "type_debug"),
+    ("hosts[99] | type_debug", "type_debug"),
+    ("name | type_debug('x')", "type_debug"),
+    ("name | type_debug(extra=true)", "type_debug"),
     (
         "r.stdout is version('1.2rc1', '>')",
         "the version 1.2rc1 is not converted",
