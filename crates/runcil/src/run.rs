@@ -301,6 +301,10 @@ impl Program {
         let _held;
         if !self.no_cache {
             (program, _held) = cache.hold(&key, build)?;
+            #[cfg(target_os = "macos")]
+            {
+                program = cache.launch(&program)?;
+            }
         }
         Err(replace(&program, arg0, &secrets, args, self.file.as_ref()))
     }
