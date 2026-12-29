@@ -1,19 +1,41 @@
-# runcil
+<p align="center">
+  <a name="runcil"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/runcil-reverse.png">
+    <img alt="Runcil" width="216" src=".github/assets/runcil.png">
+  </picture>
+</p>
 
-`runcil` is the command of [Runcil](https://github.com/rnclang/rnclang), a
-language for scenarios that set up and run machines. It checks a scenario
-before anything happens, shows what a run would change, and runs it on your
-machine or over SSH. It can also build the scenario into one program that
-needs nothing else on the server.
+<h1 align="center">Runcil CLI and compiler</h1>
+<p align="center">Check a scenario, preview the changes, and run it locally or over SSH.</p>
 
-`runcil` works on Linux and macOS, on x86-64 and ARM64. It compiles a scenario
-to a native program through LLVM, and `run` keeps the program in a cache, so a
-second run starts without a build. Every system can build for every other one:
-a Mac makes a static Linux program without Docker and without a cross
-compiler.
+<p align="center">
+  <img alt="Runi points to the gold node in a group of three machines." width="304" src=".github/assets/runi-nodes-enamel.png">
+</p>
+
+<p align="center">
+  <a href="#install"><strong>Install</strong></a>&nbsp;·
+  <a href="#a-first-scenario"><strong>Try&nbsp;it</strong></a>&nbsp;·
+  <a href="docs/ansible.md"><strong>Ansible</strong></a>&nbsp;·
+  <a href="#all-commands"><strong>Commands</strong></a>
+</p>
+
+Runi points to `web01`. What should you see when you log in?
+In the [first scenario](#a-first-scenario), `runcil run --dry-run` shows
+the greeting as a diff for the local file `motd.txt` without writing it.
+
+Already using Ansible? [Run a supported playbook or role](docs/ansible.md)
+directly, or [convert it to Runcil](docs/convert.md) and review the result.
+
+`runcil` runs on Linux and macOS, on x86-64 and ARM64. It uses LLVM to
+compile each scenario into a native program. `run` caches the program for
+the next run. You can also build a standalone program for any of the four
+targets. For example, a Mac can build a static Linux binary without Docker
+or a separate cross-compiler.
 
 [The language in short](https://github.com/rnclang/rnclang#the-language-in-short)
-shows what a scenario can say. This page shows the command.
+walks through the basics of a [Runcil](https://github.com/rnclang/rnclang)
+scenario.
 
 ## Install
 
@@ -235,7 +257,7 @@ describes the file and the options.
 
 ## The language
 
-| | |
+| Guide | What it covers |
 |---|---|
 | [Tour](https://github.com/rnclang/rnclang#the-language-in-short) | Steps, parameters, groups, types, modules, secrets and sessions, each with an example |
 | [Language](https://github.com/rnclang/rnclang/blob/master/spec/language.md) | The full description |
@@ -254,7 +276,7 @@ describes the file and the options.
 change, and [Conformance](docs/conformance.md) describes the tests that the
 language brings.
 
-Runcil has three repositories:
+Three repositories make up the core of Runcil.
 
 - [rnclang/rnclang](https://github.com/rnclang/rnclang): the specification of the language.
 - [rnclang/runcil](https://github.com/rnclang/runcil): the `runcil` command.
