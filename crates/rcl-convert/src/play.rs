@@ -3005,8 +3005,11 @@ impl<'a> Play<'a> {
         file: &mut File,
         mut steps: Vec<Item>,
         start: usize,
-        handlers: Vec<Handler>,
+        mut handlers: Vec<Handler>,
     ) {
+        let waiting = std::mem::take(&mut self.st.notified);
+        self.place_handlers(&waiting, &mut steps, &mut handlers);
+        self.st.notified = waiting;
         let notes = std::mem::take(&mut self.st.if_tagged);
         if self.st.tagged || !self.st.tags.is_empty() {
             for note in notes {

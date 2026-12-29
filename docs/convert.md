@@ -554,6 +554,12 @@ scenario runs its handlers at its own end, with the variables of the role. So
 has a block that is a `group` with such a role inside. The handlers of a role
 whose last task is `flush_handlers` run at its end, as in Ansible.
 
+Handlers of roles in `roles:` run first, then handlers of the play, then
+those of roles that tasks include. The converter keeps this order when
+consecutive tasks notify the play handlers before the included roles.
+It puts those tasks and their handlers in a group with `deferHandlers: true`.
+They still run after the tasks of the section, before `post_tasks`.
+
 These differences stay:
 
 - `flush_handlers` inside a role also runs the handlers that wait before the
@@ -564,9 +570,11 @@ These differences stay:
 - `flush_handlers` as the last task of a role, in a block with a condition: the
   handlers run after the tasks of the play, also where the condition is true. A
   note says so.
-- Ansible runs the handlers of the play before those of a role that
-  `include_role` or `import_role` names, and the scenario runs those of the role
-  first. A note says so where both are notified.
+- When that group would hide a registered result or a later binding, the
+  handlers of the role that `include_role` or `import_role` names run first.
+  The same applies if the play notifications are in a block, spread across
+  separate tasks with other steps between them, or follow the included role.
+  A note describes the difference where both kinds of handler are notified.
 - The handlers of a role in `rescue` or `always` run at the end of that part. A
   note says so.
 - A role that runs twice with different variables runs its handlers for each of

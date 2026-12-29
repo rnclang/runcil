@@ -1297,6 +1297,120 @@ const ROWS: &[Row] = &[
         lacks: &["not converted", "note:"],
     },
     Row {
+        name: "a play notification before an included role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: configure\n      notify: one\n    - include_role: {name: web}\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: write\n  notify: reload\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: reload\n  command: run reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "group \"Defer the handlers of the play\":",
+            "    deferHandlers: true\n    handler one:",
+            "web:\n    deferHandlers: true",
+        ],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "a play notification before a role in a rescued block and post tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: configure\n      notify: one\n    - name: Try\n      block:\n        - include_role: {name: web}\n        - command: \"false\"\n      rescue:\n        - command: rescued\n  post_tasks:\n    - command: last\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: write\n  notify: reload\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: reload\n  command: run reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "group \"Defer the handlers of the play\":",
+            "group \"Run the handlers of tasks\":",
+            "        group \"Try\":",
+            "            deferHandlers: true",
+        ],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "a handler notified both before and after the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: configure\n      notify: one\n    - include_role: {name: web}\n    - command: configure\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: write\n  notify: reload\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: reload\n  command: run reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["Ansible runs the handler one before those of the role web"],
+        lacks: &["not converted", "group \"Defer the handlers of the play\":"],
+    },
+    Row {
+        name: "a registered result of a notifying task stays visible",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: configure\n      notify: one\n      register: result\n    - include_role: {name: web}\n    - debug: {msg: \"{{ result.stdout }}\"}\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: write\n  notify: reload\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: reload\n  command: run reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["Ansible runs the handler one before those of the role web"],
+        lacks: &["not converted", "group \"Defer the handlers of the play\":"],
+    },
+    Row {
+        name: "a play handler can still read a later result",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: configure\n      notify: one\n    - include_role: {name: web}\n    - command: after\n      register: result\n  handlers:\n    - name: one\n      debug: {msg: \"{{ result.stdout }}\"}\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: write\n  notify: reload\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: reload\n  command: run reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["Ansible runs the handler one before those of the role web"],
+        lacks: &["not converted", "group \"Defer the handlers of the play\":"],
+    },
+    Row {
         name: "the handlers of a role in a block with rescue",
         files: &[
             (
