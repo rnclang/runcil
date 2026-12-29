@@ -156,10 +156,15 @@ pub fn worker<T>(
             println!("{MARK}{result}");
         }
     };
-    // A case can nest calls and types. The frames of a build without
-    // optimization are large, and the stack of a test is small.
+    on_check_stack(all);
+}
+
+/// Check cases can nest calls and types. Run the workers and the nightly
+/// source mutations on the same stack. Unoptimized frames for these inputs
+/// can exceed the default stack of a test thread.
+pub fn on_check_stack(check: impl FnOnce() + Send) {
     thread::scope(|scope| {
         let thread = thread::Builder::new().stack_size(64 << 20);
-        thread.spawn_scoped(scope, all).expect("a thread");
+        thread.spawn_scoped(scope, check).expect("a thread");
     });
 }

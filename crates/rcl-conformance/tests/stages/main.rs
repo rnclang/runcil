@@ -614,14 +614,13 @@ fn random_expressions_have_the_kinds_of_their_types() {
 #[test]
 #[ignore = "the nightly job runs it"]
 fn random_changes_of_sources_break_nothing() {
-    let mut cases = Vec::new();
-    for path in case_files("check") {
-        cases.extend(check_cases(&path).unwrap_or_else(|e| panic!("{e}")));
-    }
-    // The programs have the contracts and the profiles of the specification.
-    cases.retain(|case| case.ok && case.contracts.is_empty() && case.std.is_empty());
-    let programs = Programs::new("mutated", false);
-    mutated::check(&programs, &cases, seed(), 20_000);
+    guarded::on_check_stack(|| {
+        let mut cases = all_check_cases();
+        // The programs have the contracts and the profiles of the specification.
+        cases.retain(|case| case.ok && case.contracts.is_empty() && case.std.is_empty());
+        let programs = Programs::new("mutated", false);
+        mutated::check(&programs, &cases, seed(), 20_000);
+    });
 }
 
 fn seed() -> u64 {
