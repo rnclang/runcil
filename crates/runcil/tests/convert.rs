@@ -3322,6 +3322,24 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["a.yml:3", "a.yml:5", "a.yml:6"],
     },
     Row {
+        name: "backups use the converted destination",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {name: example}\n  tasks:\n    - copy: {dest: '/etc/{{ name }}', content: copy, backup: yes}\n    - template: {src: app.j2, dest: '/srv/{{ item }}', backup: yes}\n      loop: [one, two]\n    - copy: {dest: /var/fixed, content: fixed, backup: yes}\n    - copy: {dest: '/tmp/{{ name }}', content: plain, backup: no}\n",
+            ),
+            ("templates/app.j2", "template\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "backup: \"$(\"/etc/$name\").bak\"",
+            "backup: \"$(\"/srv/$item\").bak\"",
+            "backup: \"/var/fixed.bak\"",
+        ],
+        lacks: &["not converted", "/tmp/$name\").bak"],
+    },
+    Row {
         name: "get_url alone over a symbolic link",
         files: &[(
             "a.yml",

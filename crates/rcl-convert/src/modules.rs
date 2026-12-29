@@ -1154,8 +1154,11 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     if let Some(b) = args.get(&["backup"])
         && literal_bool(p, &b, "backup", line)?
     {
-        let path = dest_text.ok_or("backup with a computed dest is not converted")?;
-        step.prop("backup", source::string(&format!("{path}.bak")));
+        let backup = match dest_text {
+            Some(path) => source::string(&format!("{path}.bak")),
+            None => format!("\"$({dest}).bak\""),
+        };
+        step.prop("backup", backup);
     }
     let Some(force) = force else {
         return Ok(vec![Op::host(step)]);
