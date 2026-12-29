@@ -7,6 +7,7 @@
     root: /srv/web
     port: 8080
     sites: [shop, blog]
+    backends: [app, cache, cache]
   handlers:
     - name: Reload the server
       command: reload-web --graceful

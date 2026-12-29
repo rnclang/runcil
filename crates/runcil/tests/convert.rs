@@ -6776,6 +6776,86 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["names_lines_4"],
     },
     Row {
+        name: "loop position in a list section",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    words: [a, b, b]\n  tasks:\n    - template: {src: sample.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/sample.j2",
+                "{% for word in words %}{{ loop.index }} {{ loop.last }} {{ word }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: loop_index, word in words",
+            "loop_index + 1",
+            "loop_index + 1 == len(words)",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a condition reads the last element and the item keeps its name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    words: [a, b, b]\n  tasks:\n    - template: {src: sample.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/sample.j2",
+                "{% for loop_index in words %}{{ loop_index }}{{ ',' if not loop.last else '.' }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: loop_index_2, loop_index in words",
+            "loop_index_2 + 1 == len(words)",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop position outside an unfiltered list section or another field",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    words: [a, b, b]\n  tasks:\n    - template: {src: filtered.j2, dest: /srv/list}\n    - template: {src: nested.j2, dest: /srv/list}\n    - template: {src: inline.j2, dest: /srv/list}\n    - template: {src: after.j2, dest: /srv/list}\n    - template: {src: other.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/filtered.j2",
+                "{% for word in words if word != 'x' %}{{ loop.index }} {{ word }}\n{% endfor %}\n",
+            ),
+            (
+                "templates/nested.j2",
+                "{% for word in words %}{{ loop.index }}\n{% for part in words %}{{ loop.last }} {{ part }}\n{% endfor %}{% endfor %}\n",
+            ),
+            (
+                "templates/inline.j2",
+                "words: {% for word in words %}{{ loop.index }} {{ word }}{% endfor %}.\n",
+            ),
+            (
+                "templates/after.j2",
+                "{% for word in words %}{{ loop.index }} {{ word }}\n{% endfor %}{{ loop.last }}\n",
+            ),
+            (
+                "templates/other.j2",
+                "{% for word in words %}{{ loop.cycle('a', 'b') }} {{ word }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted:",
+            "a.yml:6: not converted:",
+            "a.yml:7: not converted:",
+            "a.yml:8: not converted:",
+            "a.yml:9: not converted:",
+        ],
+        lacks: &["each: loop_index,"],
+    },
+    Row {
         name: "the major version of a system is compared as a number",
         files: &[(
             "a.yml",

@@ -9,6 +9,15 @@ type LimitsItem:
 template macro_conf:
     source: "./templates/macro.conf.rclt"
 
+template index_conf:
+    param users: list[string]
+
+    section users_lines:
+        each: loop_index, user in users
+        text: "$(loop_index + 1) $user"
+
+    source: "./templates/index.conf.rclt"
+
 template items_conf:
     param limits_items: list[LimitsItem]
 
@@ -26,11 +35,9 @@ file "/etc/macro.conf":
     title: "A macro"
     content: render(macro_conf)
 
-# - name: The index of a loop
-#   template:
-#     src: index.conf.j2
-#     dest: /etc/index.conf
-fail "Not converted: the variable loop of Jinja2 is not converted, in the template index.conf.j2, line 2 (reported.yml:13)"
+file "/etc/index.conf":
+    title: "The index of a loop"
+    content: render(index_conf, users: users)
 
 file "/etc/items.conf":
     title: "The items of a mapping"
