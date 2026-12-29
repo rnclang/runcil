@@ -572,6 +572,10 @@ pub struct Take {
     pub ident: String,
     /// The type.
     pub ty: Ty,
+    /// The original YAML type of the default, if the input gives a plain value.
+    pub default_yaml_type: Option<&'static str>,
+    /// The YAML type on which a filter or a type test depends.
+    pub checked_type: Option<&'static str>,
     /// The default of the module.
     pub default: Option<String>,
     /// The default means the same in another file: it reads no parameter and
@@ -597,6 +601,8 @@ pub struct Module {
     pub name: String,
     /// The parameters.
     pub takes: Vec<Take>,
+    /// Type requirements of nested modules for names this module does not set.
+    inherited_type_checks: Vec<(String, &'static str)>,
     /// The variables that it sets.
     pub sets: Vec<String>,
     /// See [`crate::plays::Early`].
@@ -1147,6 +1153,7 @@ fn close(
         path,
         name,
         takes: std::mem::take(&mut p.st.takes),
+        inherited_type_checks: std::mem::take(&mut p.st.inherited_type_checks),
         replaces,
         sets,
         early: std::mem::take(&mut p.early),
@@ -1680,6 +1687,8 @@ impl Play<'_> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: Ty::Str,
+            default_yaml_type: None,
+            checked_type: None,
             default: None,
             nullable: false,
             constant: false,
@@ -2014,6 +2023,7 @@ impl Play<'_> {
             }
         };
         self.takes_changes(&module);
+        self.check_yaml_types(&module, node.line)?;
         if !module.steps {
             let text = match module.sets.is_empty() {
                 true => format!("the role {name} has no tasks, so nothing invokes its module"),
@@ -2349,6 +2359,7 @@ impl Play<'_> {
             }
         };
         self.takes_changes(&module);
+        self.check_yaml_types(&module, node.line)?;
         if !module.steps {
             self.keeps(&module);
             return Ok(Vec::new());
@@ -2890,6 +2901,48 @@ impl Play<'_> {
             todo.extend(dependencies(&role).into_iter().map(|n| (n, dirs.clone())));
         }
         vars
+    }
+
+    /// Check every call before dropping a role that only asserted a type
+    /// or adapting a number to a parameter that takes a string.
+    fn check_yaml_types(&mut self, module: &Module, line: usize) -> Result<(), Reason> {
+        let parameters = module
+            .takes
+            .iter()
+            .filter(|take| take.give != Give::Nothing)
+            .filter_map(|take| take.checked_type.map(|ty| (&take.name, ty)));
+        let inherited = module
+            .inherited_type_checks
+            .iter()
+            .map(|(name, ty)| (name, *ty));
+        for (name, expected) in parameters.chain(inherited) {
+            let actual = match self.lookup(name) {
+                Some(found) => self.checked_yaml_type(found, line)?,
+                None if !self.project.in_inventory(name) => {
+                    // This call can use the nested default. A caller of this
+                    // module can still override it, even if it has no steps.
+                    let check = (name.clone(), expected);
+                    if !self.st.inherited_type_checks.contains(&check) {
+                        self.st.inherited_type_checks.push(check);
+                    }
+                    continue;
+                }
+                None => None,
+            };
+            if actual.is_none() {
+                return Err(format!(
+                    "the module {} checks the type of {name}, so its caller needs a plain YAML value of type {expected}",
+                    module.name
+                ));
+            }
+            if actual != Some(expected) {
+                return Err(format!(
+                    "the module {} takes {name} with another type than the value here: its type check assumes {expected}",
+                    module.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The source of a value for a parameter of a module.

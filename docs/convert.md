@@ -310,6 +310,12 @@ only there, and they give a variable its type. So a run that does not give the
 variable, or gives a value of another type, stops before its first step. That
 also happens where a condition of the task would skip the assertion.
 
+When a role checks a plain default with `is string`, `is boolean`,
+`is integer`, `is float` or `is mapping`, the converter checks each
+call before it adapts the arguments. For example, a caller cannot pass
+the number `123` to a role that checks for a string. This holds even
+when the assertion is the only task.
+
 `register`, `notify`, `ignore_errors` and the other keywords that read or change
 the result of an assertion are reported.
 
@@ -675,6 +681,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
 | `x[2] \| default(d)` | `at(x, 2) ?? d` for a list |
 | `ternary(a, b)` | `a if x else b` |
+| `x \| type_debug` | The Ansible type name for a scalar literal or a variable with a plain YAML value. For example, `"007"` gives `str`, `true` gives `bool`, a list gives `list` and a mapping gives `dict` |
 | `map('trim')`, `map(attribute='name')`, `map(attribute='uid', default=0)` | `[trim(x) for x in list]`, `[x.name for x in list]`, `[x.uid ?? 0 for x in list]`, for each filter that is converted alone |
 | `select`, `reject`, `selectattr`, `rejectattr` | `[x for x in list when x.admin]`, for each test that is converted alone and for `equalto`, `in`, `>` and the other comparisons |
 | `flatten`, `flatten(levels=1)` | `flatten`, once for each level. Ansible also leaves out the texts `null` and `None` |
@@ -693,6 +700,20 @@ and takes its last value. The converter reports the repetition if any
 key is computed or if replacing a value would drop an expression that
 can fail. This rule applies to expressions inside `{{ ... }}`. A duplicate
 key in YAML is still an error.
+
+For `type_debug`, the converter uses the value in the current scope.
+A role default sets the type of its parameter. A note explains that the
+caller must supply that type. The converter checks each call, even if a
+type assertion was the only task in the role. A number cannot stand in
+for a string when the role inspects its type.
+
+A variable with only an inferred type, a template, a secret or a result
+from a task still needs manual review. This includes a value forwarded
+through another role if the converter cannot establish its YAML type.
+The converter also reports expressions such as `hosts[0]`. Replacing
+that access with a type name could hide a failure on an empty list.
+The parser represents a list and a tuple in Jinja the same way, so the
+converter reports both when written directly in an expression.
 
 Every other filter, test and function is reported, except for the tests in an
 assertion that name a type. So are lookups,

@@ -899,7 +899,7 @@ fn filter_type(filter: &str, args: &Args, want: Option<&Ty>) -> Option<Ty> {
         },
         "join" | "unique" | "sort" | "first" | "last" => Some(Ty::strings()),
         "default" | "d" => want.cloned(),
-        "length" | "count" => None,
+        "length" | "count" | "type_debug" => None,
         filter if crate::expr::DATA.contains(&filter) => None,
         _ => Some(Ty::Str),
     }

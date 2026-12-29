@@ -39,6 +39,8 @@ pub(crate) const CYCLE: &str = "the variables of the task refer to each other in
 pub(crate) struct Binding {
     pub ident: String,
     pub ty: Ty,
+    /// The original type of a plain YAML value, before conversion.
+    pub yaml_type: Option<&'static str>,
     /// Whether the name can have no value.
     pub absent: Absent,
     /// The text of the value, if the input gives it.
@@ -69,6 +71,7 @@ impl Binding {
     /// The name of a parameter that a module takes.
     pub fn of(take: &Take) -> Binding {
         Binding {
+            yaml_type: take.default_yaml_type,
             absent: if take.nullable {
                 Absent::Undefined(take.name.clone())
             } else {
@@ -94,6 +97,7 @@ impl Binding {
         Binding {
             ident,
             ty,
+            yaml_type: None,
             absent: Absent::Never,
             known: None,
             given: Given::default(),
@@ -147,6 +151,8 @@ pub struct State {
     if_tagged: Vec<Line>,
     /// The parameters of the file, for the callers of a module.
     pub(crate) takes: Vec<Take>,
+    /// Type requirements of nested modules for names this file does not set.
+    pub(crate) inherited_type_checks: Vec<(String, &'static str)>,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
     /// The parts of the values of the play that are texts with insertions, by
@@ -963,6 +969,8 @@ impl<'a> Play<'a> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: ty.clone(),
+            default_yaml_type: None,
+            checked_type: None,
             default,
             nullable,
             constant: false,
@@ -3176,11 +3184,12 @@ impl<'a> Play<'a> {
         if empty {
             self.st.pending.remove(name);
             let map = matches!(arg, Arg::Map(_));
-            if let Err(reason) = self.empty(line, name, map) {
-                self.report(
+            match self.empty(line, name, map) {
+                Ok(_) => self.remember_yaml_type(name, arg),
+                Err(reason) => self.report(
                     line,
                     format!("the value of {name} is not converted: {reason}"),
-                );
+                ),
             }
             return true;
         }
@@ -3265,6 +3274,7 @@ impl<'a> Play<'a> {
         }
         self.remember(&ident, arg, false);
         let binding = Binding {
+            yaml_type: arg.yaml_type(),
             known: t.known,
             given: t.given,
             secret: t.secret,
@@ -3327,6 +3337,8 @@ impl<'a> Play<'a> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: ty.clone(),
+            default_yaml_type: None,
+            checked_type: None,
             default: None,
             nullable: false,
             constant: false,
@@ -3358,6 +3370,7 @@ impl<'a> Play<'a> {
                 ty => ty.is_scalar(),
             };
         let b = self.declare(name, ty, Some(t.code), false, line)?;
+        self.remember_yaml_type(name, arg);
         self.gives(name, t.given.or(self.hint_given(name)));
         self.constant(constant);
         self.document(&b.ident, line);
@@ -3394,6 +3407,16 @@ impl<'a> Play<'a> {
         }
         out.push((ident, Value::Expr(code)));
         Ok(())
+    }
+
+    /// Only a default from the input gives a parameter its original type.
+    fn remember_yaml_type(&mut self, name: &str, arg: &Arg) {
+        if let Some(binding) = self.st.scopes[0].get_mut(name) {
+            binding.yaml_type = arg.yaml_type();
+            if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == binding.ident) {
+                take.default_yaml_type = binding.yaml_type;
+            }
+        }
     }
 
     /// Says whether the default of the last parameter stands for itself.

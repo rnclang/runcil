@@ -602,6 +602,8 @@ impl Play<'_> {
             name: "inventory_hostname".into(),
             ident: ident.clone(),
             ty: Ty::Any,
+            default_yaml_type: None,
+            checked_type: None,
             default: None,
             nullable: false,
             constant: false,
@@ -1564,6 +1566,14 @@ impl Play<'_> {
             if equality && self.other_connection(value, std::slice::from_ref(other), line) {
                 return Ok(Typed::bool(op == Op::Ne));
             }
+            // Assertions often ask whether a default has a specific type.
+            if equality
+                && matches!(value, Expr::Filter(_, name, _) if name == "type_debug")
+                && let Expr::Str(want) = other
+                && let Some(actual) = self.expr(value, None, line)?.known
+            {
+                return Ok(Typed::bool((actual == *want) == (op == Op::Eq)));
+            }
             if *value == Expr::None {
                 if !equality {
                     return Err("none is converted only with == and !=".into());
@@ -2187,6 +2197,14 @@ impl Play<'_> {
                 t.code
             ));
         }
+        // A caller can supply another type before its arguments are adapted.
+        // Keep the requirement even if this assertion was the only task.
+        if matches!(name, "string" | "boolean" | "integer" | "float" | "mapping")
+            && let Expr::Name(n) = a
+            && let Some(bound @ Found::Bound(_)) = self.lookup(n)
+        {
+            self.checked_yaml_type(bound, line)?;
+        }
         match t.absent {
             Absent::Never => Ok(Typed {
                 given: t.given,
@@ -2286,6 +2304,57 @@ impl Play<'_> {
         }
     }
 
+    /// A guessed parameter type says nothing about the original value.
+    /// Folding an arbitrary expression could also hide a failed evaluation.
+    fn type_debug(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        let name = match e {
+            Expr::Str(_) => Some("str"),
+            Expr::Int(_) => Some("int"),
+            Expr::Float(_) => Some("float"),
+            Expr::Bool(_) => Some("bool"),
+            Expr::None => Some("NoneType"),
+            Expr::Name(n) => match self.var(n)? {
+                Some(found) => self.checked_yaml_type(found, line)?,
+                None => None,
+            },
+            _ => None,
+        };
+        name.map(Typed::text).ok_or_else(|| {
+            "the filter type_debug needs a scalar literal or a variable with a plain YAML value"
+                .into()
+        })
+    }
+
+    /// Remember the type requirement on each parameter that supplies the value,
+    /// including a parameter passed on to another role.
+    pub(crate) fn checked_yaml_type(
+        &mut self,
+        found: Found,
+        line: usize,
+    ) -> Result<Option<&'static str>, Reason> {
+        let b = match found {
+            Found::Value(a) => return Ok(a.yaml_type()),
+            Found::Hidden(reason) => return Err(reason),
+            Found::Bound(b) => b,
+        };
+        if b.secret || b.absent != Absent::Never {
+            return Ok(None);
+        }
+        if let Some(ty) = b.yaml_type
+            && let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == b.ident)
+            && take.checked_type.is_none()
+        {
+            take.checked_type = Some(ty);
+            let name = &take.name;
+            let text = format!(
+                "the type check of {name} assumes {ty}: the parameter {} accepts only this type",
+                b.ident
+            );
+            self.note(line, text);
+        }
+        Ok(b.yaml_type)
+    }
+
     pub(crate) fn filter(
         &mut self,
         e: &Expr,
@@ -2329,6 +2398,7 @@ impl Play<'_> {
         let list = list.as_ref();
         let call = |code: String, ty: Ty| Ok(Typed::new(code, ty, level::ATOM));
         match (name, count) {
+            ("type_debug", 0) => self.type_debug(e, line),
             ("lower" | "upper" | "trim", 0) => {
                 let t = self.expr(e, text, line)?;
                 if t.ty == Ty::Family && name == "lower" {
