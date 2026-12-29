@@ -2158,6 +2158,93 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "string modes of literal items keep the loop and the text of the field",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: '/srv/{{ item.mode }}', state: file, mode: '{{ item.mode }}'}\n      loop:\n        - {mode: '0640'}\n        - {mode: '0600'}\n        - {mode: '0640'}\n    - ansible.builtin.copy: {dest: '{{ entry.path }}', content: x, mode: '{{ entry.rights }}'}\n      loop_control: {loop_var: entry}\n      with_items:\n        - {path: /srv/test, rights: 'u=rw,g=r,o=r'}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: item in",
+            "each: entry in",
+            "mode: \"0640\"",
+            "\"0640\": 0o640",
+            "\"0600\": 0o600",
+            "[item.mode]",
+            "\"u=rw,g=r,o=r\": 0o644",
+            "[entry.rights]",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a template keeps the string used for the mode in args",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - template: {src: rights.j2, dest: /srv/test}\n      args: {mode: '{{ item.mode }}'}\n      with_list: [{mode: '0640'}, {mode: '0600'}]\n",
+            ),
+            ("templates/rights.j2", "{{ item.mode }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: item in",
+            "content: render(rights, item_mode: item.mode)",
+            "\"0640\": 0o640",
+            "\"0600\": 0o600",
+            "[item.mode]",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "loop permissions that depend on the target or have special bits",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0600'}, {mode: 'u+x'}]\n    - file: {path: /srv/bad, state: directory, mode: '{{ item.mode }}'}\n      loop: [{mode: '0755'}, {mode: '2775'}]\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0644'}, {mode: '0680'}]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted:",
+            "a.yml:5: not converted:",
+            "a.yml:7: not converted:",
+        ],
+        lacks: &["mode: (map[int]"],
+    },
+    Row {
+        name: "a repeat may need to read a file that a loop just wrote",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - copy: {content: sample, dest: /srv/test, mode: '{{ item.mode }}'}\n      loop: [{mode: '0640'}, {mode: '0000'}]\n    - template: {src: fixed.j2, dest: /srv/test, mode: '{{ item.mode }}'}\n      with_list: [{mode: '007'}]\n",
+            ),
+            ("templates/fixed.j2", "sample\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: a mode in the loop gives the owner no read permission",
+            "a.yml:5: not converted: a mode in the loop gives the owner no read permission",
+        ],
+        lacks: &["mode: (map[int]"],
+    },
+    Row {
+        name: "a missing or computed string mode cannot select a default permission",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/test, mode: '{{ item.mode }}'}\n      loop: [{mode: '0640'}, {role: 'app'}]\n    - file: {path: /srv/test, mode: '{{ item.mode }}'}\n      loop: [{mode: '0644'}, {mode: '{{ dynamic }}'}]\n    - file: {path: /srv/test, mode: '{{ item.mode }}'}\n      loop: '{{ variants }}'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the key mode can be undefined",
+            "a.yml:5: not converted: a mode that a text gives",
+            "a.yml:7: not converted: a mode that a text gives",
+        ],
+        lacks: &["mode: (map[int]"],
+    },
+    Row {
         name: "a mode other than one complete set of simple assignments",
         files: &[(
             "a.yml",

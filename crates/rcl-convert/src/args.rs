@@ -155,6 +155,8 @@ pub struct Args {
     pub entries: Vec<(String, Arg)>,
     /// The free text of `command` and `shell`, without its options.
     pub free: Option<String>,
+    /// The table of permissions when `mode` reads a string field of literal items.
+    pub mode_table: Option<String>,
     used: Vec<bool>,
 }
 
@@ -199,6 +201,7 @@ impl Args {
             module: module.to_owned(),
             entries,
             free: text,
+            mode_table: None,
             used,
         })
     }

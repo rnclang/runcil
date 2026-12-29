@@ -1,7 +1,7 @@
 //! The conversion of one play into one scenario file: its variables,
 //! handlers and tasks, and the keywords of tasks and blocks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -350,6 +350,25 @@ fn loop_input(node: &Node) -> Result<Option<Expr>, Reason> {
         return Ok(None);
     };
     Ok(Some(expr))
+}
+
+/// Every possible value of a mode read directly from a loop item. A
+/// computed field or an open list could introduce a value absent from
+/// the table, which would silently omit the permission.
+fn item_modes(list: &Node, name: &str, mode: &Node) -> Option<BTreeSet<String>> {
+    let Expr::Attr(base, field) = loop_input(mode).ok()?? else {
+        return None;
+    };
+    if !matches!(*base, Expr::Name(ref n) if n == name) {
+        return None;
+    }
+    list.items()?
+        .iter()
+        .map(|item| match value::scalar(item.get(&field)?)? {
+            Scalar::Str(s) => Some(s),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The keywords of a task that are converted.
@@ -1641,6 +1660,14 @@ impl<'a> Play<'a> {
             Some((keyword, l)) => {
                 let name = loop_name(node.get("loop_control"))?;
                 not_read("the loop sets", &name, &inh.reads)?;
+                if matches!(short, "file" | "copy" | "template")
+                    && let Some(mode) = [module, "args"]
+                        .into_iter()
+                        .find_map(|key| node.get(key)?.get("mode"))
+                    && let Some(modes) = item_modes(l, &name, mode)
+                {
+                    args.mode_table = Some(crate::options::mode_table(short, modes)?);
+                }
                 Some(self.each(l, keyword, &name, node.get("when"), &inh.when)?)
             }
             None => None,
