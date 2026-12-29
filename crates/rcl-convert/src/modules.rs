@@ -8,7 +8,7 @@ use rcl_value::value::Value as Data;
 
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
 use crate::databases;
-use crate::expr::{both, checked_pattern, either};
+use crate::expr::{MapKey, both, checked_pattern, either};
 use crate::jinja;
 use crate::line::unexpanded;
 use crate::options::expanded;
@@ -3072,6 +3072,22 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         None => "200".into(),
     };
     step.prop("expect", expect);
+    if let Some(headers) = args.get(&["headers"]) {
+        let Arg::Map(entries) = &headers else {
+            return Err("uri headers need a mapping with literal names".into());
+        };
+        if entries
+            .iter()
+            .any(|(key, _)| !key.string || !matches!(crate::value::text(&key.text), Scalar::Str(_)))
+        {
+            return Err("uri headers need literal header names".into());
+        }
+        let fields = entries
+            .iter()
+            .map(|(key, value)| Ok((MapKey::Name(key.text.clone()), p.text_of(value, line)?)))
+            .collect::<Result<_, Reason>>()?;
+        step.prop("headers", p.map_of(fields, &Ty::Str)?.code);
+    }
     if let Some(b) = args.get(&["body"]) {
         if head == "http.get" {
             return Err("a body of GET is not converted".into());
