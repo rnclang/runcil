@@ -23,6 +23,17 @@
         path: /srv/mode
         mode: "0600"
 
+    - name: Set all three classes of an existing file
+      file:
+        path: /srv/symbolic
+        mode: "u=rw,g=r,o=r"
+
+    - name: Write a file with no permissions for others
+      copy:
+        dest: /srv/group
+        content: "shared\n"
+        mode: "ug=rw,o="
+
     - name: Write a file below a directory with a default ACL
       copy:
         dest: /srv/shared/file

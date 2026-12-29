@@ -2027,6 +2027,47 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "a symbolic mode assigns all three permission classes",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/test1, state: file, mode: 'u=rw,g=r,o=r'}\n    - file: {path: /srv/test2, state: directory, mode: 'go=rx,u=rwx'}\n    - file: {path: /srv/test3, state: file, mode: 'ug=rw,o='}\n    - file: {path: /srv/test4, state: file, mode: 'a=r'}\n    - file: {path: /srv/test5, state: file, mode: 'o=,g=,u='}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "mode: 0o644",
+            "mode: 0o755",
+            "mode: 0o660",
+            "mode: 0o444",
+            "mode: 0o0\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a mode other than one complete set of simple assignments",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/test1, state: file, mode: 'u=rw,g=r'}\n    - file: {path: /srv/test2, state: file, mode: 'u+x'}\n    - file: {path: /srv/test3, state: file, mode: 'a=rwX'}\n    - file: {path: /srv/test4, state: file, mode: 'a=rw,g=u'}\n    - file: {path: /srv/test5, state: file, mode: 'u=rws,g=r,o=r'}\n    - file: {path: /srv/test6, state: file, mode: 'a=rw,'}\n    - file: {path: /srv/test7, state: file, mode: '=rw'}\n    - file: {path: /srv/test8, state: file, mode: 'u=rw,g=r,o=r,u='}\n    - file: {path: /srv/test9, state: file, mode: 'a=r,go=r'}\n    - file: {path: /srv/test10, state: file, mode: 'a=rx?'}\n    - file: {path: /srv/test11, state: file, mode: 'a=rw,g='}\n    - file: {path: /srv/test12, state: file, mode: 'a=rw,='}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the mode \"u=rw,g=r\" is not converted",
+            "a.yml:4: not converted: the mode \"u+x\" is not converted",
+            "a.yml:5: not converted: the mode \"a=rwX\" is not converted",
+            "a.yml:6: not converted: the mode \"a=rw,g=u\" is not converted",
+            "a.yml:7: not converted: the mode \"u=rws,g=r,o=r\" is not converted",
+            "a.yml:8: not converted: the mode \"a=rw,\" is not converted",
+            "a.yml:9: not converted: the mode \"=rw\" is not converted",
+            "a.yml:10: not converted: the mode \"u=rw,g=r,o=r,u=\" is not converted",
+            "a.yml:11: not converted: the mode \"a=r,go=r\" is not converted",
+            "a.yml:12: not converted: the mode \"a=rx?\" is not converted",
+            "a.yml:13: not converted: the mode \"a=rw,g=\" is not converted",
+            "a.yml:14: not converted: the mode \"a=rw,=\" is not converted",
+        ],
+        lacks: &["mode: 0o"],
+    },
+    Row {
         name: "key=value arguments are text",
         files: &[(
             "a.yml",
