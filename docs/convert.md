@@ -693,6 +693,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already. Between other quotes, such as `"{{ x \| quote }}"`, it is reported: a shell reads its quotes as a part of the text there |
 | `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
+| `x.splitlines()` | `lines` after mapping Python line breaks to line feeds. CRLF counts as one break. A final break adds no empty line. Arguments are reported. |
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
 | `x[2] \| default(d)` | `at(x, 2) ?? d` for a list |
 | `ternary(a, b)` | `a if x else b` |
@@ -790,7 +791,7 @@ keep their order, because the input gives the keys.
 | `r.stat.isdir`, `isreg`, `islnk` | `r.output.kind == "directory"`, `"file"`, `"link"` |
 | `r.stat.size`, `r.stat.mode == "0644"` | `r.output.size`, `r.output.permissions == 0o644`, after a test of `exists` |
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
-| `r.content \| b64decode` of `slurp` | `r.output` |
+| `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |
 
 A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
