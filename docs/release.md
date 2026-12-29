@@ -38,81 +38,27 @@ checkouts of the two repositories next to each other, `runcil/` and
   ```
 
 - CI of `master` is green in both repositories.
-- The tags and the releases are [protected](#protect-the-tags-and-the-releases).
+- Get the owner's approval for each tag and the commit it will name.
+  The owner canceled the proposed tag rules and immutable releases
+  ([#469](https://github.com/rnclang/runcil/issues/469)). The 0.1 release
+  remains planned. Leave both repositories' settings unchanged.
 
 A tag also needs a complete [rehearsal](#rehearsals) on exactly its commit.
 Each step below begins with it. A rehearsal of another commit does not count,
 and neither does one with a canceled job or a job that still waits.
 
-## Protect the tags and the releases
+## Keep published tags and files intact
 
-These are settings of the two repositories, and they have to be on before the
-first tag ([#469](https://github.com/rnclang/runcil/issues/469)). Immutable
-releases protect only a release that is made after they are switched on. Only
-an owner of the organization can change them.
+Treat every published tag and file as permanent.
+The repositories do not enforce this policy. Moving a tag or replacing a file
+can break existing installations. A lock records the digest of each pack
+and kit, and a published CLI accepts only those bytes.
 
-| Setting | Effect |
-|---|---|
-| Ruleset `Release tags: only an owner creates them` | A tag `v*` or `kit-*` starts a workflow that publishes. Nobody but an owner can create one |
-| Ruleset `Release tags stay` | Nobody moves or deletes such a tag, an owner neither |
-| Immutable releases | The files and the tag of a published release never change |
-
-A token that acts as an owner can still create a tag. These settings stop
-every other account and token, the `GITHUB_TOKEN` of a workflow among them.
-
-With the GitHub CLI, for both repositories:
-
-```sh
-for repo in runcil runtime; do
-gh api --method POST "repos/rnclang/$repo/rulesets" --input - <<'JSON'
-{
-  "name": "Release tags: only an owner creates them",
-  "target": "tag",
-  "enforcement": "active",
-  "bypass_actors": [
-    {"actor_type": "OrganizationAdmin", "bypass_mode": "always"}
-  ],
-  "conditions": {
-    "ref_name": {"include": ["refs/tags/v*", "refs/tags/kit-*"], "exclude": []}
-  },
-  "rules": [{"type": "creation"}]
-}
-JSON
-gh api --method POST "repos/rnclang/$repo/rulesets" --input - <<'JSON'
-{
-  "name": "Release tags stay",
-  "target": "tag",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {"include": ["refs/tags/v*", "refs/tags/kit-*"], "exclude": []}
-  },
-  "rules": [{"type": "update"}, {"type": "deletion"}]
-}
-JSON
-gh api --method PUT "repos/rnclang/$repo/immutable-releases"
-done
-```
-
-Or in the browser, in each repository:
-
-1. **Settings**, **Rulesets**, **New ruleset**, **New tag ruleset**. Give it
-   the first name and set the enforcement status to **Active**. Under **Bypass
-   list** add **Organization admin**. Under **Target tags** add the patterns
-   `v*` and `kit-*`. Under **Tag protections** select only **Restrict
-   creations**. **Create**.
-2. The same with the second name, an empty bypass list, and **Restrict
-   updates** and **Restrict deletions**.
-3. **Settings**, section **Releases**, **Enable release immutability**.
-
-Check. For each repository this prints two lines with `active`, then `true`:
-
-```sh
-for repo in runcil runtime; do
-  gh api "repos/rnclang/$repo/rulesets" --jq '.[] | [.name, .target, .enforcement] | @tsv'
-  gh api "repos/rnclang/$repo/immutable-releases" --jq .enabled
-done
-```
+Before each tag, compare the commit in the successful rehearsal with the
+one the owner approved. Check that the tag is unused. If it already exists,
+stop and check the existing run and release before doing anything else.
+After publication, compare the tag and the commit of the workflow run with
+the approved commit. Keep the digests with the release record.
 
 ## Step 1: the packs
 
@@ -160,12 +106,7 @@ gh release view v0.1.0 --repo rnclang/runtime
 
 The run is green, and the release has seven files: `SHA256SUMS`,
 `pack-<os>-<arch>.tar.zst` for `linux` and `darwin`, `amd64` and `arm64`, and
-`pack-linux-<arch>-gnu.tar.zst` for libraries. It is immutable, as every
-release from now on:
-
-```sh
-gh release view v0.1.0 --repo rnclang/runtime --json isImmutable
-```
+`pack-linux-<arch>-gnu.tar.zst` for libraries.
 
 ## Step 2: the kits
 
@@ -302,42 +243,19 @@ jobs that passed keep their files:
 gh run rerun <run> --failed --repo rnclang/runcil
 ```
 
-If the commit is wrong, remove the tag, fix the cause with a pull request,
-and tag the new commit. The ruleset `Release tags stay` has to rest for the
-moment, in the repository of the tag:
+**The tag names the wrong commit.** Stop and check the workflow and release
+before taking any action. If nothing was published, ask the owner how to
+handle the unused tag. Fix the cause in a pull request and repeat the
+rehearsal on the corrected commit.
 
-```sh
-id=$(gh api repos/rnclang/runcil/rulesets --jq '.[] | select(.name == "Release tags stay") | .id')
-gh api --method PUT "repos/rnclang/runcil/rulesets/$id" -f enforcement=disabled
-git push --delete origin v0.1.0
-git tag -d v0.1.0
-gh api --method PUT "repos/rnclang/runcil/rulesets/$id" -f enforcement=active
-```
+**The release is there and wrong.** Keep its tag and files intact. State
+which release has the correction in the notes of the affected release.
 
-**The release is there and wrong.** What is possible depends on who can have
-the files:
-
-| Release | Can be removed until | After that |
-|---|---|---|
-| Packs, `v*` in rnclang/runtime | Step 3 is merged | A new tag of the runtime, then steps 3 and 4 |
-| Kits, `kit-*` | Step 3 is merged | Never remove it. Every `runcil` that names it in `toolchain.lock` downloads from it |
-| `runcil`, `v*` | Somebody has downloaded it, so in practice minutes | A new version, and a note in the old release that names it |
-
-This removes a release:
-
-```sh
-gh release delete v0.1.0 --repo rnclang/runcil
-```
-
-GitHub never accepts the name of its tag again, because the release was
-immutable. The next release of `runcil` or of the runtime has the next
-version. The tag of the kits has the version of Rust and no other number, so
-after the removal of `kit-1.101.0` a pull request has to give the tag another
-form, in `kits.yml` and in `cargo xtask lock`.
-
-Nobody can replace a file of a release. `toolchain.lock` of a published
-`runcil` names the packs and kits by their digests, and `SHA256SUMS` is
-signed.
+| Affected release | Correction |
+|---|---|
+| Packs in rnclang/runtime | Use the next runtime version. Update the CLI pin, rehearse and publish the new packs, then repeat steps 3 and 4. |
+| Kits in rnclang/runcil | The tag has only the Rust version. Agree on a new tag format with the owner and update `kits.yml` and `cargo xtask lock` before publishing a replacement under a new name. Repeat steps 3 and 4. |
+| `runcil` | Fix the problem in a pull request, use the next version and repeat the release checks and rehearsal. |
 
 A signature cannot be undone. The entry in the public log of Sigstore stays,
 also when the release is removed. It holds the digest of `SHA256SUMS`, the
