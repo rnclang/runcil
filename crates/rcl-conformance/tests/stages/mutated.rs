@@ -22,6 +22,22 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// Checks `count` changed sources of `cases`.
 pub fn check(programs: &Programs, cases: &[CheckCase], seed: u64, count: usize) {
     let host = programs.host();
+    // A change can leave the source intact. Both seeds 52508702612 and
+    // 52288339963 kept this nested membership test from check/limits.yaml.
+    // Exercise it even on nights when the sample misses it.
+    let nested = format!(
+        "output: {}1 in [1]{}\n",
+        "1 in [1 if ".repeat(20),
+        " else 2]".repeat(20)
+    );
+    let original = Source {
+        entry: &nested,
+        ..Source::default()
+    };
+    programs
+        .check(&original, &host)
+        .unwrap_or_else(|e| panic!("{e}"));
+
     let mut random = Generator::new(seed);
     let mut accepted = 0;
     for number in 0..count {
