@@ -87,8 +87,17 @@ zstd -dc "runcil-$version-$system.tar.zst" | tar -xf - -C ~/.local/opt
 export PATH="$HOME/.local/opt/runcil-$version-$system/bin:$PATH"
 ```
 
-Add the `export` line to your shell startup file for later shells. A link to
-`bin/runcil` from a directory of your `PATH` works too.
+The last command sets `PATH` for this shell. A new shell will not have
+the `version` and `system` variables. While both are set, use this command
+to print a line with their values filled in.
+
+```sh
+printf 'export PATH="$HOME/.local/opt/runcil-%s-%s/bin:$PATH"\n' "$version" "$system"
+```
+
+Copy the **printed line** into your shell startup file. It leaves `HOME`
+and `PATH` for each new shell to expand. Replace the line when you upgrade.
+A link to `bin/runcil` from a directory on your `PATH` works too.
 
 ## Install the bare binary
 
