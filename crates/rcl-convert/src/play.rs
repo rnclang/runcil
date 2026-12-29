@@ -71,6 +71,7 @@ impl Binding {
     /// The name of a parameter that a module takes.
     pub fn of(take: &Take) -> Binding {
         Binding {
+            yaml_type: take.default_yaml_type,
             absent: if take.nullable {
                 Absent::Undefined(take.name.clone())
             } else {
@@ -150,6 +151,8 @@ pub struct State {
     if_tagged: Vec<Line>,
     /// The parameters of the file, for the callers of a module.
     pub(crate) takes: Vec<Take>,
+    /// Type requirements of nested modules for names this file does not set.
+    pub(crate) inherited_type_checks: Vec<(String, &'static str)>,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
     /// The parts of the values of the play that are texts with insertions, by
@@ -966,6 +969,7 @@ impl<'a> Play<'a> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: ty.clone(),
+            default_yaml_type: None,
             checked_type: None,
             default,
             nullable,
@@ -3333,6 +3337,7 @@ impl<'a> Play<'a> {
             name: name.to_owned(),
             ident: ident.clone(),
             ty: ty.clone(),
+            default_yaml_type: None,
             checked_type: None,
             default: None,
             nullable: false,
@@ -3408,6 +3413,9 @@ impl<'a> Play<'a> {
     fn remember_yaml_type(&mut self, name: &str, arg: &Arg) {
         if let Some(binding) = self.st.scopes[0].get_mut(name) {
             binding.yaml_type = arg.yaml_type();
+            if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == binding.ident) {
+                take.default_yaml_type = binding.yaml_type;
+            }
         }
     }
 

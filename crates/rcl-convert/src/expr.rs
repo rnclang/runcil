@@ -602,6 +602,7 @@ impl Play<'_> {
             name: "inventory_hostname".into(),
             ident: ident.clone(),
             ty: Ty::Any,
+            default_yaml_type: None,
             checked_type: None,
             default: None,
             nullable: false,

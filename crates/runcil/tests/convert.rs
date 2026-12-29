@@ -366,6 +366,67 @@ const ROWS: &[Row] = &[
         lacks: &["p.yml:3: not converted"],
     },
     Row {
+        name: "repeated calls keep the original type of an embedded role default",
+        files: &[
+            ("roles/server/defaults/main.yml", "label: '007'\n"),
+            (
+                "roles/server/tasks/main.yml",
+                "- assert: {that: label is string}\n- debug: {msg: '{{ label }}'}\n",
+            ),
+            (
+                "p.yml",
+                "- hosts: all\n  tasks:\n    - include_role: {name: server}\n    - include_role: {name: server}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 0,
+        has: &["embed server.Params", "message label"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "assertion-only roles and task files keep inherited type requirements",
+        files: &[
+            ("roles/inner/defaults/main.yml", "label: '007'\n"),
+            (
+                "roles/inner/tasks/main.yml",
+                "- assert: {that: \"label | type_debug == 'str'\"}\n",
+            ),
+            (
+                "roles/outer/tasks/main.yml",
+                "- include_role: {name: inner}\n",
+            ),
+            ("wrapped.yml", "- include_role: {name: inner}\n"),
+            (
+                "p.yml",
+                r#"- hosts: all
+  tasks:
+    - include_role: {name: outer}
+    - include_role: {name: outer}
+      vars: {label: '123'}
+    - include_role: {name: outer}
+      vars: {label: 123}
+    - include_tasks: wrapped.yml
+    - include_tasks: wrapped.yml
+      vars: {label: '456'}
+    - include_tasks: wrapped.yml
+      vars: {label: 456}
+"#,
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:6: not converted: the module outer takes label with another type",
+            "p.yml:11: not converted: the module wrapped takes label with another type",
+        ],
+        lacks: &[
+            "p.yml:3: not converted",
+            "p.yml:4: not converted",
+            "p.yml:8: not converted",
+            "p.yml:9: not converted",
+        ],
+    },
+    Row {
         name: "a type test on a plain default checks the argument before adapting it",
         files: &[
             ("roles/flag/defaults/main.yml", "enabled: true\n"),
