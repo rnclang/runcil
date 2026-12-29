@@ -2595,6 +2595,12 @@ impl Play<'_> {
                     Ty::Str,
                 )
             }
+            ("path_join", 0) => match e {
+                Expr::List(parts) if !parts.is_empty() => self.path_join(parts, line),
+                _ => Err(
+                    "path_join needs a nonempty list or tuple of strings in the expression".into(),
+                ),
+            },
             ("basename", 0) => {
                 let t = self.string_arg(e, line)?;
                 call(
@@ -2680,6 +2686,58 @@ impl Play<'_> {
             }
             _ => Err(unknown(format!("the filter {name}"))),
         }
+    }
+
+    /// Join a nonempty sequence of POSIX components. Joining is associative,
+    /// so splitting in half keeps the generated expression shallow.
+    fn path_join(&mut self, parts: &[Expr], line: usize) -> Result<Typed, Reason> {
+        if let [part] = parts {
+            let item = self.expr(part, Some(&Ty::Str), line)?.present()?;
+            if item.ty != Ty::Str {
+                return Err("path_join needs string components".into());
+            }
+            // Do not turn a caller's number or Boolean into a file name.
+            if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == item.code)
+                && take.checked_type.is_none()
+            {
+                take.checked_type = Some("str");
+            }
+            return Ok(item);
+        }
+
+        let (left, right) = parts.split_at(parts.len().div_ceil(2));
+        let base = self.path_join(left, line)?;
+        let item = self.path_join(right, line)?;
+        if let (Some(a), Some(b)) = (&base.known, &item.known)
+            && !base.secret
+            && !item.secret
+        {
+            return Ok(Typed::text(&joined_path(a, b)));
+        }
+        // Bind both operands once, even when an absolute path replaces the base.
+        let pair = self.free_ident("pieces");
+        self.st.used.remove(&pair);
+        let code = format!(
+            "[{pair}.next if startsWith({pair}.next, \"/\") else {pair}.base + \
+                 (\"\" if {pair}.base == \"\" or endsWith({pair}.base, \"/\") else \"/\") + \
+                 {pair}.next for {pair} in [{{base: {}, next: {}}}]][0]",
+            base.code, item.code
+        );
+        // Keep the text the play supplies for path and command checks.
+        let prefix = base.known.as_deref().unwrap_or("\0");
+        let suffix = item.known.as_deref().unwrap_or("\0");
+        let mut given = Given::text(&joined_path(prefix, suffix)).open();
+        for text in &base.given.texts {
+            given = given.or(Given::text(&joined_path(text, suffix)));
+        }
+        for text in &item.given.texts {
+            given = given.or(Given::text(&joined_path(prefix, text)));
+        }
+        Ok(Typed {
+            given,
+            secret: base.secret || item.secret,
+            ..Typed::new(code, Ty::Str, level::ATOM)
+        })
     }
 
     /// A method of a text of Python.
@@ -3074,14 +3132,26 @@ fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
     }
 }
 
+/// Joining paths does not resolve dots or collapse repeated separators.
+fn joined_path(base: &str, part: &str) -> String {
+    if part.starts_with('/') || base.is_empty() {
+        part.to_owned()
+    } else if base.ends_with('/') {
+        format!("{base}{part}")
+    } else {
+        format!("{base}/{part}")
+    }
+}
+
 /// The filters of the list in docs/convert.md.
-const LISTED: [&str; 27] = [
+const LISTED: [&str; 28] = [
     "list",
     "lower",
     "upper",
     "trim",
     "replace",
     "join",
+    "path_join",
     "split",
     "length",
     "count",
