@@ -10,7 +10,7 @@
 <p align="center">Check a scenario, preview the changes, and run it locally or over SSH.</p>
 
 <p align="center">
-  <img alt="Runi points to the gold node in a group of three machines." width="304" src=".github/assets/runi-nodes-enamel.png">
+  <img alt="Runi holds one paw above the gold node between two blue nodes." width="256" src=".github/assets/runi-point.png">
 </p>
 
 <p align="center">
