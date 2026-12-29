@@ -11,6 +11,7 @@
 //!     ab/abcdef…/used        The size of the program. The time of this file is the
 //!                            time of the last use
 //!     work/<random>/         One build
+//!     work/run-…/launch      A temporary link or copy for a cached macOS run
 //!     lock/abcdef…           One lock file for each key that is being built
 //!     trimmed                An empty file. Its time is the time of the last trim
 //! ```

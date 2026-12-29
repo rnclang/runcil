@@ -589,6 +589,10 @@ fn the_launch_path_stays_until_the_process_exits() {
     assert!(reader.read_line(&mut path).unwrap() > 0);
     let path = Path::new(path.trim_end());
     let first = fs::read(path).unwrap();
+    let entries = world.entries();
+    assert_eq!(entries.len(), 1);
+    assert_ne!(path.file_name(), entries[0].file_name());
+    assert_eq!(fs::read(&entries[0]).unwrap(), first);
     let clean = || assert!(world.runcil(&["cache", "clean"]).status.success());
     clean();
     assert!(world.entries().is_empty());

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Cache, Error, PROGRAM, remove, trim};
+use crate::{Cache, Error, remove, trim};
 
 impl Cache {
     /// Gives a cached program its own path for exec on macOS. The caller
@@ -18,7 +18,9 @@ impl Cache {
     pub fn launch(&self, program: &Path) -> Result<PathBuf, Error> {
         let _ = self.reap_launches();
         let dir = self.new_work("run-")?;
-        let path = dir.join(PROGRAM);
+        // Tools count files named program to find the built programs.
+        // A temporary link to one of them is not another build.
+        let path = dir.join("launch");
         // Some volumes do not support hard links. A copy in the same
         // private work directory has the same lifetime.
         if let Err(e) =
