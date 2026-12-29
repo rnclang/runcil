@@ -178,6 +178,8 @@ pub struct State {
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
+    /// A JSON request must distinguish strings from the original scalars.
+    pub(crate) in_json_body: bool,
     /// The environment of the task has a secret.
     pub(crate) fed: bool,
     /// The results of the processes that got a secret: their output is one.

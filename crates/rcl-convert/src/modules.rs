@@ -3072,8 +3072,23 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         None => "200".into(),
     };
     step.prop("expect", expect);
-    if let Some(headers) = args.get(&["headers"]) {
-        let Arg::Map(entries) = &headers else {
+    let body = args.get(&["body"]);
+    if body.is_some() && head == "http.get" {
+        return Err("a body of GET is not converted".into());
+    }
+    let json = match body.as_ref().and_then(|_| args.get(&["body_format"])) {
+        None => false,
+        Some(format) => match format.literal_text() {
+            Some("raw") => false,
+            Some("json") => true,
+            _ => return Err("body_format is not converted yet".into()),
+        },
+    };
+    if json || args.has(&["headers"]) {
+        let Arg::Map(entries) = args
+            .get(&["headers"])
+            .unwrap_or_else(|| Arg::Map(Vec::new()))
+        else {
             return Err("uri headers need a mapping with literal names".into());
         };
         if entries
@@ -3082,23 +3097,28 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         {
             return Err("uri headers need literal header names".into());
         }
-        let fields = entries
+        let mut fields = entries
             .iter()
             .map(|(key, value)| Ok((MapKey::Name(key.text.clone()), p.text_of(value, line)?)))
-            .collect::<Result<_, Reason>>()?;
+            .collect::<Result<Vec<_>, Reason>>()?;
+        if json
+            && !entries
+                .iter()
+                .any(|(key, _)| key.text.eq_ignore_ascii_case("Content-Type"))
+        {
+            fields.push((
+                MapKey::Name("Content-Type".into()),
+                Typed::text("application/json"),
+            ));
+        }
         step.prop("headers", p.map_of(fields, &Ty::Str)?.code);
     }
-    if let Some(b) = args.get(&["body"]) {
-        if head == "http.get" {
-            return Err("a body of GET is not converted".into());
-        }
-        if args
-            .get(&["body_format"])
-            .is_some_and(|f| f.literal_text() != Some("raw"))
-        {
-            return Err("body_format is not converted yet".into());
-        }
-        let v = p.protected(&b, line)?;
+    if let Some(b) = body {
+        let v = if json {
+            p.json_body(&b, line)?
+        } else {
+            p.protected(&b, line)?
+        };
         step.prop("body", v);
     }
     optional_string(p, args, &["url_username", "user"], "user", &mut step, line)?;

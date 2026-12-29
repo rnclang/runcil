@@ -3778,6 +3778,148 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "uri sends JSON data with a media type",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {service: web}
+  tasks:
+    - uri:
+        url: https://example.invalid/deploy
+        method: POST
+        body_format: json
+        body: {name: '{{ service }}', replicas: 2, enabled: true}
+    - uri:
+        url: https://example.invalid/items
+        method: PUT
+        headers: {Accept: text/plain}
+        body_format: json
+        body: [web, db]
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\"Content-Type\": \"application/json\"",
+            "Accept: \"text/plain\"",
+            "body: json({name: service, replicas: 2, enabled: true})",
+            "body: json([\"web\", \"db\"])",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "uri keeps encoded JSON, an explicit media type and raw data",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - uri:
+        url: https://example.invalid/update
+        method: PATCH
+        headers: {content-TYPE: application/merge-patch+json}
+        body_format: json
+        body: '{"key": 3}'
+    - uri: {url: https://example.invalid/raw, method: POST, body_format: raw, body: text}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\"content-TYPE\": \"application/merge-patch+json\"",
+            "body: \"{\\\"key\\\": 3}\"",
+            "body: \"text\"",
+        ],
+        lacks: &["not converted", "application/json", "body: json("],
+    },
+    Row {
+        name: "uri keeps empty JSON containers and distinguishes a string from a number",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {payload: {id: 42}}
+  tasks:
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: {}}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: []}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: '42'}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: 42}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: '{{ payload }}'}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "body: \"{}\"",
+            "body: \"[]\"",
+            "body: \"42\"",
+            "body: json(42)",
+            "body: json(payload)",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "uri checks scalar types at each role call before encoding JSON",
+        files: &[
+            ("roles/send/defaults/main.yml", "payload: text\n"),
+            (
+                "roles/send/tasks/main.yml",
+                "- uri: {url: https://example.invalid, method: POST, body_format: json, body: '{{ payload }}'}\n",
+            ),
+            ("roles/wrap/defaults/main.yml", "item_id: text\n"),
+            (
+                "roles/wrap/tasks/main.yml",
+                "- uri: {url: https://example.invalid, method: POST, body_format: json, body: {id: '{{ item_id }}'}}\n",
+            ),
+            (
+                "p.yml",
+                r#"- hosts: all
+  roles:
+    - {role: send, payload: 'true'}
+    - {role: send, payload: true}
+    - {role: wrap, item_id: '0042'}
+    - {role: wrap, item_id: 42}
+"#,
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "body: payload",
+            "payload: \"true\"",
+            "p.yml:4: not converted: the module send takes payload with another type",
+            "body: json({id: item_id})",
+            "item_id: \"0042\"",
+            "p.yml:6: not converted: the module wrap takes item_id with another type",
+        ],
+        lacks: &[
+            "payload: \"True\"",
+            "item_id: \"42\"",
+            "p.yml:3: not converted",
+            "p.yml:5: not converted",
+        ],
+    },
+    Row {
+        name: "uri still reports unsupported formats, keys and a GET body",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - uri: {url: https://example.invalid, method: POST, body_format: form-urlencoded, body: hi}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: {k: {1: hi}}}
+    - uri: {url: https://example.invalid, method: POST, body_format: json, body: {'{{ k }}': x}}
+    - uri: {url: https://example.invalid, body_format: json, body: text}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: body_format",
+            "a.yml:4: not converted: uri needs literal string keys",
+            "a.yml:5: not converted: uri needs literal string keys",
+            "a.yml:6: not converted: a body of GET",
+        ],
+        lacks: &["body: json("],
+    },
+    Row {
         name: "uri reports request header names it cannot resolve",
         files: &[(
             "a.yml",

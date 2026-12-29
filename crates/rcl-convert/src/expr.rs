@@ -199,6 +199,16 @@ impl Play<'_> {
         let mut t = value?;
         t.secret |= read;
         self.st.sensitive |= t.secret;
+        // A role normally accepts a scalar where it expects text. That
+        // would turn true into "True" before the body reaches the encoder.
+        if self.st.in_json_body
+            && !t.secret
+            && t.ty == Ty::Str
+            && let Some(take) = self.st.takes.iter_mut().find(|take| take.ident == t.code)
+            && take.checked_type.is_none()
+        {
+            take.checked_type = Some("str");
+        }
         Ok(t)
     }
 
@@ -2850,6 +2860,33 @@ impl Play<'_> {
             true => self.expr(&closed(e, true), Some(&Ty::Str), line),
             false => self.expr(e, Some(&Ty::Str), line),
         }
+    }
+
+    /// With body_format json, uri sends a string as it is and encodes data once.
+    pub(crate) fn json_body(&mut self, body: &Arg, line: usize) -> Result<String, Reason> {
+        if matches!(body, Arg::Map(entries) if entries.is_empty()) {
+            return Ok(source::string("{}"));
+        }
+        let before = std::mem::replace(&mut self.st.in_json_body, true);
+        let value = self.arg(body, None, line);
+        self.st.in_json_body = before;
+        let value = value?.present()?;
+        match value.ty {
+            Ty::Str => return Ok(value.code),
+            Ty::Empty => return Ok(source::string("[]")),
+            Ty::Any => return Err("uri needs the type of the JSON body".into()),
+            _ if !data(&value.ty) => return Err("uri needs data for a JSON body".into()),
+            _ => {}
+        }
+        if value.given.has_non_string_key() {
+            return Err("uri needs literal string keys in a JSON body".into());
+        }
+        let value = self.closed(value, "body")?;
+        self.note(
+            line,
+            "the JSON body can have different spacing and escapes from Ansible's".into(),
+        );
+        Ok(format!("json({})", value.code))
     }
 
     /// A value as JSON or YAML. The options of the filters change only the

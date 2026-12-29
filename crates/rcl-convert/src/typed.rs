@@ -271,6 +271,16 @@ pub struct Given {
 }
 
 impl Given {
+    /// Whether a mapping here or inside a list or record has a non-string key.
+    pub fn has_non_string_key(&self) -> bool {
+        !self.others.is_empty()
+            || self
+                .element
+                .as_deref()
+                .is_some_and(Self::has_non_string_key)
+            || self.fields.iter().any(|(_, v)| v.has_non_string_key())
+    }
+
     /// The texts without the spaces at both ends.
     pub fn trimmed(&self) -> Given {
         Given {
