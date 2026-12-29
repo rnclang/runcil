@@ -63,7 +63,7 @@
     "licenses/crates/ctutils-0.4.9/LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "licenses/crates/ctutils-0.4.9/LICENSE-MIT": "91585c36e4fb9ab4ca0d3dfac5d66d3c0c62cc51f640a0e1196542daf2267eae",
     "licenses/crates/curve25519-dalek-5.1.0/LICENSE": "9a4eec2812a40c48df5d728f1829c7ca081178ff4baad9ba2c5ff424bf656077",
-    "licenses/crates/data-encoding-2.11.1/LICENSE": "b68ad1a3367b825447089e1f8d6829b97f47a89eb78d2f4ebaef4672f5606186",
+    "licenses/crates/data-encoding-2.12.0/LICENSE": "647c13153d9cbc340f5a3c5d860871f6e092f996fe634f027a823e270ecb87bd",
     "licenses/crates/der-0.8.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
     "licenses/crates/der-0.8.3/LICENSE-MIT": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa",
     "licenses/crates/des-0.9.0/LICENSE-APACHE": "15b3f2c71c37b46995aaa90362fe18bff234e6bb3037746319013aaf4174ec5c",
@@ -254,9 +254,9 @@
     "licenses/rust/licenses/NCSA.txt": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
-    "rt-native.a": "574050c3e356f4e35d84090ce2a9b6d96172314ff9af24dfe90f7286ae1218d9",
-    "rt.a": "641568aaa4c74ad65e7009579cc299d8a0e007880970ffcd081cedf3cf3bd4f6",
-    "rt.bc": "6a6f818f947d90503903890b530e9e368b8a00d77072ef924c70506116045dd9"
+    "rt-native.a": "2dd99c2b0fd2fddabe64bb2bfca92ee5fffc8b5082af598814a23122354d427a",
+    "rt.a": "ff6afa79068738163addc04519728ce3a0846a0a3a1722e56acad98893be8cf9",
+    "rt.bc": "69c438d8ec386704f22b343d60060d02b61473c0950e8675dd9c92f17bdcc3d6"
   },
   "link": {
     "flavor": "darwin",
