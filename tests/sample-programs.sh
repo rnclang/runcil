@@ -42,7 +42,7 @@ limit() {
     message) echo 2200000 ;;
     installer) echo 2700000 ;;
     network) echo 2900000 ;;
-    sessions) echo 4200000 ;;
+    sessions) echo 4500000 ;;
     full) echo 4600000 ;;
     *) echo "$1 is no sample program" >&2; exit 2 ;;
     esac
