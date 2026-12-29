@@ -143,6 +143,7 @@ impl Play<'_> {
                     }
                 };
                 let (mut code, mut ty) = (list.code.clone(), list.ty.clone());
+                let mut given = list.given.clone();
                 let mut left = levels;
                 while let Ty::List(inner) = &ty
                     && matches!(**inner, Ty::List(_))
@@ -150,6 +151,8 @@ impl Play<'_> {
                 {
                     code = format!("flatten({code})");
                     ty = (**inner).clone();
+                    // The known texts follow the same list levels as the type.
+                    given = given.element();
                     left -= 1;
                 }
                 // Ansible skips these strings even at depth zero. A depth
@@ -167,6 +170,7 @@ impl Play<'_> {
                     return Ok(list);
                 }
                 Ok(Typed {
+                    given,
                     secret: list.secret,
                     ..Typed::new(code, ty, level::ATOM)
                 })
