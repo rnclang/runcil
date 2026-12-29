@@ -2788,6 +2788,30 @@ impl Play<'_> {
         }
     }
 
+    /// With body_format json, uri sends a string as it is and encodes data once.
+    pub(crate) fn json_body(&mut self, body: &Arg, line: usize) -> Result<String, Reason> {
+        if matches!(body, Arg::Map(entries) if entries.is_empty()) {
+            return Ok(source::string("{}"));
+        }
+        let value = self.arg(body, None, line)?.present()?;
+        match value.ty {
+            Ty::Str => return Ok(value.code),
+            Ty::Empty => return Ok(source::string("[]")),
+            Ty::Any => return Err("uri needs the type of the JSON body".into()),
+            _ if !data(&value.ty) => return Err("uri needs data for a JSON body".into()),
+            _ => {}
+        }
+        if value.given.has_non_string_key() {
+            return Err("uri needs literal string keys in a JSON body".into());
+        }
+        let value = self.closed(value, "body")?;
+        self.note(
+            line,
+            "the JSON body can have different spacing and escapes from Ansible's".into(),
+        );
+        Ok(format!("json({})", value.code))
+    }
+
     /// A value as JSON or YAML. The options of the filters change only the
     /// layout.
     fn data_text(
