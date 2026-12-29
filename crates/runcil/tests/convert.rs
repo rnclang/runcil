@@ -9275,7 +9275,16 @@ const TEXTS: &[(&str, &str)] = &[
     ),
     (
         "[hosts, ['b']] | flatten | join",
-        "join(flatten([hosts, [\"b\"]]), \"\")",
+        r#"join([x for x in flatten([hosts, ["b"]]) when x not in ["null", "None"]], "")"#,
+    ),
+    (
+        "hosts | flatten(0) | join",
+        r#"join([x for x in hosts when x not in ["null", "None"]], "")"#,
+    ),
+    ("[ports] | flatten | length", "\"$(len(flatten([ports])))\""),
+    (
+        "[hosts] | flatten(-1) | first | join",
+        "join([hosts][0], \"\")",
     ),
     ("path.split('/')[1]", "split(path, \"/\")[1]"),
     (

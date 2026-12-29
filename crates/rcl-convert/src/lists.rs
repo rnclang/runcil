@@ -133,11 +133,9 @@ impl Play<'_> {
             }
             "flatten" => {
                 let levels = match (args.list.as_slice(), args.named.as_slice()) {
-                    ([], []) => usize::MAX,
-                    ([Expr::Int(n)], []) => usize::try_from(*n).unwrap_or(usize::MAX),
-                    ([], [(name, Expr::Int(n))]) if name == "levels" => {
-                        usize::try_from(*n).unwrap_or(usize::MAX)
-                    }
+                    ([], []) => i64::MAX,
+                    ([Expr::Int(n)], []) => *n,
+                    ([], [(name, Expr::Int(n))]) if name == "levels" => *n,
                     _ => {
                         return Err(
                             "the filter flatten with these arguments is not converted".into()
@@ -154,7 +152,18 @@ impl Play<'_> {
                     ty = (**inner).clone();
                     left -= 1;
                 }
-                if left == levels {
+                // Ansible skips these strings even at depth zero. A depth
+                // limit can leave inner lists whose contents it never visits.
+                if ty == texts {
+                    if left == levels {
+                        code = list.at(level::OR);
+                    }
+                    let name = self.free_ident("x");
+                    self.st.used.remove(&name);
+                    code = format!(
+                        r#"[{name} for {name} in {code} when {name} not in ["null", "None"]]"#
+                    );
+                } else if left == levels {
                     return Ok(list);
                 }
                 Ok(Typed {
