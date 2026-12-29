@@ -5485,6 +5485,145 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["keys(labels)", "keys(words)"],
     },
     Row {
+        name: "path_join uses POSIX components from left to right",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars: {pieces: other}
+  tasks:
+    - debug: {msg: "{{ ('/srv//', 'web', '') | path_join }}"}
+    - debug: {msg: "{{ ['/etc', '/var', 'log'] | path_join }}"}
+    - debug: {msg: "{{ ['', 'sub', '..', 'a'] | path_join }}"}
+    - debug: {msg: "{{ ['one'] | path_join }}"}
+    - debug: {msg: "{{ (base, leaf, 'config') | path_join }}"}
+    - debug: {msg: "{{ (base, '/etc') | path_join }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "message \"/srv//web/\"",
+            "message \"/var/log\"",
+            "message \"sub/../a\"",
+            "message \"one\"",
+            "startsWith(pieces_2.next, \"/\")",
+            "endsWith(pieces_2.base, \"/\")",
+            "base: base",
+            "next: leaf",
+            "next: \"config\"",
+            "next: \"/etc\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "path_join refuses a scalar override of a string used in a role",
+        files: &[
+            ("roles/show/defaults/main.yml", "root: /srv\n"),
+            (
+                "roles/show/tasks/main.yml",
+                "- debug: {msg: \"{{ (root, 'config') | path_join }}\"}\n",
+            ),
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: show, root: /opt}\n    - {role: show, root: true}\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "root: \"/opt\"",
+            "play.yml:4: not converted: the module show takes root with another type",
+        ],
+        lacks: &["root: \"True\"", "play.yml:3: not converted"],
+    },
+    Row {
+        name: "path components retain the type of either branch of a choice",
+        files: &[
+            ("roles/show/defaults/main.yml", "root: /srv\nflag: true\n"),
+            (
+                "roles/show/tasks/main.yml",
+                "- debug: {msg: \"{{ [(root if flag else '/tmp'), 'config'] | path_join }}\"}\n",
+            ),
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: show, root: /opt}\n    - {role: show, root: true}\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "root: \"/opt\"",
+            "play.yml:4: not converted: the module show takes root with another type",
+        ],
+        lacks: &["root: \"True\"", "play.yml:3: not converted"],
+    },
+    Row {
+        name: "a path component with an explicit string conversion accepts a scalar",
+        files: &[
+            ("roles/show/defaults/main.yml", "root: /srv\n"),
+            (
+                "roles/show/tasks/main.yml",
+                "- debug: {msg: \"{{ [root | string, 'config'] | path_join }}\"}\n",
+            ),
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: show, root: /opt}\n    - {role: show, root: true}\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 0,
+        has: &["root: \"/opt\"", "root: \"True\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the combination of two supplied path components can require attention",
+        files: &[
+            (
+                "roles/show/defaults/main.yml",
+                "root: ''\nleaf: relative\nhome: '~'\nfull: /srv/app\n",
+            ),
+            (
+                "roles/show/tasks/main.yml",
+                r#"- file: {path: "{{ [root, leaf] | path_join }}", state: touch}
+- file: {path: "{{ [root, home] | path_join }}", state: touch}
+- file: {path: "{{ [root, full] | path_join }}", state: touch}
+"#,
+            ),
+            ("play.yml", "- hosts: all\n  roles: [show]\n"),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "the relative path relative is not converted",
+            "the path ~ is not converted: Ansible puts a home directory",
+        ],
+        lacks: &["tasks/main.yml:3: not converted"],
+    },
+    Row {
+        name: "path_join reports unrepresentable inputs and preserves path checks",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  tasks:
+    - debug: {msg: "{{ [] | path_join }}"}
+    - debug: {msg: "{{ ['srv', 3] | path_join }}"}
+    - debug: {msg: "{{ paths | path_join }}"}
+    - debug: {msg: "{{ ['a'] | path_join('b') }}"}
+    - file: {path: "{{ ('relative', 'item') | path_join }}", state: touch}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:3: not converted: path_join needs a nonempty list or tuple",
+            "play.yml:4: not converted: path_join needs string components",
+            "play.yml:5: not converted: path_join needs a nonempty list or tuple",
+            "play.yml:6: not converted: the filter path_join",
+            "the relative path relative/item is not converted",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "filters for the elements of a list",
         files: &[(
             "a.yml",
@@ -9161,6 +9300,38 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
     let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap_or_default();
     (dir, status, scenario, report)
+}
+
+#[test]
+fn a_long_path_does_not_exhaust_the_nesting_limit() {
+    let parts = ["part"; 64].join(", ");
+    let play = format!(
+        "- hosts: all\n  tasks:\n    - debug: {{msg: \"{{{{ [{parts}] | path_join }}}}\"}}\n"
+    );
+    let (dir, status, _, report) = convert_text("long-path", &play);
+    assert_eq!(status, 0, "{report}");
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(status, 0, "{report}");
+}
+
+#[test]
+fn many_path_choices_still_expose_relative_names() {
+    let parts = (0..32)
+        .map(|n| format!("('a' if flag_{n} else 'b')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (root, status) in [("/srv", 0), ("dir", 1)] {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - file: {{path: \"{{{{ ['{root}', {parts}] | path_join }}}}\", state: touch}}\n"
+        );
+        let (dir, got, _, report) = convert_text("path-choices", &play);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(got, status, "{report}");
+        if got == 1 {
+            assert!(report.contains("the relative path dir/"), "{report}");
+        }
+    }
 }
 
 #[test]

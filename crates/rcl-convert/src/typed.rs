@@ -254,6 +254,9 @@ pub struct Given {
     /// The texts of a string, with U+0000 in the place of what the input does
     /// not give.
     pub texts: Vec<String>,
+    /// String parameters whose values can reach this expression without
+    /// conversion. An explicit string filter ends that requirement.
+    pub string_params: Vec<String>,
     /// The value has no other text: nobody gives another one in a run, and a
     /// text that is not in the list is one plain word.
     pub all: bool,
@@ -356,6 +359,11 @@ impl Given {
                 .iter()
                 .map(|(k, _)| k)
                 .eq(other.fields.iter().map(|(k, _)| k));
+        for param in other.string_params {
+            if !out.string_params.contains(&param) {
+                out.string_params.push(param);
+            }
+        }
         for text in other.texts {
             if !out.texts.contains(&text) {
                 out.texts.push(text);

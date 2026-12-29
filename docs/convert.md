@@ -704,6 +704,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `combine` | `merge(a, b)`, for mappings that are read only as a whole. A computed key becomes an insertion: `{"$zone": value}` |
 | `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose values have one type: in the order of the input where the input gives the keys, and else in the order of the keys |
 | `item.name \| default(item)` | `item.name`: an element is a mapping, and a note says that a text is not accepted. For a list of texts it is `item` |
+| `path_join` | A nonempty list or tuple of strings written in the expression. On POSIX, an absolute component starts a new path. Repeated slashes and dots stay in place. A final empty component can add a trailing slash. |
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
