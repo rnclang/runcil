@@ -2765,6 +2765,14 @@ impl Play<'_> {
         }
         let call = |code: String, ty: Ty| Ok(Typed::new(code, ty, level::ATOM));
         match (name, args.list.as_slice()) {
+            ("splitlines", []) => {
+                let text = self.required_string(e, line, "splitlines needs a string")?;
+                // Python treats CRLF as one break. Map the other boundaries
+                // to line feeds before dropping a final terminator with lines.
+                let breaks = r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\x{2028}\x{2029}]";
+                let code = format!(r#"lines(regex.replace({}, '{breaks}', "\n"))"#, text.code);
+                call(code, Ty::strings())
+            }
             ("split", []) => {
                 let t = self.string_arg(e, line)?;
                 let w = self.free_ident("w");
@@ -3031,6 +3039,11 @@ impl Play<'_> {
             }
             _ => self.expr(e, hint.as_ref(), line)?,
         };
+        // A slurp result holds the decoded text. The empty string is its
+        // own base64 decoding, so the usual fallback for a skipped read fits.
+        if t.ty == Ty::Encoded && matches!(other, Expr::Str(s) if s.is_empty()) && !also_false {
+            return t.present();
+        }
         let out = match &t.absent {
             Absent::Never | Absent::Omit => t,
             _ if t.is_nothing() => d.clone(),
@@ -3266,8 +3279,9 @@ const LISTED: [&str; 28] = [
 ];
 
 /// The methods of a text in Python that are converted.
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 8] = [
     "split",
+    "splitlines",
     "strip",
     "lower",
     "upper",

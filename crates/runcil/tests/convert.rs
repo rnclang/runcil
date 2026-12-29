@@ -5785,6 +5785,80 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "the lines of a file that a step can skip",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars: {read_packages: false}
+  tasks:
+    - slurp: {src: /tmp/packages}
+      register: packages
+      when: read_packages
+    - debug: {msg: "{{ (packages.content | default('') | b64decode).splitlines() | map('trim') | select | list | join(',') }}"}
+    - debug: {msg: "{{ packages.content | default('') | b64decode }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            r#"lines(regex.replace(packages.output ?? "", '\r\n?|[\x0b\x0c\x1c-\x1e\x85\x{2028}\x{2029}]', "\n"))"#,
+            "message packages.output ?? \"\"",
+            "trim(",
+            "join(",
+        ],
+        lacks: &["base64.decode", "not converted"],
+    },
+    Row {
+        name: "a nonempty fallback and a hidden list of lines stay reported",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars: {read_packages: false}
+  tasks:
+    - slurp: {src: /tmp/packages}
+      register: packages
+      when: read_packages
+    - debug: {msg: "{{ packages.content | default('d2Vi') | b64decode }}"}
+    - slurp: {src: /tmp/hidden}
+      register: hidden
+      when: read_packages
+      no_log: true
+    - debug: {msg: "{{ (hidden.content | default('') | b64decode).splitlines() | join(',') }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:7: not converted: a default with another type than the value",
+            "play.yml:12: not converted: a secret in a message",
+        ],
+        lacks: &["packages.output ?? \"d2Vi\"", "message join("],
+    },
+    Row {
+        name: "a role splits only text into lines",
+        files: &[
+            (
+                "roles/show/defaults/main.yml",
+                "body: default\nactive: true\n",
+            ),
+            (
+                "roles/show/tasks/main.yml",
+                "- debug: {msg: \"{{ (body if active else '').splitlines() | join(',') }}\"}\n",
+            ),
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: show, body: text}\n    - {role: show, body: 42}\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "body: \"text\"",
+            "play.yml:4: not converted: the module show takes body with another type",
+        ],
+        lacks: &["body: \"42\"", "play.yml:3: not converted"],
+    },
+    Row {
         name: "an element that is a mapping or its name",
         files: &[(
             "a.yml",
@@ -9381,6 +9455,15 @@ const REPORTED: &[(&str, &str)] = &[
         "multiline of the test match is not converted",
     ),
     ("lookup('env', 'HOME')", "the lookup env is not converted"),
+    (
+        "path.splitlines(true)",
+        "the method splitlines of Python with these arguments is not converted",
+    ),
+    (
+        "path.splitlines(keepends=true)",
+        "the method splitlines of Python with named arguments is not converted",
+    ),
+    ("port.splitlines()", "splitlines needs a string"),
     (
         "path.split('/', 1)",
         "the method split of Python with these arguments is not converted",
