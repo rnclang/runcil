@@ -235,7 +235,7 @@ impl Play<'_> {
         }
     }
 
-    /// A mode of a file: an octal number as Ansible reads it.
+    /// A file mode as an integer, an octal string or a complete assignment.
     pub fn mode(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
         if let Arg::Scalar {
             value: Scalar::Int(n),
@@ -261,7 +261,9 @@ impl Play<'_> {
                     i64::from_str_radix(s, 8).map_err(|_| format!("the mode {s} is too large"))?;
                 Ok(format!("0o{n:o}"))
             }
-            (Ty::Str, Some(s)) => Err(format!("the mode {s:?} is not converted")),
+            (Ty::Str, Some(s)) => symbolic_mode(s)
+                .map(|mode| format!("0o{mode:o}"))
+                .ok_or_else(|| format!("the mode {s:?} is not converted")),
             _ => Err(
                 "a mode that a text gives is not converted: declare it as an int, such as 0o644"
                     .into(),
@@ -339,6 +341,43 @@ impl Play<'_> {
             format!("[{}]", codes.join(", "))
         }))
     }
+}
+
+/// Only explicit assignments to all three classes give one mode without
+/// reading the old permissions, the file type or the process mask.
+fn symbolic_mode(text: &str) -> Option<u16> {
+    let mut assigned = 0;
+    let mut mode = 0;
+    for clause in text.split(',') {
+        let (classes, permissions) = clause.split_once('=')?;
+        if classes.is_empty() {
+            return None;
+        }
+        let mut bits = 0;
+        for permission in permissions.bytes() {
+            bits |= match permission {
+                b'r' => 4,
+                b'w' => 2,
+                b'x' => 1,
+                _ => return None,
+            };
+        }
+        for class in classes.bytes() {
+            let mask = match class {
+                b'u' => 0o700,
+                b'g' => 0o070,
+                b'o' => 0o007,
+                b'a' => 0o777,
+                _ => return None,
+            };
+            if assigned & mask != 0 {
+                return None;
+            }
+            assigned |= mask;
+            mode |= (bits * 0o111) & mask;
+        }
+    }
+    (assigned == 0o777).then_some(mode)
 }
 
 /// A value for text: a block literal for a text of several lines.
