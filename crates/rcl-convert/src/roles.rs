@@ -1931,7 +1931,7 @@ impl Play<'_> {
             .chain(own_names(node))
             .collect();
         let out = self.role_step(&name, &role, &names, &inh, node, None, &when, None)?;
-        if let Some(last @ Waiting::Included(_)) = self.st.notified.last_mut() {
+        if let Some(last @ Waiting::Included(..)) = self.st.notified.last_mut() {
             *last = Waiting::Role;
         }
         self.st.ran.push(given);
@@ -2741,7 +2741,7 @@ impl Play<'_> {
                     ),
                 );
             } else if !inh.handler {
-                self.st.notified.push(Waiting::Included(what));
+                self.st.notified.push(Waiting::Included(what, None));
                 self.order_note(line);
             }
         }

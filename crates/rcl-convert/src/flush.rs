@@ -47,8 +47,9 @@ pub(crate) enum Waiting {
     Own(String),
     /// Those of a role in `roles` or in the dependencies of a role.
     Role,
-    /// Those of a module that a task invokes, by its name.
-    Included(String),
+    /// A module that a task invokes and the note to emit if its handlers
+    /// cannot follow the play handlers.
+    Included(String, Option<crate::Line>),
 }
 
 impl Waiting {
@@ -56,9 +57,50 @@ impl Waiting {
     fn own(&self) -> Option<&String> {
         match self {
             Waiting::Own(name) => Some(name),
-            Waiting::Role | Waiting::Included(_) => None,
+            Waiting::Role | Waiting::Included(..) => None,
         }
     }
+}
+
+/// A contiguous run of plain tasks that makes every play notification
+/// before any included role gives its handlers. A group keeps its bindings.
+/// A handler moved into it also loses access to bindings made later.
+fn play_notifications(waiting: &[Waiting], steps: &[Item]) -> Option<std::ops::Range<usize>> {
+    let mut own = Vec::new();
+    let mut included = false;
+    for notification in waiting {
+        match notification {
+            Waiting::Role if own.is_empty() && !included => {}
+            Waiting::Own(name) if !included => own.push(name.as_str()),
+            Waiting::Included(..) => included = true,
+            _ => return None,
+        }
+    }
+    let notifies = |item: &Item| matches!(item, Item::Step(step) if step.get("notify").is_some());
+    let start = steps.iter().position(notifies)?;
+    let end = start
+        + steps[start..]
+            .iter()
+            .take_while(|item| notifies(item))
+            .count();
+    let mut actual = Vec::new();
+    for step in &steps[start..end] {
+        let Item::Step(step) = step else { return None };
+        if step.get(DEFER).is_some() {
+            return None;
+        }
+        actual.extend(step.props.iter().flat_map(targets));
+    }
+    if actual != own
+        || steps[start..].iter().any(|item| match item {
+            Item::Values(..) => true,
+            Item::Step(step) => step.alias.is_some(),
+            Item::Group(_) | Item::Comment(_) => false,
+        })
+    {
+        return None;
+    }
+    Some(start..end)
 }
 
 /// A module with `flush_handlers`, before which handlers of this file or of
@@ -307,9 +349,10 @@ impl Play<'_> {
     ) {
         let notified = self.st.notified.split_off(segment.notified);
         let names = self.reached_handlers(&notified);
-        let handlers = self.handlers_named(&names);
+        let mut handlers = self.handlers_named(&names);
         self.st.grouped.extend(names);
         let mut steps = out.split_off(segment.at);
+        self.place_handlers(&notified, &mut steps, &mut handlers);
         let mut group = match steps.as_mut_slice() {
             // A group whose end is the same place gets the handlers itself.
             [Item::Group(g)]
@@ -462,26 +505,65 @@ impl Play<'_> {
         self.handlers = order.into_iter().map(|i| list[i].clone()).collect();
     }
 
-    /// Notes once that the handlers of a module which a task invokes run
-    /// before those of this file: in Ansible they run after them.
+    /// Remember the first shared notification site, including the redaction
+    /// in force there. Only the complete section determines the order.
     pub(crate) fn order_note(&mut self, line: usize) {
-        let mut own = self.st.notified.iter().filter_map(Waiting::own);
-        let Some(own) = own.next().cloned() else {
+        let waiting = &self.st.notified;
+        let Some(own) = waiting.iter().find_map(Waiting::own) else {
             return;
         };
-        let included = self.st.notified.iter().find_map(|w| match w {
-            Waiting::Included(name) => Some(name.clone()),
-            Waiting::Own(_) | Waiting::Role => None,
-        });
-        if let Some(role) = included
-            && self.st.mixed.insert(role.clone())
+        let Some(at) = waiting
+            .iter()
+            .position(|w| matches!(w, Waiting::Included(..)))
+        else {
+            return;
+        };
+        let Waiting::Included(role, None) = &waiting[at] else {
+            return;
+        };
+        let note = crate::Line {
+            file: self.input.path.to_string(),
+            line,
+            kind: crate::Kind::Note,
+            text: self.discreet(format!(
+                "Ansible runs the handler {own} before those of {role}, which a task includes: the scenario runs those of {role} first"
+            )),
+        };
+        if let Waiting::Included(_, pending) = &mut self.st.notified[at] {
+            *pending = Some(note);
+        }
+    }
+
+    /// Handlers from roles in `roles:` come first. A group can give the
+    /// play handlers to the enclosing scope after those roles but before
+    /// the first role included by a task. They still run at the section end.
+    pub(crate) fn place_handlers(
+        &mut self,
+        waiting: &[Waiting],
+        steps: &mut Vec<Item>,
+        handlers: &mut Vec<Handler>,
+    ) {
+        let Some((role, note)) = waiting.iter().find_map(|w| match w {
+            Waiting::Included(role, Some(note)) => Some((role, note)),
+            _ => None,
+        }) else {
+            return;
+        };
+        if self.tasks_dir.is_none()
+            && !handlers.is_empty()
+            && let Some(range) = play_notifications(waiting, steps)
         {
-            self.note(
-                line,
-                format!(
-                    "Ansible runs the handler {own} before those of {role}, which a task includes: the scenario runs those of {role} first"
-                ),
-            );
+            let at = range.start;
+            let group = Group {
+                title: source::string("Defer the handlers of the play"),
+                props: vec![Prop::expr(DEFER, "true")],
+                handlers: std::mem::take(handlers),
+                steps: steps.drain(range).collect(),
+                ..Group::default()
+            };
+            steps.insert(at, Item::Group(group));
+        } else if self.st.mixed.insert(role.clone()) {
+            self.st.lines.push(note.clone());
         }
     }
 
