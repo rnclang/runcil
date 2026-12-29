@@ -506,7 +506,13 @@ fn attributes(
     optional_string(p, args, &["owner"], "owner", step, line)?;
     optional_string(p, args, &["group"], "group", step, line)?;
     if let Some(a) = args.get(&["mode"]) {
-        let v = p.optional(&a, &Ty::Int, line, Play::mode)?;
+        let v = match &args.mode_table {
+            Some(table) => {
+                let key = p.open_arg(&a, Some(&Ty::Str), line)?.present()?;
+                format!("{table}[{}]", key.code)
+            }
+            None => p.optional(&a, &Ty::Int, line, Play::mode)?,
+        };
         step.prop("mode", v);
     }
     Ok(())

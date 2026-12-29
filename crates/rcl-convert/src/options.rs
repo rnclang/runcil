@@ -254,16 +254,7 @@ impl Play<'_> {
         match (&t.ty, &t.known) {
             // The name of a value of the play, or a parameter.
             (Ty::Int, _) => Ok(t.code),
-            (Ty::Str, Some(s))
-                if !s.is_empty() && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) =>
-            {
-                let n =
-                    i64::from_str_radix(s, 8).map_err(|_| format!("the mode {s} is too large"))?;
-                Ok(format!("0o{n:o}"))
-            }
-            (Ty::Str, Some(s)) => symbolic_mode(s)
-                .map(|mode| format!("0o{mode:o}"))
-                .ok_or_else(|| format!("the mode {s:?} is not converted")),
+            (Ty::Str, Some(s)) => Ok(format!("0o{:o}", text_mode(s)?)),
             _ => Err(
                 "a mode that a text gives is not converted: declare it as an int, such as 0o644"
                     .into(),
@@ -341,6 +332,36 @@ impl Play<'_> {
             format!("[{}]", codes.join(", "))
         }))
     }
+}
+
+/// The mode of one string, also used for each field of a literal list.
+fn text_mode(s: &str) -> Result<i64, Reason> {
+    if !s.is_empty() && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return i64::from_str_radix(s, 8).map_err(|_| format!("the mode {s} is too large"));
+    }
+    symbolic_mode(s)
+        .map(i64::from)
+        .ok_or_else(|| format!("the mode {s:?} is not converted"))
+}
+
+/// Only the mode reads the number. A path or template that reads the
+/// same field still gets the original string.
+pub(crate) fn mode_table(
+    module: &str,
+    modes: impl IntoIterator<Item = String>,
+) -> Result<String, Reason> {
+    let mut entries = Vec::new();
+    for mode in modes {
+        let n = text_mode(&mode)?;
+        if n > 0o777 {
+            return Err("a mode with special bits in a loop is not converted".into());
+        }
+        if matches!(module, "copy" | "template") && n & 0o400 == 0 {
+            return Err("a mode in the loop gives the owner no read permission: the next run may fail to read the file".into());
+        }
+        entries.push(format!("{}: 0o{n:o}", source::string(&mode)));
+    }
+    Ok(format!("(map[int] {{{}}})", entries.join(", ")))
 }
 
 /// Only explicit assignments to all three classes give one mode without

@@ -212,6 +212,21 @@ For example, `u=rw,g=r,o=r` becomes `0o644` and `ug=rw,o=` becomes
 `0o660`. Other symbolic modes are reported. A mode like `u+x` depends
 on the permissions already on the machine.
 
+For `file`, `copy` and `template`, `mode: "{{ item.mode }}"` can read a
+string field of every record in a literal loop. The option can also
+stand under `args`. For example, a loop over
+`[{mode: "0640"}, {mode: "0600"}]` keeps both strings and looks up
+`0o640` and `0o600` for the permissions. Other arguments can still use
+the original text. The field and the loop variable can have other names.
+
+Each string must give the permissions directly, in octal or by complete
+symbolic assignments. The converter reports special bits in these
+strings. For `copy` and `template` it also reports a mode without read
+permission for the owner. A later run may need to read the file to
+compare its contents. This rule covers loops that remain loops. See
+[sources with a computed name](#sources-with-a-computed-name) for the
+case where the converter first makes a separate task for each file.
+
 | Module | Runcil | Options |
 |---|---|---|
 | `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`, `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern, a file, a URL and a group of packages are reported, and so is an empty list in the task. `apt` with only `update_cache` becomes `exec "apt-get update"`, and that of `pacman` `exec "pacman --sync --refresh"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
