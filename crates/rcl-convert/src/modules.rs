@@ -70,7 +70,7 @@ impl Op {
         }
     }
 
-    fn plain(step: Step) -> Op {
+    pub(crate) fn plain(step: Step) -> Op {
         Op {
             step,
             host: false,
@@ -96,7 +96,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 44] = [
+const MODULES: &[&str] = &[
     "apt",
     "dnf",
     "yum",
@@ -115,6 +115,7 @@ const MODULES: [&str; 44] = [
     "group",
     "authorized_key",
     "stat",
+    "getent",
     "slurp",
     "debug",
     "fail",
@@ -239,6 +240,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             ]);
             vec![Op::host(Step::new("fs.stat", Some(path)))]
         }
+        "getent" => p.passwd_query(args, line)?,
         "slurp" => {
             let path = required_path(p, args, &["src", "path"], line)?;
             vec![Op::host(Step::new("fs.read", Some(path)))]

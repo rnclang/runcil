@@ -1,0 +1,1 @@
+service_home: "{{ ansible_facts.getent_passwd[service_user][4] }}"

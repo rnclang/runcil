@@ -10510,6 +10510,109 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
 }
 
 #[test]
+fn passwd_home_is_read_from_the_target_after_the_query() {
+    for (i, read) in [
+        "ansible_facts['getent_passwd'][account][4]",
+        "ansible_facts.getent_passwd[account].4",
+        "ansible_getent_passwd[account][4]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            r#"- hosts: all
+  vars:
+    account: operator
+    home_dir: "{{{{ {read} }}}}"
+  tasks:
+    - ansible.builtin.getent:
+        database: passwd
+        key: "{{{{ account }}}}"
+    - copy:
+        dest: "/srv/chart"
+        content: "{{{{ home_dir }}}}/bin"
+    - debug:
+        msg: "{{{{ {read} }}}}"
+"#
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("passwd-home-{i}"), &play);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        assert_eq!(scenario.matches("exec.read").count(), 1, "{scenario}");
+        assert!(
+            scenario.contains("getent") && scenario.contains("passwd"),
+            "{scenario}"
+        );
+        for input in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+            assert_eq!(code, 0, "{input}\n{log}\n{scenario}");
+        }
+    }
+}
+
+#[test]
+fn passwd_needs_an_unconditional_matching_query() {
+    for (i, (task, field)) in [
+        ("debug: {msg: before}", "ansible_getent_passwd.worker[4]"),
+        ("name: Team\n      block:\n        - getent: {database: passwd, key: worker}", "ansible_getent_passwd.worker[4]"),
+        ("copy: {dest: /srv/note, content: hello}\n      notify: refresh\n    - getent: {database: passwd, key: worker}\n    - meta: flush_handlers", "ansible_getent_passwd.worker[4]"),
+        (
+            "getent: {database: passwd, key: worker}",
+            "ansible_getent_passwd.other[4]",
+        ),
+        (
+            "getent: {database: passwd, key: worker}",
+            "ansible_facts.getent_passwd.worker[2]",
+        ),
+        ("getent: {database: group, key: worker}", "'ok'"),
+        ("getent: {database: passwd}", "'ok'"),
+        (
+            "getent: {database: passwd, key: worker, fail_key: false}",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker, split: ','}",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n      when: ready",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n      register: account",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n      ignore_errors: true",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n      no_log: true",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n      loop: [one, two]",
+            "'ok'",
+        ),
+        (
+            "getent: {database: passwd, key: worker}\n    - getent: {database: passwd, key: other}",
+            "ansible_getent_passwd.worker[4]",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  handlers:\n    - name: refresh\n      debug: msg=refresh\n  tasks:\n    - {task}\n    - debug:\n        msg: \"{{{{ {field} }}}}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("passwd-manual-{i}"), &play);
+        assert_eq!(status, 1, "{play}\n{report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(code, 0, "{log}\n{scenario}");
+    }
+}
+
+#[test]
 fn guarded_dictionary_loops_skip_only_the_missing_input() {
     let play = r#"- hosts: all
   gather_facts: false
