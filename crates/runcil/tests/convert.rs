@@ -11220,6 +11220,58 @@ fn literal_words_do_not_defer_role_variables() {
 }
 
 #[test]
+fn flushed_role_actions_stay_in_their_play_and_session() {
+    let both = "- hosts: all\n  roles: [base, extra]\n";
+    let action = "- name: reload\n  service: {name: worker, state: restarted}\n";
+    let first = "- command: write-base\n  notify: reload\n- meta: flush_handlers\n";
+    let second = "- command: write-extra\n  notify: reload\n- meta: flush_handlers\n";
+    let pending = "- command: write\n  notify: reload\n";
+    for (n, (play, handler, owner, next, ok)) in [
+        (both, action, first, second, true),
+        (both, action, first, "- block:\n    - command: write-extra\n      notify: reload\n  when: enabled\n- meta: flush_handlers\n", true),
+        ("- hosts: all\n  become: true\n  roles: [{role: base}, {role: extra}]\n", action, first, second, true),
+        (both, "- name: reload\n  ansible.builtin.service: {name: worker, state: reloaded}\n", first, second, true),
+        (both, action, pending, second, false),
+        (both, action, first, pending, false),
+        (both, action, first, "- meta: flush_handlers\n- command: write-extra\n  notify: reload\n", false),
+        (both, "- name: reload\n  service: {name: '{{ app }}', state: restarted}\n", first, second, false),
+        (both, "- name: reload\n  command: echo {{ message }}\n", first, second, false),
+        (both, "- name: reload\n  command: echo ok\n  when: enabled\n", first, second, false),
+        (both, "- name: reload\n  command: echo ok\n  listen: news\n", first, second, false),
+        (both, "- name: reload\n  command: first\n- name: reload\n  command: second\n", first, second, false),
+        ("- hosts: all\n  roles: [extra, base]\n", action, first, second, false),
+        ("- hosts: all\n  roles: [base, {role: extra, become: true}]\n", action, first, second, false),
+        ("- hosts: all\n  roles: [{role: base, when: enabled}, extra]\n", action, first, second, false),
+        ("- hosts: all\n  roles: [base, extra]\n- hosts: all\n  roles: [extra]\n", action, first, second, false),
+        ("- hosts: all\n  roles: [base, extra]\n  handlers:\n    - name: also\n      listen: reload\n      command: listener\n", action, first, second, false),
+    ].iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("queues-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in [
+            ("play.yml", *play),
+            ("roles/base/handlers/main.yml", *handler),
+            ("roles/base/tasks/main.yml", *owner),
+            ("roles/extra/tasks/main.yml", *next),
+        ] {
+            let path=dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let (code, report)=runcil(&dir, &["convert","play.yml","-o","out"]);
+        assert_eq!(code, i32::from(!ok), "row {n}: {report}");
+        if *ok {
+            for entry in ["play.yml", "out/play.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "row {n}: {entry}: {log}");
+            }
+        } else {
+            assert!(report.contains("not converted:"), "row {n}: {report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_role_reads_registered_values_in_task_order() {
     for (i, (before, order)) in [
         (

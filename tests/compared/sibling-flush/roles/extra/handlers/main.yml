@@ -1,0 +1,2 @@
+- name: refresh
+  command: awk 'BEGIN { print "refresh" >> (ENVIRON["OUT"] "/events") }'

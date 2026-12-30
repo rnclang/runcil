@@ -1,0 +1,4 @@
+- copy: {content: primary, dest: "{{ out }}/primary"}
+  when: choice != 'extra'
+  notify: restart worker
+- meta: flush_handlers
