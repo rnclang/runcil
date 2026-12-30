@@ -697,7 +697,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x is none` | `x is null` |
 | `x is sameas true`, `x is sameas false` | `x`, `not x` for a Boolean, and `false` for a text or a number |
 | `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
-| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `\w` and `\b` know only the letters of ASCII, and a note says so |
+| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `search` and `regex` accept `multiline=true` for anchors at line boundaries. `match` still needs the start of the entire text. `\w` and `\b` know only the letters of ASCII, and a note says so |
 | `x is number`, `x is string` and the other types, in a condition | `true` where `x` has this type. A note says that the scenario takes no other value |
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
@@ -741,7 +741,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
-| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. Without a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
+| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A numbered capture with a fallback, such as `((x \| regex_search('id=(\d+)', '\1')) or ['unknown'])[0]`, reads the captured text or the literal fallback. Patterns that can skip a group are reported. Without a fallback or a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
 In a mapping expression a repeated string key keeps its first position
 and takes its last value. The converter reports the repetition if any

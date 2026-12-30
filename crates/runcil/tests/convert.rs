@@ -10369,6 +10369,55 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
 }
 
 #[test]
+fn searches_preserve_flags_and_required_captures() {
+    for (i, (expr, expected)) in [
+        (
+            "v is search('(?i)^title$', multiline=true, ignorecase=true)",
+            Some("(?im)^title$"),
+        ),
+        (
+            "v is regex('(?m)^title$', multiline=true)",
+            Some("(?m)^title$"),
+        ),
+        ("v is search('end$', multiline=false)", Some("end$")),
+        (
+            r"((v | regex_search('([a-z]+)-([0-9]+)', '\2')) or ['missing'])[0]",
+            Some("regex.find("),
+        ),
+        (r"((v | regex_search('(abc)', '\2')) or ['x'])[0]", None),
+        (r"((v | regex_search('(abc)', '\0')) or ['x'])[0]", None),
+        (r"((v | regex_search('(abc)?x', '\1')) or ['x'])[0]", None),
+        (r"((v | regex_search('abc|(xyz)', '\1')) or ['x'])[0]", None),
+        (r"((v | regex_search('(xy)', '\1')) or [true])[0]", None),
+        ("v is match('^x', multiline=true)", None),
+        ("v is regex('^x', multiline=choice)", None),
+        ("v is search('(?=x)', multiline=true)", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  vars: {{v: test}}\n  tasks:\n    - debug:\n        msg: >-\n          {{{{ {expr} }}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("search-{i}"), &play);
+        if let Some(needle) = expected {
+            assert_eq!(status, 0, "{expr}\n{report}\n{scenario}");
+            assert!(scenario.contains(needle), "{expr}\n{scenario}");
+            if expr.contains("multiline=true") {
+                assert!(!report.contains("$ in a pattern"), "{report}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+            assert_eq!(code, 0, "{expr}\n{log}");
+        } else {
+            assert_eq!(status, 1, "{expr}\n{report}\n{scenario}");
+            assert!(report.contains("not converted:"), "{report}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(code, 0, "{expr}\n{log}\n{scenario}");
+    }
+}
+
+#[test]
 fn inventory_references_bound_the_expansion() {
     let mut source = String::from("all:\n  hosts: {foo: {}}\n  vars:\n    n0: root\n");
     for i in 1..=24 {
