@@ -10125,6 +10125,78 @@ fn yaml_string(text: &str) -> String {
 }
 
 #[test]
+fn a_task_can_choose_its_sudo_user_from_a_text_parameter() {
+    let source = r#"- command: echo first
+  become: true
+  become_user: "{{ worker_account }}"
+- command: echo second
+  become: true
+  become_user: "{{worker_account}}"
+- command: echo literal
+  become: true
+  become_user: worker_account
+- command: echo disabled
+  become: false
+  become_user: "{{ ignored }}"
+"#;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("user-param-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/tools");
+    for folder in ["tasks", "defaults"] {
+        fs::create_dir_all(role.join(folder)).unwrap();
+    }
+    fs::write(role.join("tasks/main.yml"), source).unwrap();
+    fs::write(role.join("defaults/main.yml"), "worker_account: runner\n").unwrap();
+    fs::write(dir.join("a.yml"), "- hosts: all\n  roles: [tools]\n").unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let scenario = fs::read_to_string(dir.join("out/roles/tools/tools.rcl")).unwrap();
+    assert_eq!(scenario.matches(": sudo:").count(), 2, "{scenario}");
+    assert_eq!(
+        scenario.matches("user: worker_account\n").count(),
+        1,
+        "{scenario}"
+    );
+    assert!(scenario.contains("user: \"worker_account\""), "{scenario}");
+    assert!(!scenario.contains("ignored"), "{scenario}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, output) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{output}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sudo_user_cannot_read_unknown_nontext_or_hidden_task_data() {
+    let source = r#"- hosts: all
+  vars:
+    workers: [one, two]
+  tasks:
+    - command: echo hidden_value
+      no_log: true
+      register: result
+    - command: echo visible
+      become: true
+      become_user: "{{ USER }}"
+"#;
+    for name in [
+        "workers",
+        "missing",
+        "result.stdout",
+        "result",
+        "workers | first",
+    ] {
+        let (dir, status, scenario, report) =
+            convert_text("user-missing", &source.replace("USER", name));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{report}");
+        assert!(!scenario.contains(": sudo:"), "{scenario}");
+        assert!(!report.contains("hidden_value"), "{report}");
+    }
+}
+
+#[test]
 fn other_expressions_are_reported() {
     let mut play = PLAY.to_owned();
     let first = play.lines().count() + 1;

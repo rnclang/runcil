@@ -297,6 +297,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Check the task user without changing privileges
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-task-user.sh "$PWD/target/debug/runcil"
+
       - name: Run converted playbooks in containers
         if: runner.os == 'Linux'
         run: |
