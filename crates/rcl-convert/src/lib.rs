@@ -775,9 +775,12 @@ impl Playbook {
     /// what its steps need.
     fn play(&self, project: &Project, index: usize, name: &Path) -> Result<plays::Done, Error> {
         let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
-        project.runs_on(hosts(&self.shown, &self.plays[index]));
+        let hosts = hosts(&self.shown, &self.plays[index]);
+        let one_local_host = matches!(hosts.entries.as_deref(), Some([name]) if is_here(name));
+        project.runs_on(hosts);
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
         play.outer.sources.book = Some(self.dir.clone());
+        play.outer.sources.one_local_host = one_local_host;
         let file = play.play(&self.plays[index], end);
         project.report(&mut play.st.lines);
         let mut done = play.done(&self.plays[index]);

@@ -1640,6 +1640,28 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// One local host is a property of the calling play. A local
+    /// connection on its own can still select several inventory hosts.
+    pub(crate) fn per_host(&mut self, value: &Node) -> Result<(), Reason> {
+        match Arg::of(value).scalar() {
+            Some(Scalar::Bool(false)) => Ok(()),
+            Some(Scalar::Bool(true)) => {
+                // Both success and refusal depend on this caller. A role
+                // used by a later play has to make its own decision.
+                self.scoped_source = true;
+                if !self.outer.sources.one_local_host {
+                    return Err(keyword_reason("run_once"));
+                }
+                self.note(
+                    value.line,
+                    "run_once on a single local host: run the exported play once, without an inventory".into(),
+                );
+                Ok(())
+            }
+            _ => Err("run_once needs a literal Boolean".into()),
+        }
+    }
+
     pub(crate) fn task(
         &mut self,
         node: &Node,
@@ -1669,20 +1691,16 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         self.note_changes(node);
+        if let Some(value) = node.get("run_once") {
+            self.per_host(value)?;
+        }
         if node.get("block").is_some() {
             return self.block(node, end, inh);
         }
         let mut module = None;
         for (k, _) in entries {
             let key = k.text().unwrap_or_default();
-            if TASK_KEYS.contains(&key) {
-                continue;
-            }
-            if key == "run_once" && self.only_asserts(node) {
-                self.note(
-                    k.line,
-                    "run_once of an assertion is left out: every host of a run checks it".into(),
-                );
+            if key == "run_once" || TASK_KEYS.contains(&key) {
                 continue;
             }
             if key == "with_first_found" && self.chooses_vars(node) {
@@ -2718,7 +2736,8 @@ impl<'a> Play<'a> {
     }
 
     fn block(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
-        const BLOCK_KEYS: [&str; 15] = [
+        const BLOCK_KEYS: [&str; 16] = [
+            "run_once",
             "block",
             "rescue",
             "always",
