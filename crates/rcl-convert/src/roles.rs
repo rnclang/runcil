@@ -2106,6 +2106,79 @@ impl Play<'_> {
         Ok(module_of(self.project, &role, outer, &out))
     }
 
+    /// An unconditional static import with a flush shares the caller's
+    /// queue. Start its list with the same segment, including the scope
+    /// from before the first notification. A guarded import, a dynamic
+    /// include or a file with other options takes the ordinary task path.
+    pub(crate) fn flush_import(
+        &mut self,
+        node: &Node,
+        inh: &Inherit,
+        out: &mut Vec<Item>,
+        segment: &mut Option<crate::flush::Segment>,
+    ) -> bool {
+        if segment.is_none()
+            || inh.handler
+            || inh.hook
+            || inh.conditional
+            || !inh.when.is_empty()
+            || inh.local
+            || inh.hidden
+            || inh.on_request()
+        {
+            return false;
+        }
+        let Some(entries) = node.entries() else {
+            return false;
+        };
+        let mut file = None;
+        let mut name = None;
+        for (k, v) in entries {
+            match k.text() {
+                Some("name")
+                    if name.is_none()
+                        && v.text().is_some()
+                        && Arg::of(v).literal_text().is_some() =>
+                {
+                    name = v.text()
+                }
+                Some("import_tasks" | "ansible.builtin.import_tasks")
+                    if file.is_none() && Arg::of(v).literal_text().is_some() =>
+                {
+                    file = v.text()
+                }
+                _ => return false,
+            }
+        }
+        let Some(path) = file.and_then(|f| self.find_tasks(f.trim())) else {
+            return false;
+        };
+        let Some((input, list)) = self.load_tasks(&path) else {
+            return false;
+        };
+        if !list.items().is_some_and(|tasks| {
+            tasks
+                .iter()
+                .any(|t| crate::flush::meta_of(t) == Some("flush_handlers"))
+        }) {
+            return false;
+        }
+        if !self.project.open(&key(&path)) {
+            return false;
+        }
+        let about = name
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("The tasks of {}", input.path));
+        out.push(Item::Comment(vec![about]));
+        *out = self.reading(&input, |p| {
+            let end = p.input.lines.len() + 1;
+            p.tasks_after(std::mem::take(out), segment.take(), Some(&list), end, inh)
+        });
+        *segment = self.segment.take();
+        self.project.close();
+        true
+    }
+
     /// The steps for `include_tasks` and `import_tasks`.
     #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
     pub(crate) fn task_file(

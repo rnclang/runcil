@@ -1368,6 +1368,11 @@ impl<'a> Play<'a> {
             let mut inh = inh.clone();
             inh.last &= i + 1 == items.len();
             self.tags(node, &mut inh);
+            if include_of(node) == Some("import_tasks")
+                && self.flush_import(node, &inh, &mut out, &mut segment)
+            {
+                continue;
+            }
             let before = self.st.clone();
             if let Some(action) = meta_of(node) {
                 if let Err(reason) = self.meta(node, action, &inh, &outside, &mut segment, &mut out)

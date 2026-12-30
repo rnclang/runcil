@@ -1124,6 +1124,61 @@ const ROWS: &[Row] = &[
         lacks: &["not converted", "note:"],
     },
     Row {
+        name: "flush_handlers shares the queue across static imports",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - import_tasks: first.yml\n    - name: Load\n      ansible.builtin.import_tasks: next.yml\n  handlers:\n    - name: reload\n      command: reload\n",
+            ),
+            ("first.yml", "- command: write\n  notify: reload\n"),
+            (
+                "next.yml",
+                "- command: update\n  notify: reload\n- ansible.builtin.meta: flush_handlers\n- command: read\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "group \"Run the handlers after these steps\"",
+            "exec \"write\"",
+            "exec \"update\"",
+            "exec \"reload\"",
+            "exec \"read\"",
+        ],
+        lacks: &["left out", "not converted:"],
+    },
+    Row {
+        name: "flush_handlers at the start of a static import before more notifications",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: write\n      notify: reload\n    - import_tasks: next.yml\n    - meta: flush_handlers\n    - command: read\n  handlers:\n    - name: reload\n      command: reload\n",
+            ),
+            (
+                "next.yml",
+                "- meta: flush_handlers\n- command: update\n  notify: reload\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["exec \"write\"", "exec \"update\"", "exec \"read\""],
+        lacks: &["left out", "not converted:"],
+    },
+    Row {
+        name: "a guarded import cannot unconditionally flush the preceding tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: write\n      notify: reload\n    - import_tasks: next.yml\n      when: ready\n  handlers:\n    - name: reload\n      command: reload\n",
+            ),
+            ("next.yml", "- meta: flush_handlers\n- command: read\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["next.yml:1: not converted: flush_handlers is not converted there"],
+        lacks: &[],
+    },
+    Row {
         name: "flush_handlers in a file of tasks",
         files: &[
             (
