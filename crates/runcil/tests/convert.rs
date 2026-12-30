@@ -9973,6 +9973,218 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
 }
 
 #[test]
+fn equally_named_roles_keep_their_own_files_in_a_shared_task_module() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("same-role-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for outer in ["one", "two"] {
+        let root = dir.join("roles").join(outer);
+        let worker = root.join("roles/worker");
+        fs::create_dir_all(root.join("tasks")).unwrap();
+        fs::create_dir_all(worker.join("tasks")).unwrap();
+        fs::create_dir_all(worker.join("files/worker")).unwrap();
+        fs::write(
+            root.join("tasks/main.yml"),
+            "- import_role: {name: worker}\n",
+        )
+        .unwrap();
+        fs::write(
+            worker.join("tasks/main.yml"),
+            "- import_tasks: ../../../../../shared.yml\n",
+        )
+        .unwrap();
+        fs::write(
+            worker.join("files/worker/settings"),
+            format!("payload-{outer}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.join("shared.yml"),
+        "- copy: {src: '{{ role_name }}/settings', dest: /srv/settings}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [one, two]\n",
+    )
+    .unwrap();
+    let (code, log) = runcil(
+        &dir,
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 0, "{log}");
+    let out = tree(&dir.join("out"));
+    for bytes in [b"payload-one\n", b"payload-two\n"] {
+        assert!(
+            out.values().any(|b| b == bytes),
+            "{bytes:?}: {:?}",
+            out.keys()
+        );
+    }
+    for file in ["site.yml", "out/site.rcl"] {
+        let (code, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", "--project-root", ".", file],
+        );
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shared_role_handlers_keep_the_source_name_local_to_each_sibling() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("inline-role-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for role in ["base", "extra"] {
+        let root = dir.join("roles").join(role);
+        fs::create_dir_all(root.join("tasks")).unwrap();
+        fs::create_dir_all(root.join("files").join(role)).unwrap();
+        fs::write(root.join("tasks/main.yml"),format!("- copy: {{src: '{{{{ role_name }}}}/settings', dest: /srv/{role}}}\n  notify: reload\n")).unwrap();
+        fs::write(
+            root.join("files").join(role).join("settings"),
+            format!("{role} file\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(dir.join("roles/base/handlers")).unwrap();
+    fs::write(
+        dir.join("roles/base/handlers/main.yml"),
+        "- name: reload\n  command: echo ready\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [base, extra]\n",
+    )
+    .unwrap();
+    let (code, log) = runcil(
+        &dir,
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 0, "{log}");
+    let out = tree(&dir.join("out"));
+    for bytes in [&b"base file\n"[..], b"extra file\n"] {
+        assert!(out.values().any(|b| b == bytes), "{bytes:?}");
+    }
+    for file in ["site.yml", "out/site.rcl"] {
+        let (code, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", "--project-root", ".", file],
+        );
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::write(dir.join("site.yml"),"- hosts: localhost\n  gather_facts: false\n  roles: [base, extra]\n  tasks:\n    - copy: {src: '{{ role_name }}/settings', dest: /srv/outside}\n").unwrap();
+    let (code, log) = runcil(
+        &dir,
+        &["convert", "--project-root", ".", "site.yml", "-o", "bad"],
+    );
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("needs a role"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_source_in_one_play_does_not_replace_a_later_valid_module() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("missing-source-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("roles/server/tasks")).unwrap();
+    fs::write(
+        dir.join("roles/server/tasks/main.yml"),
+        "- import_tasks: write.yml\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("roles/server/tasks/write.yml"),
+        "- copy: {src: '{{ playbook_dir }}/settings', dest: /srv/data}\n",
+    )
+    .unwrap();
+    for book in ["blue", "green"] {
+        fs::create_dir_all(dir.join(book)).unwrap();
+        fs::write(
+            dir.join(book).join(format!("{book}.yml")),
+            "- hosts: localhost\n  gather_facts: false\n  roles: [server]\n",
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("green/settings"), "green payload\n").unwrap();
+    for (i, (a, b)) in [("blue", "green"), ("green", "blue")].iter().enumerate() {
+        fs::write(
+            dir.join("entry.yml"),
+            format!("- import_playbook: {a}/{a}.yml\n- import_playbook: {b}/{b}.yml\n"),
+        )
+        .unwrap();
+        let out = format!("out-{i}");
+        let (code, log) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "entry.yml", "-o", &out],
+        );
+        assert_eq!(code, 1, "{log}");
+        assert!(log.contains("the source under playbook_dir"), "{log}");
+        let files = tree(&dir.join(&out));
+        assert!(
+            files.values().any(|b| b == b"green payload\n"),
+            "{log}\n{:?}",
+            files.keys()
+        );
+        let (code, log) = runcil(&dir.join(&out), &["check", "--os", "linux", "green.rcl"]);
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_anchored_template_can_be_the_only_reader_of_a_role_default() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("template-default-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("roles/server/tasks")).unwrap();
+    fs::create_dir_all(dir.join("roles/server/defaults")).unwrap();
+    fs::write(
+        dir.join("roles/server/tasks/main.yml"),
+        "- template: {src: '{{ playbook_dir }}/banner.j2', dest: /srv/message}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("roles/server/defaults/main.yml"),
+        "greeting: hello\n",
+    )
+    .unwrap();
+    fs::write(dir.join("banner.j2"), "Hello {{ greeting }}\n").unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [server]\n",
+    )
+    .unwrap();
+    let (code, log) = runcil(
+        &dir,
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        !log.contains("no file of the role reads the default greeting"),
+        "{log}"
+    );
+    let modules = tree(&dir.join("out/roles"));
+    let texts = modules
+        .values()
+        .map(|b| String::from_utf8_lossy(b))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(texts.contains("hello"), "{texts}");
+    for file in ["site.yml", "out/site.rcl"] {
+        let (code, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", "--project-root", ".", file],
+        );
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

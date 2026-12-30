@@ -38,23 +38,21 @@ fn anchored(arg: &Arg) -> Option<(&str, &str)> {
     {
         return None;
     }
-    Some((anchor.trim(), rest))
+    let anchor = anchor.trim();
+    matches!(anchor, "role_name" | "playbook_dir").then_some((anchor, rest))
 }
 
 /// Get a possible directory destination's leaf without reading or resolving
 /// the source. Validate the destination before looking up the input file.
 pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
-    let path = arg.literal_text().or_else(|| {
-        let (anchor, rest) = anchored(arg)?;
-        matches!(anchor, "role_name" | "playbook_dir").then_some(rest)
-    })?;
+    let path = arg
+        .literal_text()
+        .or_else(|| anchored(arg).map(|(_, rest)| rest))?;
     path.rsplit('/').next()
 }
 
 /// Resolve a source after the destination and file options have been checked.
 pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<FileSource, Reason> {
-    use std::path::{Component, Path};
-
     if let Some(name) = arg.literal_text() {
         return Ok(FileSource {
             name: name.into(),
@@ -63,8 +61,31 @@ pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<F
     }
     let unsupported = "a src that is not literal is not converted";
     let (anchor, rest) = anchored(arg).ok_or(unsupported)?;
+    p.scoped_source = true;
+    let path = resolve(p, module, anchor, rest)?;
+    Ok(FileSource {
+        name: p.project.asset_name(&path),
+        path: Some(path),
+    })
+}
+
+/// Discovery and rendering must see the same template, even if a normal
+/// search would find a different file under templates/. Failed lookups
+/// contribute no variables. The task itself reports the failure.
+pub(crate) fn anchored_template(p: &Play<'_>, src: &str) -> Option<Vec<String>> {
+    let arg = Arg::string(src);
+    let (anchor, rest) = anchored(&arg)?;
+    let text = resolve(p, "template", anchor, rest)
+        .ok()
+        .and_then(crate::disk::words);
+    Some(text.into_iter().collect())
+}
+
+/// Resolve an input without reserving any path in the generated project.
+fn resolve(p: &Play<'_>, module: &str, anchor: &str, rest: &str) -> Result<PathBuf, Reason> {
+    use std::path::{Component, Path};
     let scope = &p.outer.sources;
-    let (name, path) = match anchor {
+    match anchor {
         "playbook_dir" => {
             let dir = scope
                 .book
@@ -72,12 +93,12 @@ pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<F
                 .ok_or("a source under playbook_dir needs its calling playbook")?;
             let file = crate::disk::local_file(dir, Path::new(rest))
                 .ok_or("the source under playbook_dir must be a regular file inside the selected project without symbolic links")?;
-            (p.project.asset_name(&file), file)
+            Ok(file)
         }
         "role_name" => {
-            let role = scope
+            let (role, dir) = scope
                 .role
-                .as_deref()
+                .as_ref()
                 .ok_or("a source under role_name needs a role")?;
             // A role invoked by a relative path can have that entire path
             // as its name. Do not turn it into the directory's last component.
@@ -85,7 +106,7 @@ pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<F
                 || !role
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-                || role != crate::roles::name_of(p.project, &p.dir, false)
+                || *role != crate::roles::name_of(p.project, dir, false)
                 || !Path::new(rest)
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
@@ -108,15 +129,10 @@ pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<F
                 let rel = found.strip_prefix(dir).ok()?;
                 crate::disk::local_file(dir, rel)
             }).ok_or("the source under role_name must be a regular project file without symbolic links")?;
-            (name, path)
+            Ok(path)
         }
-        _ => return Err(unsupported.into()),
-    };
-    p.st.scoped_source = true;
-    Ok(FileSource {
-        name,
-        path: Some(path),
-    })
+        _ => Err("a src that is not literal is not converted".into()),
+    }
 }
 
 /// The keywords of a loop over a list that stands in the task.

@@ -122,6 +122,8 @@ impl Play<'_> {
                 std::mem::replace(&mut self.embedded_dir, format!("role-{}", i + 1).into());
             let dir = std::mem::replace(&mut self.dir, part.dir);
             let tasks = self.tasks_dir.replace(self.dir.join("tasks"));
+            let scope = self.outer.sources.in_role(&part.name, &self.dir);
+            let caller = std::mem::replace(&mut self.outer.sources, scope);
             out.push(Item::Comment(vec![format!(
                 "Tasks of the role {}",
                 part.name
@@ -136,6 +138,7 @@ impl Play<'_> {
                 )
             });
             segment = self.segment.take();
+            self.outer.sources = caller;
             self.tasks_dir = tasks;
             self.dir = dir;
             self.embedded_dir = prefix;

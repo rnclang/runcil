@@ -323,7 +323,7 @@ impl Project {
         let next = shared.source_ids.len() + 1;
         let id = shared.source_ids.entry(key(file)).or_insert(next);
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        format!("playbooks/{id}/{name}")
+        format!("sources/{id}/{name}")
     }
 
     /// The name of a new source file in `dir`: `base`, or `base` with a
@@ -690,16 +690,20 @@ pub struct Hint {
 pub(crate) struct SourceScope {
     /// The directory of the play that made this call.
     pub(crate) book: Option<PathBuf>,
-    /// The name used to invoke the current role.
-    pub(crate) role: Option<String>,
+    /// A short name can designate different roles in different directories.
+    pub(crate) role: Option<(String, PathBuf)>,
 }
 
 impl SourceScope {
-    fn accepts(&self, module: &Module, role: Option<&str>) -> bool {
-        module
-            .sources
-            .as_ref()
-            .is_none_or(|bound| self.book == bound.book && role == bound.role.as_deref())
+    fn in_role(&self, name: &str, dir: &Path) -> Self {
+        Self {
+            book: self.book.clone(),
+            role: Some((name.to_owned(), dir.to_owned())),
+        }
+    }
+
+    fn accepts(&self, module: &Module) -> bool {
+        module.sources.as_ref().is_none_or(|bound| bound == self)
     }
 }
 
@@ -1117,7 +1121,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
     p.outer = outer;
-    p.outer.sources.role = Some(role.name.clone());
+    p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.role_dirs = dirs_of(&role.dir);
@@ -1221,7 +1225,7 @@ fn close(
         Rc::default()
     };
     Rc::new(Module {
-        sources: p.st.scoped_source.then(|| p.outer.sources.clone()),
+        sources: p.scoped_source.then(|| p.outer.sources.clone()),
         path,
         name,
         takes: std::mem::take(&mut p.st.takes),
@@ -1285,7 +1289,7 @@ impl Play<'_> {
     pub(crate) fn template_words(&self, node: &Node) -> Vec<String> {
         let mut out = Vec::new();
         for src in template_names(node) {
-            for text in template_texts(&self.search(), &src) {
+            for text in template_texts(self, &self.search(), &src) {
                 names_in(&text, &mut out);
             }
         }
@@ -1306,7 +1310,7 @@ impl Play<'_> {
         let mut uses = std::mem::take(&mut self.uses);
         let dirs = self.search();
         let files = crate::uses::Files {
-            template: &|src| template_texts(&dirs, src),
+            template: &|src| template_texts(self, &dirs, src),
             part: &|name| disk::words(crate::play::template_file(&dirs, name)?),
             tasks: &|name| {
                 let (_, node) = self.load_tasks(&self.find_tasks(name)?)?;
@@ -2131,7 +2135,7 @@ impl Play<'_> {
         let module = match self
             .project
             .module(&key)
-            .filter(|m| self.outer.sources.accepts(m, Some(name)))
+            .filter(|m| self.outer.sources.in_role(name, dir).accepts(m))
         {
             Some(m) => m,
             None => {
@@ -2537,11 +2541,11 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
-        let module = match self.project.module(key).filter(|m| {
-            self.outer
-                .sources
-                .accepts(m, self.outer.sources.role.as_deref())
-        }) {
+        let module = match self
+            .project
+            .module(key)
+            .filter(|m| self.outer.sources.accepts(m))
+        {
             Some(m) => m,
             None => {
                 let mut words = HashSet::new();
@@ -2620,7 +2624,7 @@ impl Play<'_> {
 
     /// Notes what the tasks of a module change.
     fn takes_changes(&mut self, module: &Module) {
-        self.st.scoped_source |= module.sources.is_some();
+        self.scoped_source |= module.sources.is_some();
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
     }
@@ -3433,7 +3437,10 @@ fn template_names(node: &Node) -> Vec<String> {
 }
 
 /// The texts of the templates of a role or of a playbook that `src` can name.
-fn template_texts(dirs: &[PathBuf], src: &str) -> Vec<String> {
+fn template_texts(play: &Play<'_>, dirs: &[PathBuf], src: &str) -> Vec<String> {
+    if let Some(texts) = crate::sources::anchored_template(play, src) {
+        return texts;
+    }
     let paths: Vec<PathBuf> = if src.contains("{{") {
         let dirs = dirs.iter().map(|d| d.join("templates"));
         let below = dirs.flat_map(|dir| {

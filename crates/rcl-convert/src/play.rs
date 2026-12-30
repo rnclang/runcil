@@ -132,8 +132,6 @@ pub struct State {
     /// The files of `@embed` and of templates: the path below the output and
     /// the bytes.
     pub embedded: Vec<(PathBuf, Vec<u8>)>,
-    /// One source of this file or of a nested module depends on its caller.
-    pub(crate) scoped_source: bool,
     pub(crate) scopes: Vec<HashMap<String, Binding>>,
     pub(crate) hidden: HashMap<String, String>,
     pub(crate) used: HashSet<String>,
@@ -685,6 +683,9 @@ pub struct Play<'a> {
     /// The values of a map of strings are written as texts, also if all of
     /// them are numbers: `combine` joins the map with others.
     pub(crate) texts: bool,
+    /// Resolving a file depended on this caller. Keep the dependency even
+    /// when a failed task rolls back the state and emits a diagnostic.
+    pub(crate) scoped_source: bool,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -751,6 +752,7 @@ impl<'a> Play<'a> {
             hushed: HashSet::new(),
             closing: Vec::new(),
             texts: false,
+            scoped_source: false,
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),

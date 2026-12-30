@@ -11,6 +11,8 @@ cd "$work/project"
 export ANSIBLE_ROLES_PATH="$PWD/roles"
 printf '[defaults]\n' >"$ANSIBLE_CONFIG"
 mkdir -p blue green roles/server/tasks roles/server/templates/server roles/server/files/server
+mkdir -p roles/server/defaults
+printf 'greeting: welcome\n' >roles/server/defaults/main.yml
 printf 'decoy\n' >roles/server/files/source
 printf 'from parent\000\377' >shared.bin
 printf 'Greeting for {{ tier }}\n' >roles/server/templates/server/service.j2
@@ -25,7 +27,7 @@ cat >roles/server/tasks/use.yml <<'YAML'
 YAML
 for color in blue green; do
     printf 'from %s\n' "$color" >"$color/source"
-    printf 'banner %s {{ tier }}\n' "$color" >"$color/banner.j2"
+    printf '{{ greeting }} %s {{ tier }}\n' "$color" >"$color/banner.j2"
     printf '%s\n' '- hosts: localhost' '  gather_facts: false' "  vars: {tier: $color}" \
         '  roles: [server]' >"$color/$color.yml"
     echo "- import_playbook: $color/$color.yml" >>entry.yml
@@ -85,7 +87,7 @@ for side in ansible direct converted; do
             printf 'from parent\000\377' | cmp - "$out/$color.shared"
             printf 'role data\n' | cmp - "$out/$color.local"
             printf 'Greeting for %s\n' "$color" | cmp - "$out/$color.service"
-            printf 'banner %s %s\n' "$color" "$color" | cmp - "$out/$color.banner"
+            printf 'welcome %s %s\n' "$color" "$color" | cmp - "$out/$color.banner"
         done
         test "$(find "$out" -type f | wc -l)" -eq 10
         diff -r "$work/ansible-result" "$out"
