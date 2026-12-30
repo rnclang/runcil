@@ -777,6 +777,7 @@ impl Playbook {
         let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
         project.runs_on(hosts(&self.shown, &self.plays[index]));
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
+        play.outer.sources.book = Some(self.dir.clone());
         let file = play.play(&self.plays[index], end);
         project.report(&mut play.st.lines);
         let mut done = play.done(&self.plays[index]);

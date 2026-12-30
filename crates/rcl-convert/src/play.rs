@@ -686,6 +686,9 @@ pub struct Play<'a> {
     /// The values of a map of strings are written as texts, also if all of
     /// them are numbers: `combine` joins the map with others.
     pub(crate) texts: bool,
+    /// Resolving a file depended on this caller. Keep the dependency even
+    /// when a failed task rolls back the state and emits a diagnostic.
+    pub(crate) scoped_source: bool,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -752,6 +755,7 @@ impl<'a> Play<'a> {
             hushed: HashSet::new(),
             closing: Vec::new(),
             texts: false,
+            scoped_source: false,
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -3738,7 +3742,7 @@ impl<'a> Play<'a> {
 
     /// `@embed` for the file `src` of a playbook, which was read from `files/`
     /// or the directory of the playbook.
-    pub fn embedded_file(&mut self, src: &str) -> Result<String, Reason> {
+    pub fn embedded_file(&mut self, src: &str, path: Option<PathBuf>) -> Result<String, Reason> {
         let rel = Path::new(src);
         if rel.is_absolute()
             || rel
@@ -3748,7 +3752,8 @@ impl<'a> Play<'a> {
         {
             return Err(format!("the source {src} is not a file below the playbook"));
         }
-        let found = source_file(&self.search(), "files", src)
+        let found = path
+            .or_else(|| source_file(&self.search(), "files", src))
             .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
         let bytes =
             disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;

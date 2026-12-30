@@ -783,9 +783,29 @@ has its own variables.
 
 ## Sources with a computed name
 
-A template and `@embed` have a fixed path. So a `src` of
-`template` and `copy` that is not one literal name becomes a step for each file
-that the input has for it:
+A template and `@embed` have a fixed path. Two prefixes in `src` for `copy`
+and `template` can select that file at conversion time.
+
+- `"{{ role_name }}/service.j2"` searches the usual role and task directories
+  with the role's short name. A role called by a path such as `../roles/web`
+  needs a literal source instead. Ansible can give the entire path as its
+  name.
+- `"{{ playbook_dir }}/settings.ini"` selects the file directly beside the
+  playbook that contains the play, including a playbook imported by another.
+  A file in the role's `files/` or `templates/` does not override this choice.
+  With `--project-root`, a parent component may lead to another directory
+  inside that project. Without a larger root, the playbook directory is the
+  boundary. A role that uses this prefix needs its calling playbook.
+
+In both forms the rest of the path is fixed. The converter reads a regular
+file, rejects symbolic links in that path and keeps the selected contents
+in the result. It reports nested template file lookups in these forms.
+Reusing a role in two different playbook directories can produce separate
+modules. An ordinary value such as a command argument that reads
+`playbook_dir` still takes its directory from the caller at run time.
+
+For other computed names, the converter can write a step for each file
+that the input has for it.
 
 - A loop over literal items, as in `src: "{{ item }}.j2"`, becomes a step for
   each item. With `register`, the result is changed if any file changed and

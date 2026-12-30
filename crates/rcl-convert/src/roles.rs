@@ -49,6 +49,8 @@ struct Shared {
     sources: HashSet<PathBuf>,
     /// The modules by the role or the file of tasks that they come from.
     modules: HashMap<PathBuf, Rc<Module>>,
+    /// Portable names for absolute playbook-relative inputs, in encounter order.
+    source_ids: HashMap<PathBuf, usize>,
     /// The roles and the files of tasks that are being converted.
     open: Vec<PathBuf>,
     /// A playbook without import variables can reuse its first conversion.
@@ -317,6 +319,15 @@ impl Project {
                 true
             }
         }
+    }
+
+    /// Use a portable, collision-checked output name for a selected input.
+    pub(crate) fn asset_name(&self, file: &Path) -> String {
+        let mut shared = self.shared.borrow_mut();
+        let next = shared.source_ids.len() + 1;
+        let id = shared.source_ids.entry(key(file)).or_insert(next);
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        format!("sources/{id}/{name}")
     }
 
     /// The name of a new source file in `dir`: `base`, or `base` with a
@@ -641,6 +652,7 @@ pub struct Take {
 
 /// A module that the converter wrote.
 pub struct Module {
+    sources: Option<SourceScope>,
     /// The path below the output directory.
     pub path: PathBuf,
     /// The name of the role or of the file of tasks.
@@ -706,9 +718,34 @@ pub struct Hint {
     secret: bool,
 }
 
+/// Only a module that chose a source by the calling playbook or role
+/// needs to be converted again when that context changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceScope {
+    /// The directory of the play that made this call.
+    pub(crate) book: Option<PathBuf>,
+    /// A short name can designate different roles in different directories.
+    pub(crate) role: Option<(String, PathBuf)>,
+}
+
+impl SourceScope {
+    fn in_role(&self, name: &str, dir: &Path) -> Self {
+        Self {
+            book: self.book.clone(),
+            role: Some((name.to_owned(), dir.to_owned())),
+        }
+    }
+
+    fn accepts(&self, module: &Module) -> bool {
+        module.sources.as_ref().is_none_or(|bound| bound == self)
+    }
+}
+
 /// What the caller of a module knows about the variables that it reads.
 #[derive(Debug, Clone, Default)]
 pub struct Outer {
+    /// The caller that determines fixed file names.
+    pub(crate) sources: SourceScope,
     /// The variables that it can give.
     hints: HashMap<String, Hint>,
     /// The variables that it cannot give, and why.
@@ -1118,6 +1155,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
     p.outer = outer;
+    p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.role_dirs = dirs_of(&role.dir);
@@ -1221,6 +1259,7 @@ fn close(
         Rc::default()
     };
     Rc::new(Module {
+        sources: p.scoped_source.then(|| p.outer.sources.clone()),
         path,
         name,
         takes: std::mem::take(&mut p.st.takes),
@@ -1284,7 +1323,7 @@ impl Play<'_> {
     pub(crate) fn template_words(&self, node: &Node) -> Vec<String> {
         let mut out = Vec::new();
         for src in template_names(node) {
-            for text in template_texts(&self.search(), &src) {
+            for text in template_texts(self, &self.search(), &src) {
                 names_in(&text, &mut out);
             }
         }
@@ -1305,7 +1344,7 @@ impl Play<'_> {
         let mut uses = std::mem::take(&mut self.uses);
         let dirs = self.search();
         let files = crate::uses::Files {
-            template: &|src| template_texts(&dirs, src),
+            template: &|src| template_texts(self, &dirs, src),
             part: &|name| disk::words(crate::play::template_file(&dirs, name)?),
             tasks: &|name| {
                 let (_, node) = self.load_tasks(&self.find_tasks(name)?)?;
@@ -1842,6 +1881,7 @@ impl Play<'_> {
         line: usize,
     ) -> Outer {
         let mut outer = Outer {
+            sources: self.outer.sources.clone(),
             run: inh.elevation.within(&self.outer.run),
             listeners: Rc::clone(&self.outer.listeners),
             ..Outer::default()
@@ -2126,7 +2166,11 @@ impl Play<'_> {
         }
         let key = key(dir);
         let before = self.project.facts();
-        let module = match self.project.module(&key) {
+        let module = match self
+            .project
+            .module(&key)
+            .filter(|m| self.outer.sources.in_role(name, dir).accepts(m))
+        {
             Some(m) => m,
             None => {
                 if !self.project.open(&key) {
@@ -2531,7 +2575,11 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
-        let module = match self.project.module(key) {
+        let module = match self
+            .project
+            .module(key)
+            .filter(|m| self.outer.sources.accepts(m))
+        {
             Some(m) => m,
             None => {
                 let mut words = HashSet::new();
@@ -2610,6 +2658,7 @@ impl Play<'_> {
 
     /// Notes what the tasks of a module change.
     fn takes_changes(&mut self, module: &Module) {
+        self.scoped_source |= module.sources.is_some();
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
     }
@@ -3422,7 +3471,10 @@ fn template_names(node: &Node) -> Vec<String> {
 }
 
 /// The texts of the templates of a role or of a playbook that `src` can name.
-fn template_texts(dirs: &[PathBuf], src: &str) -> Vec<String> {
+fn template_texts(play: &Play<'_>, dirs: &[PathBuf], src: &str) -> Vec<String> {
+    if let Some(texts) = crate::sources::anchored_template(play, src) {
+        return texts;
+    }
     let paths: Vec<PathBuf> = if src.contains("{{") {
         let dirs = dirs.iter().map(|d| d.join("templates"));
         let below = dirs.flat_map(|dir| {

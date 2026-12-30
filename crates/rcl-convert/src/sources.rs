@@ -13,6 +13,128 @@ use crate::typed::{Absent, Ty};
 use crate::value::Scalar;
 use crate::yaml::{Kind, Node};
 
+/// A fixed name for the generated file and, for an anchored input, the
+/// exact file that supplies it. Do not feed an absolute choice back into
+/// the role's normal search path.
+pub(crate) struct FileSource {
+    /// A portable name for the generated source.
+    pub(crate) name: String,
+    /// The chosen controller file when normal source search does not apply.
+    pub(crate) path: Option<PathBuf>,
+}
+
+fn anchored(arg: &Arg) -> Option<(&str, &str)> {
+    let Some(Scalar::Template(text)) = arg.scalar() else {
+        return None;
+    };
+    let (anchor, rest) = text.strip_prefix("{{").and_then(|s| s.split_once("}}/"))?;
+    if rest.is_empty()
+        || rest.ends_with('/')
+        || rest.starts_with('/')
+        || rest.contains(['\\', '\0', '\n', '\r'])
+        || jinja::has_marks(rest)
+        || rest.ends_with("/.")
+        || rest.ends_with("/..")
+    {
+        return None;
+    }
+    let anchor = anchor.trim();
+    matches!(anchor, "role_name" | "playbook_dir").then_some((anchor, rest))
+}
+
+/// Get a possible directory destination's leaf without reading or resolving
+/// the source. Validate the destination before looking up the input file.
+pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
+    let path = arg
+        .literal_text()
+        .or_else(|| anchored(arg).map(|(_, rest)| rest))?;
+    path.rsplit('/').next()
+}
+
+/// Resolve a source after the destination and file options have been checked.
+pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<FileSource, Reason> {
+    if let Some(name) = arg.literal_text() {
+        return Ok(FileSource {
+            name: name.into(),
+            path: None,
+        });
+    }
+    let unsupported = "a src that is not literal is not converted";
+    let (anchor, rest) = anchored(arg).ok_or(unsupported)?;
+    p.scoped_source = true;
+    let path = resolve(p, module, anchor, rest)?;
+    Ok(FileSource {
+        name: p.project.asset_name(&path),
+        path: Some(path),
+    })
+}
+
+/// Discovery and rendering must see the same template, even if a normal
+/// search would find a different file under templates/. Failed lookups
+/// contribute no variables. The task itself reports the failure.
+pub(crate) fn anchored_template(p: &Play<'_>, src: &str) -> Option<Vec<String>> {
+    let arg = Arg::string(src);
+    let (anchor, rest) = anchored(&arg)?;
+    let text = resolve(p, "template", anchor, rest)
+        .ok()
+        .and_then(crate::disk::words);
+    Some(text.into_iter().collect())
+}
+
+/// Resolve an input without reserving any path in the generated project.
+fn resolve(p: &Play<'_>, module: &str, anchor: &str, rest: &str) -> Result<PathBuf, Reason> {
+    use std::path::{Component, Path};
+    let scope = &p.outer.sources;
+    match anchor {
+        "playbook_dir" => {
+            let dir = scope
+                .book
+                .as_deref()
+                .ok_or("a source under playbook_dir needs its calling playbook")?;
+            let file = crate::disk::local_file(dir, Path::new(rest))
+                .ok_or("the source under playbook_dir must be a regular file inside the selected project without symbolic links")?;
+            Ok(file)
+        }
+        "role_name" => {
+            let (role, dir) = scope
+                .role
+                .as_ref()
+                .ok_or("a source under role_name needs a role")?;
+            // A role invoked by a relative path can have that entire path
+            // as its name. Do not turn it into the directory's last component.
+            if role.is_empty()
+                || !role
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                || *role != crate::roles::name_of(p.project, dir, false)
+                || !Path::new(rest)
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)))
+            {
+                return Err(
+                    "a source under role_name needs a simple role name and a fixed relative path"
+                        .into(),
+                );
+            }
+            let name = format!("{role}/{rest}");
+            let kind = if module == "template" {
+                "templates"
+            } else {
+                "files"
+            };
+            let dirs = p.search();
+            let found = crate::play::source_file(&dirs, kind, &name)
+                .ok_or_else(|| format!("the source {name} is missing"))?;
+            let path = dirs.iter().find_map(|dir| {
+                let rel = found.strip_prefix(dir).ok()?;
+                crate::disk::local_file(dir, rel)
+            }).ok_or("the source under role_name must be a regular project file without symbolic links")?;
+            Ok(path)
+        }
+        _ => Err("a src that is not literal is not converted".into()),
+    }
+}
+
 /// The keywords of a loop over a list that stands in the task.
 const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
 

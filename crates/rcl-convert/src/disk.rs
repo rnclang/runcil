@@ -240,16 +240,28 @@ pub(crate) fn parent_role(dir: &Path, name: &Path) -> io::Result<Option<PathBuf>
 /// selected project the playbook directory is the boundary. Inspect every
 /// component, including any removed by a later parent component.
 pub(crate) fn configuration(dir: &Path, file: &Path) -> Option<String> {
+    if !matches!(file.extension()?.to_str()?, "yml" | "yaml" | "json") {
+        return None;
+    }
+    text(&local_file(dir, file)?).ok()
+}
+
+/// Resolve a fixed controller file within the selected project, or
+/// within its own directory if the caller selected no larger root.
+pub(crate) fn local_file(dir: &Path, file: &Path) -> Option<PathBuf> {
     use std::path::Component;
 
     let mut path = canonicalize(&dir.join(".")).ok()?;
     let root = ROOT
         .with_borrow(|r| r.as_ref().map(|r| r.dir.clone()))
         .unwrap_or_else(|| path.clone());
-    if !path.starts_with(&root) || !matches!(file.extension()?.to_str()?, "yml" | "yaml" | "json") {
+    if !path.starts_with(&root) {
         return None;
     }
     for part in file.components() {
+        if !path.is_dir() {
+            return None;
+        }
         match part {
             Component::CurDir => {}
             Component::ParentDir if path != root => {
@@ -267,5 +279,5 @@ pub(crate) fn configuration(dir: &Path, file: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    text(&relative(&path)).ok()
+    Some(relative(&path))
 }
