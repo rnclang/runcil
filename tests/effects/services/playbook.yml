@@ -37,6 +37,20 @@
         name: later
         enabled: true
 
+    - name: Unmask and start the new service
+      ansible.builtin.systemd_service:
+        name: wake.service
+        masked: false
+        enabled: true
+        state: started
+
+    - name: Mask and stop a service
+      systemd:
+        name: retire.service
+        masked: true
+        enabled: false
+        state: stopped
+
   handlers:
     - name: restart app
       service:
