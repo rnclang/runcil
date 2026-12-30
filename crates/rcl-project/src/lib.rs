@@ -532,11 +532,16 @@ impl Project {
                     });
                     continue;
                 }
-                let of_wrapper = source.is_some() && current == 0 && generated(&path);
-                let found = match of_wrapper {
+                let wrapper = source.is_some() && current == 0;
+                let found = match wrapper && generated(&path) {
                     true => converted.play(&path, &mut reader),
                     false => path::resolve(&modules[current], &path).and_then(|name| {
-                        reader.inside(&name, directory.as_deref())?;
+                        // A synthetic inventory wrapper invokes the selected
+                        // entry. This grants no access to its neighbors or
+                        // to any imports made by the entry itself.
+                        if !wrapper || converted.entry.as_ref() != Some(&name.path) {
+                            reader.inside(&name, directory.as_deref())?;
+                        }
                         if let Some(owner) = &owner {
                             catalog.own(&name.path, owner)?;
                         }
