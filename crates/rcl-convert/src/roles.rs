@@ -13,7 +13,7 @@ use crate::become_user::{Ask, Elevation};
 use crate::by_system;
 use crate::disk;
 use crate::flush::{DEFER, Flushing, Waiting};
-use crate::listeners::{Call, Listener, lost};
+use crate::listeners::{Call, Listener, drained, lost, portable};
 use crate::modules::GENERAL;
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, param_ident};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
@@ -647,6 +647,8 @@ pub struct Module {
     /// It has notified handlers at its end, of its own or of a role inside, and
     /// no `flush_handlers` stands there. The scope around it runs them.
     pub gives: bool,
+    /// Handlers the next role can notify after this role's flush.
+    pub(crate) offers: Rc<[crate::flush::Known]>,
 }
 
 /// A variable of the caller of a module.
@@ -672,6 +674,8 @@ pub struct Outer {
     pub(crate) run: Elevation,
     /// The handlers of the play and of all its roles.
     pub(crate) listeners: Rc<[Listener]>,
+    /// Literal handlers flushed by the preceding static role.
+    pub(crate) previous: Rc<[crate::flush::Known]>,
 }
 
 /// The files of a role.
@@ -1155,6 +1159,16 @@ fn close(
     let left = |name: &String| p.st.left.iter().filter(|(n, ..)| n == name).count();
     let replaces = sets.iter().filter(|n| left(n) < count(n));
     let replaces = replaces.cloned().collect();
+    let gives = !p.st.notified.is_empty() && !p.st.flushed_last;
+    let offers = if handlers.is_some() && p.st.flushes && !gives {
+        p.handlers
+            .iter()
+            .filter(|h| portable(h) && !p.outer.previous.iter().any(|a| a.name == h.name))
+            .cloned()
+            .collect()
+    } else {
+        Rc::default()
+    };
     Rc::new(Module {
         path,
         name,
@@ -1178,7 +1192,8 @@ fn close(
         tagged: p.st.tagged,
         never: p.st.never,
         flushes: p.st.flushes,
-        gives: !p.st.notified.is_empty() && !p.st.flushed_last,
+        gives,
+        offers,
         steps,
     })
 }
@@ -1491,6 +1506,9 @@ impl Play<'_> {
             if !values.is_empty() {
                 steps.push(Item::Values(Vec::new(), values));
             }
+        }
+        if let Some((_, tasks)) = &role.tasks {
+            self.previous_handlers(tasks);
         }
         let handler_nodes: Vec<Node> = role
             .handlers
@@ -1836,7 +1854,18 @@ impl Play<'_> {
         };
         let mut out = Vec::new();
         let mut segment = None;
+        let mut previous = Rc::default();
         for (i, node) in entries.iter().enumerate() {
+            let plain = !dependencies
+                && (node.text().is_some()
+                    || node.entries().is_some_and(|pairs| {
+                        pairs.len() == 1 && matches!(pairs[0].0.text(), Some("role" | "name"))
+                    }));
+            if plain {
+                self.st.previous = std::mem::take(&mut previous);
+            } else {
+                previous = Rc::default();
+            }
             let next = entries.get(i + 1).map_or(end, |n| n.line);
             let mut inh = inh.clone();
             self.tags(node, &mut inh);
@@ -1846,13 +1875,23 @@ impl Play<'_> {
                 p.role_entry(node, &inh, dependencies)
             });
             match result {
-                Ok(items) => out.extend(items),
+                Ok(items) => {
+                    if plain
+                        && !items.is_empty()
+                        && let Some((path, _)) = self.st.ran.last()
+                        && let Some(module) = self.project.module(path)
+                    {
+                        previous = Rc::clone(&module.offers);
+                    }
+                    out.extend(items);
+                }
                 Err(reason) => {
                     self.st = before;
                     let item = self.not_converted(node, next, reason);
                     out.push(self.guarded(item, node, &inh));
                 }
             }
+            self.st.previous = Rc::default();
             self.hushed = hushed;
             if self.st.notified.len() > start.notified {
                 segment.get_or_insert(start);
@@ -2102,7 +2141,8 @@ impl Play<'_> {
         let names = roles_of(self.project, &role).into_iter();
         let names = names.map(|name| (name, dirs_of(dir))).collect();
         self.words_below(names, &mut below);
-        let outer = self.known_to(&read, &below, inh, line);
+        let mut outer = self.known_to(&read, &below, inh, line);
+        outer.previous = Rc::clone(&self.st.previous);
         let out = Path::new("roles").join(ident(name));
         Ok(module_of(self.project, &role, outer, &out))
     }
@@ -2556,11 +2596,25 @@ impl Play<'_> {
         if let Some(reason) = module.misplaced(&inh.elevation.within(&self.outer.run)) {
             return Err(reason);
         }
-        let mut calls = module.calls.iter().filter(|c| !c.told);
-        if let Some(reason) =
-            calls.find_map(|c| lost(&self.outer.listeners, c.role.as_deref(), &c.name))
-        {
-            return Err(format!("a task of {}: {reason}", module.name));
+        for call in module.calls.iter().filter(|c| !c.told) {
+            if let Some(action) = &call.copied {
+                // A cached module may be invoked in a different play. Check
+                // the declaration and the queue again at each invocation.
+                if !module.flushes
+                    || module.gives
+                    || drained(&self.outer.listeners, &self.st.previous, &call.name).as_ref()
+                        != Some(action)
+                {
+                    return Err(format!(
+                        "the handler {:?} needs separate flushes in adjacent roles",
+                        call.name
+                    ));
+                }
+            } else if let Some(reason) =
+                lost(&self.outer.listeners, call.role.as_deref(), &call.name)
+            {
+                return Err(format!("a task of {}: {reason}", module.name));
+            }
         }
         for (name, included) in &module.early {
             self.read_before(name, *included);

@@ -11,7 +11,7 @@ use crate::disk;
 use crate::expr::both;
 use crate::flush::{Flushing, Known, Segment, Waiting, distinct, meta_of, pass_on};
 use crate::jinja::{self, Expr, Piece};
-use crate::listeners::{Call, lost, topics};
+use crate::listeners::{Call, drained, lost, topics};
 use crate::local::connection;
 use crate::modules::{self, Op};
 use crate::options::joined_and;
@@ -208,6 +208,8 @@ pub struct State {
     pub(crate) mixed: HashSet<String>,
     /// The handlers that were notified and did not run yet.
     pub(crate) notified: Vec<Waiting>,
+    /// Literal handlers available to the next static role only.
+    pub(crate) previous: Rc<[Known]>,
     /// The modules with `flush_handlers` before which handlers wait.
     pub(crate) flushing: Vec<Flushing>,
     /// The handlers that a group around the tasks before `flush_handlers` has.
@@ -2359,9 +2361,15 @@ impl<'a> Play<'a> {
     /// more that this file does not have.
     fn notify(&mut self, n: &Node) -> Result<Vec<String>, Reason> {
         for name in notified_names(n)? {
-            let reason = lost(&self.outer.listeners, self.role.as_deref(), &name);
+            let copied = drained(&self.outer.listeners, &self.outer.previous, &name);
+            let reason = if copied.is_some() {
+                None
+            } else {
+                lost(&self.outer.listeners, self.role.as_deref(), &name)
+            };
             let call = Call {
                 role: self.role.clone(),
+                copied,
                 name,
                 told: reason.is_some(),
             };
@@ -3693,7 +3701,7 @@ fn list_end(node: &Node, key: &str, end: usize) -> usize {
 }
 
 /// The names in the value of `notify`.
-fn notified_names(n: &Node) -> Result<Vec<String>, Reason> {
+pub(crate) fn notified_names(n: &Node) -> Result<Vec<String>, Reason> {
     let text = |a: &Arg| {
         let text = a.literal_text().map(str::to_owned);
         text.ok_or_else(|| "a notify is not literal".to_owned())

@@ -592,7 +592,17 @@ because Ansible shares the names of a role with the whole play:
   Ansible runs only the last one;
 - a task notifies a topic or a name, and a handler of another role or of the
   play has it too. Ansible runs all of these handlers, and a module knows its
-  own. Write a copy of the handler into the module.
+  own. For a shared topic, keep a single queue in the scope of the play.
+
+Two adjacent, plain entries in `roles` can share a named action when each
+role flushes its handlers and leaves none pending. The second role can
+notify a unique `command` with literal text, or a `service` restart or reload
+with a literal service name, from the first role. The converter puts this
+action before the second role's own handlers. It runs once per flush that
+has a change, even if several tasks notify it. A `listen` topic, variables
+in the action, extra handler keywords or a different execution context need
+a manual step. A standalone role cannot use another role's handler without
+the play that declares both.
 
 **`become`.** A role that runs with `become` is invoked through the session,
 `sudo.web`, and its steps are plain. A task with a `become_user` of its own gets

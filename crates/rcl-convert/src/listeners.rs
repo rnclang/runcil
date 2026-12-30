@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::play::{Input, Play, Reason, tags_of};
+use crate::args::Arg;
+use crate::flush::Known;
+use crate::play::{Input, Play, Reason, notified_names, tags_of};
 use crate::roles::{
     Role, dirs_of, find_role, includes, key, role_names, roles_of, run_roles, shape,
 };
@@ -34,6 +36,94 @@ pub(crate) struct Call {
     pub name: String,
     /// The task is reported.
     pub told: bool,
+    /// The literal action copied from a role that drained its own queue.
+    pub copied: Option<String>,
+}
+
+/// Only a literal action has the same meaning outside its declaring role.
+/// Do not transfer a variable, condition, listener, chained notification,
+/// alternate user or other task keyword to a different scope.
+pub(crate) fn portable(handler: &Known) -> bool {
+    let literal = |node: &Node| Arg::of(node).literal_text().is_some();
+    let task = &handler.node;
+    if handler.name.is_empty()
+        || handler.replaced
+        || !task.get("name").is_some_and(literal)
+        || !task.entries().is_some_and(|entries| entries.len() == 2)
+    {
+        return false;
+    }
+    if let Some(command) = task
+        .get("command")
+        .or_else(|| task.get("ansible.builtin.command"))
+    {
+        return literal(command);
+    }
+    let Some(service) = task
+        .get("service")
+        .or_else(|| task.get("ansible.builtin.service"))
+    else {
+        return false;
+    };
+    service.entries().is_some_and(|entries| entries.len() == 2)
+        && service.get("name").is_some_and(literal)
+        && matches!(
+            service.get("state").and_then(Node::text),
+            Some("restarted" | "reloaded")
+        )
+}
+
+/// A single declaration in the previous role has no outstanding notification.
+/// Another role can run that action in a new queue. A shared topic or a second
+/// declaration still needs a handler in the scope of the whole play.
+pub(crate) fn drained(all: &[Listener], previous: &[Known], name: &str) -> Option<String> {
+    let h = previous.iter().find(|h| h.name == name)?;
+    let mut matching = all
+        .iter()
+        .filter(|l| l.name == name || l.listen.iter().any(|t| t == name));
+    let one = matching.next()?;
+    if matching.next().is_some()
+        || one.imported
+        || one.role.is_none()
+        || one.name != name
+        || !one.listen.is_empty()
+        || one.shape != shape(&h.node)
+    {
+        return None;
+    }
+    Some(one.shape.clone())
+}
+
+impl Play<'_> {
+    /// Add just the names needed by the next role, before its own handlers
+    /// so that a flush runs them in the play's declaration order.
+    pub(crate) fn previous_handlers(&mut self, tasks: &Node) {
+        if self.outer.previous.is_empty() {
+            return;
+        }
+        let mut requested = HashSet::new();
+        let mut stack = vec![tasks];
+        while let Some(list) = stack.pop() {
+            for task in list.items().unwrap_or_default() {
+                if let Some(notify) = task.get("notify") {
+                    requested.extend(notified_names(notify).unwrap_or_default());
+                }
+                for part in ["block", "rescue", "always"] {
+                    stack.extend(task.get(part));
+                }
+            }
+        }
+        let previous = Rc::clone(&self.outer.previous);
+        for h in previous.iter() {
+            if requested.contains(&h.name)
+                && drained(&self.outer.listeners, &previous, &h.name).is_some()
+            {
+                self.reading(&h.input, |p| {
+                    p.name_handlers(std::slice::from_ref(&h.node), h.end)
+                });
+            }
+        }
+    }
 }
 
 /// The topics that a handler listens to.

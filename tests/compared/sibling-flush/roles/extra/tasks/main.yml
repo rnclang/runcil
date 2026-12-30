@@ -1,0 +1,8 @@
+- block:
+    - copy: {content: extra, dest: "{{ out }}/extra"}
+      notify: [refresh, restart worker]
+    - copy: {content: extra, dest: "{{ out }}/secondary"}
+      notify: restart worker
+  when: choice != 'base'
+- meta: flush_handlers
+- copy: {content: separate, dest: "{{ out }}/other"}
