@@ -9941,6 +9941,74 @@ fn a_parameter_has_no_option_of_the_tool() {
 }
 
 #[test]
+fn user_descriptions_distinguish_omission_from_an_empty_string() {
+    for (i, (options, expected)) in [
+        (
+            "name: worker, comment: 'Reports, East'",
+            Some("description: \"Reports, East\""),
+        ),
+        ("name: worker, comment: ''", Some("description: \"\"")),
+        ("name: worker, comment: null", Some("")),
+        ("name: worker", Some("")),
+        (
+            "name: worker, comment: 'label $x'",
+            Some("description: 'label $x'"),
+        ),
+        (
+            "name: worker, comment: '{{ label }}'",
+            Some("description: label"),
+        ),
+        (
+            "name: worker, comment: '{{ title | default(omit) }}'",
+            Some("description: args.title"),
+        ),
+        (
+            "name: worker, comment: 'hello world', system: true, create_home: false",
+            Some("description:"),
+        ),
+        ("name: worker, comment: {name: other}", None),
+        ("name: worker, comment: [other]", None),
+        ("name: worker, comment: false", None),
+        ("name: worker, comment: 'Reports', remove: true", None),
+        (
+            "name: worker, comment: 'Reports', generate_ssh_key: yes",
+            None,
+        ),
+        (
+            "name: worker, comment: 'Reports', password: 'synthetic'",
+            None,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  vars: {{label: 'Reports, East'}}\n  tasks:\n    - ansible.builtin.user: {{{options}}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("description-{i}"), &play);
+        let (direct, output) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        if let Some(text) = expected {
+            assert_eq!(code, 0, "{options}: {report}");
+            assert_eq!(direct, 0, "{options}: {output}");
+            assert!(scenario.contains("user \"worker\""), "{scenario}");
+            if text.is_empty() {
+                assert!(!scenario.contains("description:"), "{scenario}");
+            } else {
+                assert!(scenario.contains(text), "{scenario}");
+            }
+            let (generated, output) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(generated, 0, "{options}: {output}");
+        } else {
+            assert_eq!(code, 1, "{options}: {report}");
+            assert_eq!(direct, 3, "{options}: {output}");
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("user \"worker\""), "{scenario}");
+        }
+        fs::remove_dir_all(dir).expect("remove the test project");
+    }
+}
+
+#[test]
 fn a_task_can_choose_its_sudo_user_from_a_text_parameter() {
     let source = r#"- command: echo first
   become: true

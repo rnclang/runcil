@@ -1,0 +1,29 @@
+- name: Keep the descriptions of service accounts up to date
+  hosts: all
+  gather_facts: false
+  vars:
+    shift: night
+  tasks:
+    - name: Describe a new account
+      ansible.builtin.user:
+        name: reports
+        comment: "Reports, {{ shift }} shift"
+        system: true
+        create_home: false
+      register: reports
+    - name: Replace a description
+      user:
+        name: receiver
+        comment: "Event queue"
+      register: receiver
+    - name: Clear a description
+      user:
+        name: relay
+        comment: ""
+      register: relay
+    - name: Leave an existing description alone
+      user:
+        name: runner
+      register: runner
+    - debug:
+        msg: "accounts={{ reports.changed }} {{ receiver.changed }} {{ relay.changed }} {{ runner.changed }}"

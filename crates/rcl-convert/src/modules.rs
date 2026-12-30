@@ -2005,6 +2005,18 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         step.prop("groups", v);
     }
     optional_bool(p, args, &["append"], "append", &mut step, line)?;
+    if let Some(comment) = args.get(&["comment"]) {
+        // An omitted or null comment leaves the account alone. The empty
+        // string explicitly clears its description.
+        match comment.scalar() {
+            Some(Scalar::Null) => {}
+            Some(Scalar::Str(_) | Scalar::Template(_)) => {
+                let text = p.optional(&comment, &Ty::Str, line, Play::string)?;
+                step.prop("description", text);
+            }
+            _ => return Err("the comment of user must be text".into()),
+        }
+    }
     optional_string(p, args, &["shell"], "shell", &mut step, line)?;
     if let Some(a) = args.get(&["home"]) {
         let v = p.optional(&a, &Ty::Str, line, Play::path)?;
