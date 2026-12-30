@@ -1192,7 +1192,7 @@ pub(crate) const ONLY_THE_LAST: &str = "mode, owner and group of a directory do 
 fn reaches_up(path: &str, step: &Step) -> bool {
     let given = step.get("owner").is_some()
         || step.get("group").is_some()
-        || step.get("mode").is_some_and(|mode| mode != "0o755");
+        || step.get("fullMode").is_some_and(|mode| mode != "0o755");
     let shallow = path.starts_with("\"/") && !path.contains('$') && path.matches('/').count() <= 2;
     given && !shallow
 }
@@ -1384,7 +1384,7 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         "directory" => {
             let mut step = Step::new("directory", Some(path.clone()));
             attributes(p, args, &mut step, line)?;
-            fits_directory(&step)?;
+            directory_mode(&mut step)?;
             if reaches_up(&path, &step) {
                 p.note(line, ONLY_THE_LAST.to_owned());
             }
@@ -1414,15 +1414,22 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     Ok(vec![Op::host(step)])
 }
 
-/// The mode of a step `directory` has no bits beside the permissions.
-fn fits_directory(step: &Step) -> Result<(), Reason> {
-    if let Some(m) = step.get("mode")
-        && let Some(n) = m
-            .strip_prefix("0o")
-            .and_then(|o| i64::from_str_radix(o, 8).ok())
-        && n > 0o777
-    {
-        return Err(format!("the mode {m} of a directory is not converted"));
+/// Ansible assigns the whole mode, including any special bits to clear.
+/// Keep a regular file behind a symbolic link on its own mode argument.
+fn directory_mode(step: &mut Step) -> Result<(), Reason> {
+    for prop in &mut step.props {
+        if prop.key != "mode" {
+            continue;
+        }
+        if let Value::Expr(m) = &prop.value
+            && let Some(n) = m
+                .strip_prefix("0o")
+                .and_then(|o| i64::from_str_radix(o, 8).ok())
+            && n > 0o7777
+        {
+            return Err(format!("the mode {m} of a directory is not converted"));
+        }
+        prop.key = "fullMode".to_owned();
     }
     Ok(())
 }
@@ -1456,7 +1463,7 @@ fn attributes_behind(
     attributes(p, args, &mut file, line)?;
     let mut directory = Step::new("directory", Some(target));
     directory.props.extend(file.props.iter().cloned());
-    fits_directory(&directory)?;
+    directory_mode(&mut directory)?;
     Ok(vec![
         Op {
             counts: true,

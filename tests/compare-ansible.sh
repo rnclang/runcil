@@ -62,7 +62,9 @@ list() {
             case $to in "$1"/*) to="\$OUT${to#"$1"}" ;; esac
             echo "link $path $to"
         else
-            echo "$(stat -c %a "$path" 2>/dev/null || stat -f %Lp "$path") $path"
+            # BSD stat separates special bits from the low nine.
+            bits=$(stat -c %a "$path" 2>/dev/null || stat -f %Mp%Lp "$path")
+            printf '%o %s\n' "0$bits" "$path"
         fi
     done)
 }

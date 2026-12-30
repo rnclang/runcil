@@ -39,7 +39,7 @@ package webserver_package:
 directory webserver_log_dir:
     title: "Create the directory for the logs"
     owner: webserver_user
-    mode: 0o750
+    fullMode: 0o750
 
 exec "a2enmod $item":
     title: "Turn on the modules"

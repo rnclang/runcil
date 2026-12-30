@@ -225,6 +225,12 @@ For example, `u=rw,g=r,o=r` becomes `0o644` and `ug=rw,o=` becomes
 `0o660`. Other symbolic modes are reported. A mode like `u+x` depends
 on the permissions already on the machine.
 
+For a directory, an explicit mode becomes `fullMode`. It sets all twelve
+bits, including set-user-ID, set-group-ID and the sticky bit. For example,
+`'2770'` sets set-group-ID and `'0770'` clears it. Leaving out the mode
+leaves those bits alone. For a symbolic link, the directory branch uses
+`fullMode` and the regular file branch uses `mode`.
+
 For `file`, `copy` and `template`, `mode: "{{ item.mode }}"` can read a
 string field of every record in a literal loop. The option can also
 stand under `args`. For example, a loop over
@@ -233,8 +239,9 @@ stand under `args`. For example, a loop over
 the original text. The field and the loop variable can have other names.
 
 Each string must give the permissions directly, in octal or by complete
-symbolic assignments. The converter reports special bits in these
-strings. For `copy` and `template` it also reports a mode without read
+symbolic assignments. In a loop, only `file` with `state: directory`
+accepts special bits. For `copy` and `template` the converter also
+reports a mode without read
 permission for the owner. A later run may need to read the file to
 compare its contents. This rule covers loops that remain loops. See
 [sources with a computed name](#sources-with-a-computed-name) for the
