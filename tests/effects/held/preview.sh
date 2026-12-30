@@ -18,7 +18,11 @@ else
     test "$(grep -c '^planned .* (changed: true)$' "$log")" = 2
     grep -q '^planned .* apt.install: .* (changed: true)$' "$log"
     grep -q '^planned .* apt.unhold: .* (changed: true)$' "$log"
-    test "$(grep -c '^planned .* exec: .* (changed: false)$' "$log")" = 2
+    # The two commands that verify the selections are skipped in check mode.
+    if grep -Eq '^(planned|unknown) .* exec: ' "$log"; then
+        exit 1
+    fi
+    grep -q '^Dry run: 2 operations planned, 0 steps unknown$' "$log"
 fi
 for name in handbook handbook-index; do
     current=$(dpkg-query --show '--showformat=${db:Status-Status} ${db:Status-Want} ${Version}' -- "$name")
