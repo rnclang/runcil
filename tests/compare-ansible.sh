@@ -7,6 +7,8 @@
 # A case is a directory. Each .yml file in it that starts with a play is a
 # playbook, unless another one imports it, and gets the directory for its files
 # in the variable out.
+#   check.sh additional comparisons that need their own project layout,
+#            given the absolute path of runcil. A case may have only this file.
 #   runs     one variable for each run, such as flag=true
 #   playbook-dir  pass the absolute directory of the entry to Runcil
 #   systems  if it exists, a run for each system of the list below, whose names
@@ -139,9 +141,16 @@ if [ $# -eq 0 ]; then
     set -- *
 fi
 count=0
+checks=0
 for name; do
+    case "$name" in */*|.|..) fail "expected a case name: $name" ;; esac
     case=$cases/$name
+    if [ -f "$case/check.sh" ]; then
+        sh "$case/check.sh" "$runcil"
+        checks=$((checks + 1))
+    fi
     for playbook in "$case"/*.yml; do
+        [ -f "$playbook" ] || continue
         grep -q '^- hosts:' "$playbook" || continue
         file=${playbook##*/}
         if grep -q "^- import_playbook: $file\$" "$case"/*.yml; then continue; fi
@@ -186,5 +195,6 @@ for name; do
         count=$((count + 1))
     done
 done
-[ "$count" -gt 0 ] || fail "no playbook found"
+[ "$count" -gt 0 ] || [ "$checks" -gt 0 ] || fail "no playbook found"
 echo "$count playbooks compared"
+if [ "$checks" -gt 0 ]; then echo "$checks project comparisons"; fi

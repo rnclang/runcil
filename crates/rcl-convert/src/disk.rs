@@ -191,6 +191,51 @@ pub(crate) fn text(path: &Path) -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is not UTF-8"))
 }
 
+/// Resolve a role with a leading parent path inside a selected project.
+/// Only an absent candidate permits trying the next search directory.
+pub(crate) fn parent_role(dir: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
+    use std::path::Component;
+
+    let Some(root) = ROOT.with_borrow(|r| r.as_ref().map(|r| r.dir.clone())) else {
+        return Ok(None);
+    };
+    let invalid =
+        || io::Error::other("expected a relative role inside the project without symbolic links");
+    // The implicit roles/ beside a playbook may be absent. Its parent
+    // still names the directory of the playbook.
+    let mut path = match full(dir).symlink_metadata() {
+        Ok(entry) if entry.is_symlink() => return Err(invalid()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && dir.ends_with("roles") => {
+            canonicalize(&dir.parent().ok_or_else(invalid)?.join("."))?.join("roles")
+        }
+        _ => canonicalize(&dir.join("."))?,
+    };
+    if !path.starts_with(&root) {
+        return Err(invalid());
+    }
+    let mut leaf = false;
+    for part in name.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if !leaf && path != root => {
+                path.pop();
+            }
+            Component::Normal(name) => {
+                leaf = true;
+                path.push(name);
+                match path.symlink_metadata() {
+                    Ok(entry) if entry.is_dir() => {}
+                    Ok(_) => return Err(invalid()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(e),
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(leaf.then(|| relative(&path)))
+}
+
 /// Read a literal configuration file relative to the playbook. Without a
 /// selected project the playbook directory is the boundary. Inspect every
 /// component, including any removed by a later parent component.
