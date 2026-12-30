@@ -11928,6 +11928,157 @@ fn many_path_choices_still_expose_relative_names() {
 }
 
 #[test]
+fn registered_loops_project_only_complete_public_fields() {
+    let files = "stat: {path: '/tmp/{{ item }}'}";
+    let command = "command: {argv: [echo, '{{ item }}']}";
+    for (i, (task, controls, expression, expected)) in [
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.exists') | list",
+            ".output has value",
+        ),
+        (
+            files,
+            "loop_control: {loop_var: part}",
+            "probes['results'] | map(attribute='stat.exists') | list",
+            ".output has value",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            ".text ?? \"\"",
+        ),
+        (
+            command,
+            "",
+            "probes['results'] | map(attribute='rc') | list",
+            ".exitCode ?? 0",
+        ),
+        (
+            "shell: 'echo {{ item }}'",
+            "changed_when: false",
+            "probes.results | map(attribute='stdout') | list",
+            ".text ?? \"\"",
+        ),
+        (
+            files,
+            "when: item != 'second'",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "ignore_errors: true",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "no_log: true",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.path') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.exists', default=true) | list",
+            "",
+        ),
+        (files, "", "probes.results", ""),
+        (
+            command,
+            "when: enabled",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "failed_when: false",
+            "probes.results | map(attribute='rc') | list",
+            "",
+        ),
+        (
+            command,
+            "ignore_errors: true",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "no_log: true",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute=field) | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='item') | list",
+            "",
+        ),
+        (
+            "command: {cmd: echo, creates: /tmp/item}",
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let task = if controls.starts_with("loop_control:") {
+            task.replace("{{ item }}", "{{ part }}")
+        } else {
+            (*task).to_owned()
+        };
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n      loop: [first, second]\n      register: probes\n      {controls}\n    - copy:\n        dest: /tmp/observed\n        content: \"{{{{ {expression} | to_json }}}}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("result-fields-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        let error = expected.is_empty();
+        assert_eq!(status, i32::from(error), "{i} {report}\n{scenario}");
+        if error {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
+            assert!(!scenario.contains("content: json."), "{i} {scenario}");
+        } else {
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(scenario.contains(*expected), "{i} {scenario}");
+            assert!(scenario.contains("in probes.iterations"), "{i} {scenario}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn stat_reads_linux_fields_only_for_the_requested_result() {
     for (i, (test, ok, linux)) in [
         ("probe.stat.issock | default(false)", true, true),

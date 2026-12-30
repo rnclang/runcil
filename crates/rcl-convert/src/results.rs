@@ -12,7 +12,8 @@ use crate::yaml::Node;
 /// The task that registered a name.
 #[derive(Debug, Clone)]
 pub(crate) struct Registered {
-    looped: bool,
+    /// The operation of a single iteration, for a task with a loop.
+    item_kind: Option<typed::Kind>,
     /// A failure is tolerated.
     tolerated: bool,
     /// `failed_when` says that the task never fails.
@@ -70,7 +71,7 @@ impl Registered {
     /// A task that is skipped on every system.
     pub fn left_out() -> Registered {
         Registered {
-            looped: false,
+            item_kind: None,
             tolerated: false,
             never_fails: true,
             left_out: true,
@@ -103,7 +104,7 @@ impl Registered {
             Some(_) => Changed::Asked,
         };
         Registered {
-            looped,
+            item_kind: looped.then_some(kind),
             tolerated,
             never_fails: never_fails(node),
             left_out: false,
@@ -266,7 +267,7 @@ fn together(task: &Registered, code: &str, name: &str) -> Typed {
         ),
         // The task is skipped if all its steps are. Ansible skips a loop
         // without items.
-        "skipped" if task.looped => Typed::test(
+        "skipped" if task.item_kind.is_some() => Typed::test(
             format!(
                 "{} or len({code}.iterations) == 0",
                 join(&|n| format!("{n}.skipped"), " and ")
@@ -334,9 +335,11 @@ impl Play<'_> {
         Ok(match name {
             "failed" if task.never_fails => Some(Typed::bool(false)),
             // A loop fails with one of its items, also with ignore_errors.
-            "failed" if task.looped && task.tolerated => Some(self.some_iteration(code, "failed")),
+            "failed" if task.item_kind.is_some() && task.tolerated => {
+                Some(self.some_iteration(code, "failed"))
+            }
             // Ansible skips a loop without items.
-            "skipped" if task.looped => Some(Typed::test(
+            "skipped" if task.item_kind.is_some() => Some(Typed::test(
                 format!("{code}.skipped or len({code}.iterations) == 0"),
                 level::OR,
                 format!("not {code}.skipped and len({code}.iterations) > 0"),
@@ -344,7 +347,7 @@ impl Play<'_> {
             )),
             "changed" if task.tolerated && !task.never_fails => match task.failure {
                 Changed::No => None,
-                Changed::Ran if task.looped => {
+                Changed::Ran if task.item_kind.is_some() => {
                     Some(self.some_iteration(code, "exitCode has value"))
                 }
                 Changed::Ran => Some(Typed::test(
@@ -359,6 +362,80 @@ impl Play<'_> {
             },
             _ => None,
         })
+    }
+
+    /// Project only known fields. The iteration result itself has different
+    /// fields from an Ansible dictionary and must never escape as one.
+    pub(crate) fn loop_projection(
+        &mut self,
+        e: &Expr,
+        args: &jinja::Args,
+    ) -> Result<Option<Typed>, Reason> {
+        let base = match e {
+            Expr::Attr(base, name) if name == "results" => base,
+            Expr::Index(base, key) if matches!(key.as_ref(), Expr::Str(s) if s == "results") => {
+                base
+            }
+            _ => return Ok(None),
+        };
+        let Expr::Name(name) = base.as_ref() else {
+            return Ok(None);
+        };
+        let Some(crate::play::Found::Bound(binding)) = self.lookup(name) else {
+            return Ok(None);
+        };
+        if binding.ty != typed::Ty::Result(typed::Kind::Loop) {
+            return Ok(None);
+        }
+        let code = binding.ident;
+        let Some(task) = self.st.registered.get(&code) else {
+            return Ok(None);
+        };
+        let [(key, Expr::Str(field))] = &args.named[..] else {
+            return Ok(None);
+        };
+        if key != "attribute" || !args.list.is_empty() {
+            return Ok(None);
+        }
+        if self.st.private.contains(&code) || self.st.protected.contains(&code) || binding.secret {
+            return Err("the fields of a protected loop are not converted".into());
+        }
+        // A task guard or a tolerated failure can leave a result without
+        // the field. A command skipped only in preview still has empty
+        // output and exit status zero in Ansible.
+        if task.tolerated
+            || task.never_fails
+            || !task.others.is_empty()
+            || task.looked.is_some()
+            || match &task.command_preview {
+                Some(guard) => guard != "true",
+                None => binding.absent != typed::Absent::Never,
+            }
+        {
+            return Err("a skipped or failed loop item can lack the requested field".into());
+        }
+        let Some(kind) = task.item_kind else {
+            return Ok(None);
+        };
+        let preview = task.command_preview.is_some();
+        let i = self.iteration();
+        let (body, ty) = match (kind, field.as_str()) {
+            (typed::Kind::Stat, "stat.exists") => {
+                (format!("{i}.output has value"), typed::Ty::Bool)
+            }
+            (typed::Kind::Process, "stdout") if preview => {
+                (format!("{i}.text ?? \"\""), typed::Ty::Str)
+            }
+            (typed::Kind::Process, "rc") if preview => {
+                (format!("{i}.exitCode ?? 0"), typed::Ty::Int)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Typed::new(
+            format!("[{body} for {i} in {code}.iterations]"),
+            typed::Ty::List(Box::new(ty)),
+            level::ATOM,
+        )))
     }
 
     /// The name of an element in a list that the converter computes.
