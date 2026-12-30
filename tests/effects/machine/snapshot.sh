@@ -27,6 +27,7 @@ rm "$out.list"
     if command -v dpkg-query >/dev/null; then
         dpkg-query --show --showformat 'package ${Package} ${Version} ${db:Status-Status}\n'
         apt-mark showmanual | sed 's/.*/package & is manual/'
+        apt-mark showhold | sed 's/.*/package & is held/'
     elif command -v rpm >/dev/null; then
         rpm --query --all --queryformat 'package %{NAME} %{VERSION}-%{RELEASE}\n'
     else
