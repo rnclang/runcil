@@ -226,6 +226,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         args.splice(place, [option.as_str()]);
     }
     args.splice(0..0, added.iter().map(String::as_str));
+    let rewound = number.as_deref().filter(|_| local);
     Program {
         target,
         link: options.link,
@@ -241,9 +242,16 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
         |check| match options.sops {
             Some(path) => {
-                Sources::from_sops(&interface, &input.manifest, path, &args, local, check)
+                Sources::from_sops(&interface, &input.manifest, path, &args, rewound, check)
             }
-            None => Sources::obtain(&interface, &input.manifest, &input.root, &args, check),
+            None => Sources::obtain(
+                &interface,
+                &input.manifest,
+                &input.root,
+                &args,
+                rewound,
+                check,
+            ),
         },
     )
 }
@@ -447,7 +455,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         });
     }
     let arg0 = format!("runcil run {}", options.path);
-    let secrets = Sources::obtain(&interface, &manifest, &root, &args, &|| {
+    let secrets = Sources::obtain(&interface, &manifest, &root, &args, None, &|| {
         check(&program, &arg0, &args, None)
     })?;
     Err(replace(&program, &arg0, &secrets, &args, None))

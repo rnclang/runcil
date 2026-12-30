@@ -145,6 +145,17 @@ def check(binary, work):
         expected = f"port={port}".encode()
         assert expected in run("ansible-playbook", "-i", host, play)
         assert expected in run(binary, "run", dest / "site.rcl", "--args-file", dest / keys)
+    # A host read only inside a role also comes through embedded Params.
+    play.write_text("- hosts: builder\n  gather_facts: false\n  roles: [web]\n")
+    (role / "tasks/main.yml").write_text(
+        '- debug:\n    msg: "host={{ inventory_hostname }}"\n')
+    dest = work / "role-host"
+    run(binary, "convert", host, play, "-o", dest)
+    assert "embed web.Params" in (dest / "site.rcl").read_text()
+    assert "builder" in (dest / keys).read_text()
+    assert b"host=builder" in run("ansible-playbook", "-i", host, play)
+    assert b"host=builder" in run(binary, "run", consent, "--inventory", host, play)
+    assert b"host=builder" in run(binary, "run", dest / "site.rcl", "--args-file", dest / keys)
     host.write_text(inventory + "      labels: [{'True': yes, '01': value}]\n")
     run(binary, "convert", host, "-o", work / "string-keys")
     labels = (work / "string-keys" / keys).read_text()

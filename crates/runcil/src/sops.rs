@@ -96,7 +96,7 @@ fn decrypt(input: &[u8]) -> Result<Vec<u8>, Failure> {
     });
     if !ok {
         return Err(refused(
-            "sops did not return a complete reply within 64 KiB",
+            "sops did not return a complete reply within 64 KiB. Reading standard input requires SOPS 3.10 or later",
         ));
     }
     Ok(reply)

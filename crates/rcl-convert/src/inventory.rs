@@ -192,18 +192,18 @@ impl Local {
         let mut values = BTreeMap::new();
         if let Some(play) = play {
             for (take, param) in &play.takes {
-                if take.give == crate::roles::Give::Host {
-                    if let Some(param) = param {
-                        let groups = self
-                            .groups
-                            .iter()
-                            .filter(|g| *g != "all")
-                            .map(|g| quoted(g))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        let host = format!("{{name: {}, groups: [{groups}]}}", quoted(&self.host));
-                        values.insert(param.name.clone(), host);
-                    }
+                if take.give == Give::Host {
+                    // A role can embed its parameter record in the play.
+                    // Its host field then has no top-level declaration.
+                    let groups = self
+                        .groups
+                        .iter()
+                        .filter(|g| *g != "all")
+                        .map(|g| quoted(g))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let host = format!("{{name: {}, groups: [{groups}]}}", quoted(&self.host));
+                    values.insert(take.ident.clone(), host);
                     continue;
                 }
                 let Some(value) = self.values.get(&take.name) else {

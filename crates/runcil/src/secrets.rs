@@ -148,10 +148,10 @@ impl Sources {
         manifest: &Manifest,
         path: &Path,
         args: &[&str],
-        local_arguments: bool,
+        rewound: Option<&str>,
         check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<Sources, Failure> {
-        let line = CommandLine::of(program, args);
+        let line = CommandLine::with_rewound(program, args, rewound);
         if line.prints {
             return Ok(Self::default());
         }
@@ -179,9 +179,7 @@ impl Sources {
         {
             return Err(conflict());
         }
-        // Only a private argument file that the tool itself rewinds can
-        // safely appear twice when the path points into /dev.
-        if line.once && !local_arguments {
+        if line.once {
             return Err(Failure::Usage(
                 "--sops-file needs arguments that can be checked before the run".to_owned(),
             ));
@@ -214,10 +212,11 @@ impl Sources {
         manifest: &Manifest,
         root: &Path,
         args: &[&str],
+        rewound: Option<&str>,
         check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<Sources, Failure> {
         let mut sources = Sources::default();
-        let line = CommandLine::of(program, args);
+        let line = CommandLine::with_rewound(program, args, rewound);
         if line.prints {
             return Ok(sources);
         }
@@ -496,7 +495,7 @@ pub fn gather(
             return wrong("is given twice");
         }
     }
-    let sources = Sources::obtain(interface, manifest, root, args, &|| Ok(()))?;
+    let sources = Sources::obtain(interface, manifest, root, args, None, &|| Ok(()))?;
     let mut values = serde_json::Map::new();
     let mut errors = Vec::new();
     // The wrapper of a run over an inventory has the secrets of the scenario
@@ -726,6 +725,16 @@ impl<'a> CommandLine<'a> {
     /// Reads the arguments as the program does (tool.md, section "The
     /// command line of a scenario"). The program reports the errors.
     fn of(program: &Interface, args: &[&'a str]) -> CommandLine<'a> {
+        Self::with_rewound(program, args, None)
+    }
+
+    /// The tool rewinds its own local argument file after validation.
+    /// A caller's file or pipe is still subject to the usual check.
+    fn with_rewound(
+        program: &Interface,
+        args: &[&'a str],
+        rewound: Option<&str>,
+    ) -> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
@@ -780,6 +789,7 @@ impl<'a> CommandLine<'a> {
                         line.secrets.entry(secret).or_insert((name, source));
                     }
                 }
+                "args-file" if Some(arg) == rewound => {}
                 "args-file" | "inventory" => line.once |= value.is_some_and(read_once),
                 "events" => line.json = value == Some("json"),
                 _ => {}
@@ -825,6 +835,15 @@ mod tests {
         );
         assert!(!line.prints);
         assert!(CommandLine::of(&program, &["--release", "x", "--help"]).prints);
+        // Only the generated option can be replayed. A second input
+        // from the caller may still be a stream with no second read.
+        let generated = "--args-file=/dev/fd/17";
+        let read = |args: &[&str]| CommandLine::with_rewound(&program, args, Some(generated)).once;
+        assert!(!read(&[generated]));
+        assert!(read(&[generated, "--args-file=-"]));
+        assert!(read(&["--inventory", "-", generated]));
+        assert!(CommandLine::of(&program, &["--args-file=-"]).once);
+
         // A value can be `--`, which then ends nothing.
         for (args, json) in [
             (&["--release", "--", "--events=json"][..], true),

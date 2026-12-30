@@ -382,6 +382,9 @@ first starts the program once to check its command line. If an option is
 unknown, an argument is missing or a tag does not exist, `run` reports it,
 starts no command and connects to no server. It leaves this check out if the argument file or the
 inventory is standard input or a pipe, which can be read only once.
+With `--allow-local-inventory`, Runcil rewinds its own public argument
+file after validation. Invalid options and tags still stop the run before
+a command or server is consulted.
 
 ### One encrypted file
 
@@ -393,8 +396,10 @@ playbook](convert.md#sops-files), run the generated source as follows.
 runcil run --sops-file secrets.yaml converted/site.rcl --dry-run
 ```
 
-This authorizes Runcil to start the `sops` executable on this computer,
-including during a dry run. The tool checks the arguments and matches the
+Install [SOPS 3.10 or later](https://github.com/getsops/sops/releases/tag/v3.10.0)
+to read encrypted data from standard input. The option authorizes Runcil to
+start `sops` on this computer, including during a dry run.
+The tool checks the arguments and matches the
 public field paths to all declared secrets first. It sends the checked
 bytes to `sops decrypt --input-type yaml --output-type json` on standard
 input. It never uses comments to select a field. Help, descriptions,

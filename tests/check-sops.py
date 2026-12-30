@@ -105,7 +105,9 @@ def check(binary, work):
         run(*opts, *args, "--secrets-fd=0", fails=True)
         for case in ["error", "missing", "extra", "wrong", "nested", "broken",
                      "duplicate", "ambiguous", "large"]:
-            run(*opts, *args, invoked=True, fails=True, reply=case)
+            error = run(*opts, *args, invoked=True, fails=True, reply=case)
+            if case == "error":
+                assert b"SOPS 3.10 or later" in error
             assert not list(dest.iterdir()), case
         run(*opts, *args, "--dry-run", invoked=True)
         assert not list(dest.iterdir())
@@ -141,11 +143,28 @@ def check(binary, work):
     run("run", *local, fails=True)
     run(*opts, "--inventory", inventory, source, fails=True)
     assert not list(both.iterdir())
+    run(*opts, *local, "--unknown", fails=True)
+    run(*opts, *local, "--tags", "absent", fails=True)
     run(*opts, *local, "--dry-run", invoked=True)
     assert not list(both.iterdir())
     run(*opts, *local, invoked=True)
     assert (both / "service").read_text() == "registry=fixture-private-value\n"
     assert b" 0 changed," in run(*opts, *local, invoked=True)
+    # The generated local argument file is rewound after validation. A
+    # manifest command must not run when an option or tag is invalid.
+    manifest = base / "runcil.yaml"
+    manifest.write_text(
+        "language: 1\nsecrets:\n"
+        "  registry_token:\n"
+        "    command: [sh, -c, 'echo called >> \"$CALLS\" && echo fixture-private-value']\n"
+        + "".join(f"  sops_agents_{agent}_{key}: {{env: PUBLIC_STUB}}\n"
+                  for agent in ("north", "south") for key in ("client", "issuer")))
+    manifest.chmod(0o600)
+    env["PUBLIC_STUB"] = "fixture-private-sample"
+    run("run", *local, "--unknown", fails=True)
+    run("run", *local, "--tags", "absent", fails=True)
+    run("run", *local, "--dry-run", invoked=True)
+    manifest.unlink()
     for file in [work / "program", *(work / "converted").rglob("*")]:
         if file.is_file():
             assert b"fixture-private-" not in file.read_bytes()
