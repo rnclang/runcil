@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use crate::args::Arg;
 use crate::by_system::{self, Names};
 use crate::jinja::{self, Expr, Op, Piece};
-use crate::play::{Found, Play, Reason, names_in};
+use crate::play::{Found, Inherit, Play, Reason, names_in};
+use crate::source::Item;
 use crate::typed::{Absent, Ty};
 use crate::value::Scalar;
 use crate::yaml::{Kind, Node};
@@ -35,6 +36,9 @@ impl Play<'_> {
             return Ok(None);
         };
         if let Some(tasks) = each_item(node, text) {
+            if ignores && node.get("register").is_some() {
+                return Err("a registered file loop that ignores errors is not converted".into());
+            }
             self.note(node.line, crate::modules::ENDS_EARLY.to_owned());
             return Ok(Some(tasks));
         }
@@ -117,6 +121,45 @@ impl Play<'_> {
             out.push(task);
         }
         Ok(Some(out))
+    }
+
+    /// Each source has its own step, but a consumer of the registered name
+    /// sees the whole task, including the first file when the last one did
+    /// not change. Steps left out for another system have no result to read.
+    pub(crate) fn source_steps(
+        &mut self,
+        tasks: &[Node],
+        register: Option<&str>,
+        end: usize,
+        outer: &Inherit,
+    ) -> Result<Vec<Item>, Reason> {
+        let mut out = Vec::new();
+        let mut results = Vec::new();
+        for task in tasks {
+            let steps = self.task(task, end, outer)?;
+            if let Some(name) = register
+                && !steps.is_empty()
+            {
+                let Some(Found::Bound(binding)) = self.lookup(name) else {
+                    return Err("a file of the loop gives no result".into());
+                };
+                results.push(binding);
+            }
+            out.extend(steps);
+        }
+        if let Some(name) = register
+            && let Some(mut last) = results.pop()
+        {
+            let result = self
+                .st
+                .registered
+                .get_mut(&last.ident)
+                .ok_or("a file of the loop has no registered result")?;
+            result.others.extend(results.into_iter().map(|b| b.ident));
+            last.ty = Ty::Result(crate::typed::Kind::Loop);
+            self.bind(name, last);
+        }
+        Ok(out)
     }
 
     /// The one variable in the name of a source, the texts that it can have,
@@ -256,8 +299,23 @@ pub(crate) fn each_item(node: &Node, src: &str) -> Option<Vec<Node>> {
             }
         }
     }
-    if !reads(src, item) || node.get("register").is_some() {
+    if !reads(src, item) {
         return None;
+    }
+    if let Some(register) = node.get("register") {
+        let name = register.text()?;
+        // A later item cannot read the result of an earlier one. The name
+        // belongs to the whole task. Per-item failure policies also depend
+        // on the loop that the expansion removes.
+        if name == item
+            || node.entries()?.iter().any(|(key, value)| match key.text() {
+                Some("register" | "name" | "loop_control") => false,
+                Some("failed_when" | "changed_when" | "until" | "retries") => true,
+                _ => still_reads(value, name),
+            })
+        {
+            return None;
+        }
     }
     let items = list.items()?;
     let literal =

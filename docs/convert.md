@@ -652,8 +652,11 @@ A template and `@embed` have a fixed path. So a `src` of
 that the input has for it:
 
 - A loop over literal items, as in `src: "{{ item }}.j2"`, becomes a step for
-  each item. With `register` it is reported, because several steps have no
-  common result.
+  each item. With `register`, the result is changed if any file changed and
+  skipped if every item was skipped. For example, a later task can use
+  `when: files.changed` to reload a service once. Per-item results, a loop
+  that reads its own result, and registered file loops that ignore errors
+  or set their own failure or change tests still need a rewrite.
 - A name with a fact of the system, as in `{{ ansible_os_family }}.conf.j2`,
   becomes a step with a condition for each file, as for an include.
 - A name that one variable gives, such as the default of a role, becomes a step

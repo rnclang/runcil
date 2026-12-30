@@ -4683,10 +4683,16 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "file \"/etc/family\":\n    when: system.os.family == \"debian\"\n",
             "fail \"template has no file for this system\":\n    when: system.os.family != \"debian\"\n",
             "main.yml:3: note: a loop ends at the first item that fails",
-            "main.yml:12: not converted: a src that is not literal is not converted",
+            "file \"/etc/one\" as both:\n    content: render(one, web_port: web_port)\n",
+            "file \"/etc/two\" as both_2:\n    content: @embed(\"./files/two\")\n",
             "main.yml:15: not converted: a src that is not literal is not converted",
         ],
-        lacks: &["param item", "param part", ".dest"],
+        lacks: &[
+            "main.yml:12: not converted:",
+            "param item",
+            "param part",
+            ".dest",
+        ],
     },
     Row {
         name: "tasks that check mode performs too",
@@ -9670,6 +9676,56 @@ fn a_long_path_does_not_exhaust_the_nesting_limit() {
     let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(status, 0, "{report}");
+}
+
+#[test]
+fn registered_files_have_one_result_and_keep_per_item_uses_explicit() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("file-results-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("files")).unwrap();
+    for file in ["left", "right"] {
+        fs::write(dir.join("files").join(file), file).unwrap();
+    }
+    let play = r#"- hosts: all
+  tasks:
+    - copy:
+        src: "{{ item }}"
+        dest: "/srv/{{ item }}"
+      loop: [left, right]
+      register: written
+    - systemd:
+        daemon_reload: "{{ written.changed }}"
+"#;
+    fs::write(dir.join("site.yml"), play).unwrap();
+    let (status, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let scenario = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(
+        scenario.contains("written.changed == true or written_2.changed == true"),
+        "{scenario}"
+    );
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+    assert_eq!(status, 0, "{report}");
+    for other in [
+        play.replace("written.changed", "written.results[0].changed"),
+        play.replace(
+            "register: written",
+            "register: written\n      ignore_errors: true",
+        ),
+        play.replace(
+            "register: written",
+            "register: written\n      when: written.changed",
+        ),
+        play.replace("loop: [left, right]", "loop: [left, missing]"),
+        play.replace("loop: [left, right]", "loop: '{{ names }}'"),
+    ] {
+        fs::write(dir.join("site.yml"), &other).unwrap();
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(status, 3, "{other}\n{report}");
+        assert!(report.contains("RCL2110"), "{other}\n{report}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -1,0 +1,54 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Set up only the last file
+      copy:
+        src: green
+        dest: "{{ out }}/green"
+    - name: Copy both files
+      copy:
+        src: "{{ item }}"
+        dest: "{{ out }}/{{ item }}"
+      loop: [blue, green]
+      register: deployed
+    - name: Record a change to the first file
+      copy:
+        dest: "{{ out }}/changed"
+        content: "updated\n"
+      when: deployed.changed
+    - name: Copy both files again
+      copy:
+        src: "{{ item }}"
+        dest: "{{ out }}/{{ item }}"
+      with_items: [blue, green]
+      register: repeated
+    - name: Record whether the second pass changed anything
+      copy:
+        dest: "{{ out }}/unexpected"
+        content: "changed again\n"
+      when: repeated is changed
+    - name: Skip the first file
+      template:
+        src: "{{ item }}.conf.j2"
+        dest: "{{ out }}/{{ item }}.conf"
+      loop: [blue, green]
+      when: item == 'green'
+      register: settings
+    - name: Record a change to the last file
+      copy:
+        dest: "{{ out }}/configured"
+        content: "configured\n"
+      when: settings is changed and settings is not skipped
+    - name: Skip all files
+      copy:
+        src: "{{ item }}"
+        dest: "{{ out }}/{{ item }}"
+      loop: [blue, green]
+      when: item == 'gray'
+      register: missing
+    - name: Record the skipped task
+      copy:
+        dest: "{{ out }}/skipped"
+        content: "skipped\n"
+      when: missing is skipped and missing is not changed
