@@ -1753,7 +1753,15 @@ impl<'a> Play<'a> {
                         .find_map(|key| node.get(key)?.get("mode"))
                     && let Some(modes) = item_modes(l, &name, mode)
                 {
-                    args.mode_table = Some(crate::options::mode_table(short, modes)?);
+                    let target = if short == "file"
+                        && args.get(&["state"]).as_ref().and_then(Arg::literal_text)
+                            == Some("directory")
+                    {
+                        "directory"
+                    } else {
+                        short
+                    };
+                    args.mode_table = Some(crate::options::mode_table(target, modes)?);
                 }
                 Some(self.each(l, keyword, &name, node.get("when"), &inh.when)?)
             }

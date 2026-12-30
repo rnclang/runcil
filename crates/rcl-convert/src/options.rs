@@ -358,7 +358,12 @@ pub(crate) fn mode_table(
     let mut entries = Vec::new();
     for mode in modes {
         let n = text_mode(&mode)?;
-        if n > 0o777 {
+        if n > 0o7777 {
+            return Err(format!(
+                "the mode {mode} in the loop is outside 0o0 to 0o7777"
+            ));
+        }
+        if module != "directory" && n > 0o777 {
             return Err("a mode with special bits in a loop is not converted".into());
         }
         if matches!(module, "copy" | "template") && n & 0o400 == 0 {

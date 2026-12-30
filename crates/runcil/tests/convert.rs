@@ -2196,6 +2196,39 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "directory modes compare all twelve bits, including zero special bits",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/drop, state: directory, mode: '1770'}\n    - file: {path: /srv/team, state: directory, mode: 02750}\n    - file: {path: /srv/clear, state: directory, mode: '0750'}\n    - file: {path: /srv/limit, state: directory, mode: '7777'}\n    - file: {path: /srv/ordinary, state: directory}\n    - file: {path: '/srv/{{ item.name }}', state: directory, mode: '{{ item.bits }}'}\n      loop: [{name: one, bits: '2770'}, {name: two, bits: '0770'}]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "directory \"/srv/drop\":\n    fullMode: 0o1770\n",
+            "directory \"/srv/team\":\n    fullMode: 0o2750\n",
+            "directory \"/srv/clear\":\n    fullMode: 0o750\n",
+            "directory \"/srv/limit\":\n    fullMode: 0o7777\n",
+            "directory \"/srv/ordinary\"\n",
+            "fullMode: (map[int] {\"0770\": 0o770, \"2770\": 0o2770})[item.bits]",
+        ],
+        lacks: &["not converted", "    mode:"],
+    },
+    Row {
+        name: "directory modes over twelve bits stay manual in tasks, links and loops",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/drop, state: directory, mode: '10000'}\n    - file: {src: /srv/team, path: /srv/current, state: link, mode: '10000'}\n    - file: {path: '/srv/{{ item.name }}', state: directory, mode: '{{ item.bits }}'}\n      loop: [{name: one, bits: '2770'}, {name: two, bits: '10000'}]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted:",
+            "a.yml:4: not converted:",
+            "a.yml:5: not converted:",
+        ],
+        lacks: &["fullMode:", "mode: 0o10000"],
+    },
+    Row {
         name: "a symbolic mode assigns all three permission classes",
         files: &[(
             "a.yml",
@@ -2205,7 +2238,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 0,
         has: &[
             "mode: 0o644",
-            "mode: 0o755",
+            "fullMode: 0o755",
             "mode: 0o660",
             "mode: 0o444",
             "mode: 0o0\n",
@@ -2256,7 +2289,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         name: "loop permissions that depend on the target or have special bits",
         files: &[(
             "a.yml",
-            "- hosts: all\n  tasks:\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0600'}, {mode: 'u+x'}]\n    - file: {path: /srv/bad, state: directory, mode: '{{ item.mode }}'}\n      loop: [{mode: '0755'}, {mode: '2775'}]\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0644'}, {mode: '0680'}]\n",
+            "- hosts: all\n  tasks:\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0600'}, {mode: 'u+x'}]\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0755'}, {mode: '2775'}]\n    - file: {path: /srv/bad, state: file, mode: '{{ item.mode }}'}\n      loop: [{mode: '0644'}, {mode: '0680'}]\n",
         )],
         paths: &["a.yml"],
         status: 1,
@@ -8749,9 +8782,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "link \"/srv/app\":\n    to: \"/srv/app-1\"\n",
             "fs.stat \"/srv/app-1\" as found\n",
             "file \"/srv/app-1\":\n    when: found.output has value and found.output.kind != \"directory\"\n    owner: \"app\"\n    mode: 0o750\n",
-            "directory \"/srv/app-1\":\n    when: found.output has value and found.output.kind == \"directory\"\n    owner: \"app\"\n    mode: 0o750\n",
+            "directory \"/srv/app-1\":\n    when: found.output has value and found.output.kind == \"directory\"\n    owner: \"app\"\n    fullMode: 0o750\n",
             "a.yml:4: not converted: owner, group and mode of a link are converted only with a whole path as src",
-            "a.yml:5: not converted: the mode 0o2750 of a directory is not converted",
+            "    mode: 0o2750\n",
+            "    fullMode: 0o2750\n",
             "net.download \"https://example.com/x\" as got_2:\n    to: \"/opt/x\"\n    mode: 0o755\n",
             "file \"/opt/x\" as got:\n    owner: \"app\"\n",
             "    when: got_2.changed == true or got.changed == true\n",

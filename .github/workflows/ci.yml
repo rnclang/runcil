@@ -341,6 +341,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/check-task-user.sh "$PWD/target/debug/runcil"
 
+      - name: Check directory modes in both forms of a playbook
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-directory-modes.sh "$PWD/target/debug/runcil"
+
       - name: Run converted playbooks in containers
         if: runner.os == 'Linux'
         run: |

@@ -21,7 +21,7 @@ sudo.package packages:
 sudo.directory site_root:
     title: "Create the site root"
     owner: "www-data"
-    mode: 0o755
+    fullMode: 0o755
 
 sudo.file "/etc/nginx/sites-available/default":
     title: "Write the site configuration"

@@ -40,4 +40,4 @@ file "/etc/httpd.conf":
 directory item.root:
     title: "Create the roots"
     each: item in http_sites
-    mode: 0o755
+    fullMode: 0o755
