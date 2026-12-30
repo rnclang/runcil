@@ -9800,6 +9800,116 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
 }
 
 #[test]
+fn parent_role_paths_stay_in_the_selected_project() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-paths-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    let entry = "project/plays/site.yml";
+    let play = |roles: &str| {
+        put(
+            entry,
+            &format!("- hosts: localhost\n  gather_facts: false\n  roles: [{roles}]\n"),
+        );
+    };
+    let check = ["check", "--project-root=project", "--os", "linux", entry];
+    let convert = |name: &str| {
+        let (status, log) = runcil(
+            &dir,
+            &["convert", "--project-root", "project", entry, "-o", name],
+        );
+        let text = if dir.join(name).is_dir() {
+            tree(&dir.join(name))
+                .into_values()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .collect::<String>()
+        } else {
+            String::new()
+        };
+        (status, log, text)
+    };
+    let verify = |name: &str| {
+        let (status, log) = runcil(&dir, &check);
+        assert_eq!(status, 0, "{log}");
+        let (status, log, text) = convert(name);
+        assert_eq!(status, 0, "{log}");
+        assert!(!log.contains("not converted:"), "{log}");
+        let (status, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", &format!("{name}/site.rcl")],
+        );
+        assert_eq!(status, 0, "{log}");
+        text
+    };
+
+    put(
+        "project/roles/web/tasks/main.yml",
+        "- debug: {msg: project-web}\n",
+    );
+    put("project/roles/web/meta/main.yml", "dependencies: [base]\n");
+    put(
+        "project/roles/base/tasks/main.yml",
+        "- debug: {msg: project-base}\n",
+    );
+    play("../roles/web");
+    let source = verify("out");
+    assert!(
+        source.contains("project-web") && source.contains("project-base"),
+        "{source}"
+    );
+    assert_ne!(runcil(&dir, &["convert", entry, "-o", "unrooted"]).0, 0);
+    assert_ne!(runcil(&dir, &["check", "--os", "linux", entry]).0, 0);
+
+    put(
+        "project/plays/roles/web/tasks/main.yml",
+        "- debug: {msg: near-web}\n",
+    );
+    let near = verify("near");
+    assert!(
+        near.contains("near-web") && !near.contains("project-web"),
+        "{near}"
+    );
+    play("../../roles/web");
+    assert!(verify("two").contains("project-web"));
+
+    put("outside/tasks/main.yml", "- debug: {msg: excluded-role}\n");
+    std::os::unix::fs::symlink(dir.join("outside"), dir.join("project/external")).unwrap();
+    // A conflicting candidate under a link must not redirect the role
+    // lookup to a different, otherwise usable project directory.
+    put(
+        "project/overlap/tasks/main.yml",
+        "- debug: {msg: project-overlap}\n",
+    );
+    std::os::unix::fs::symlink(dir.join("outside"), dir.join("project/plays/overlap")).unwrap();
+    for (i, path) in [
+        "../overlap",
+        "../../../outside",
+        "../external",
+        "../missing",
+        "../external/../roles/web",
+        "../../../project/roles/web",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        play(path);
+        let (status, diagnostic) = runcil(&dir, &check);
+        assert_ne!(status, 0, "{path}");
+        let (status, log, text) = convert(&format!("unsupported-{i}"));
+        assert_ne!(status, 0, "{path}");
+        assert!(
+            !format!("{log}{text}{diagnostic}").contains("excluded-role"),
+            "{path}"
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn nested_playbooks_find_roles_in_the_selected_project_only() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nested-roles-{}", std::process::id()));

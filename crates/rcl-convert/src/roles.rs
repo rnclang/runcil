@@ -775,15 +775,20 @@ pub(crate) fn find_role(name: &str, dirs: &[PathBuf], place: &str) -> Result<Pat
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let found = plain.then(|| {
+    let found = if plain {
         dirs.iter()
             .map(|dir| dir.join(rel))
             .chain(disk::project_roles().map(|dir| dir.join(rel)))
             .find(|path| disk::is_dir(path))
-    });
-    found
-        .flatten()
-        .ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
+    } else if rel.starts_with("..") {
+        dirs.iter()
+            .find_map(|dir| disk::parent_role(dir, rel).transpose())
+            .transpose()
+            .map_err(|error| format!("the role {name}: {error}"))?
+    } else {
+        None
+    };
+    found.ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
 }
 
 /// Where a role finds other roles.

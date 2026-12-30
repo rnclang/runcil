@@ -580,6 +580,12 @@ runcil check --project-root . --os linux playbooks/site.yml
 runcil convert --project-root . playbooks/site.yml -o converted
 ```
 
+A literal path that starts with `../` uses the same nearby directories
+in order. For example, `../roles/web` from `playbooks/site.yml` can select
+`playbooks/roles/web` first and then `roles/web` in the project. Give
+`--project-root` for conversion. Write all parent components first. A
+symbolic link in a role path of this form stops the search.
+
 The paths on the command line still start at the working directory.
 Roles, imports, and input files must stay inside the selected project,
 including the targets of symbolic links. The output may be outside it.
