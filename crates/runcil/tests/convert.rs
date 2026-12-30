@@ -10270,6 +10270,128 @@ fn inventory_references_use_each_hosts_final_values() {
 }
 
 #[test]
+fn download_fields_are_checked_for_the_entire_loop() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/effects/release-files/roles/release");
+    let values = fs::read_to_string(source.join("vars/main.yml")).unwrap();
+    let tasks = fs::read_to_string(source.join("tasks/main.yml")).unwrap();
+    let no_digest = tasks
+        .lines()
+        .filter(|s| !s.contains("checksum:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let digest = values
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .strip_prefix("digest: ")
+        .unwrap();
+    let no_mode = tasks
+        .lines()
+        .filter(|s| !s.contains("mode:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (i, (defaults, fields, actions, ok)) in [
+        (
+            false,
+            values.replace(digest, &digest.to_ascii_uppercase()),
+            tasks.clone(),
+            true,
+        ),
+        (
+            false,
+            values.replace("0755", "0640"),
+            no_digest.clone(),
+            true,
+        ),
+        (false, values.clone(), no_mode.clone(), true),
+        (false, values.replace("0755", "0789"), tasks.clone(), false),
+        (false, values.replace("0755", "4755"), tasks.clone(), false),
+        (
+            false,
+            values.replace("    mode: \"0755\"", ""),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace("0755", "{{ chosen }}"),
+            no_digest.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, &"x".repeat(64)),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, &digest[1..]),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, "'{{ chosen }}'"),
+            no_mode.clone(),
+            false,
+        ),
+        (
+            false,
+            values.clone(),
+            tasks.replace("sha256:", "sha1:"),
+            false,
+        ),
+        (
+            false,
+            values.clone(),
+            tasks.replace("artifact.digest", "artifact.digest | upper"),
+            false,
+        ),
+        (true, values.clone(), no_digest, false),
+        (true, values.clone(), no_mode, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("download-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vars = dir.join(if defaults {
+            "download/defaults"
+        } else {
+            "download/vars"
+        });
+        fs::create_dir_all(&vars).unwrap();
+        fs::create_dir_all(dir.join("download/tasks")).unwrap();
+        fs::write(vars.join("main.yml"), fields).unwrap();
+        fs::write(dir.join("download/tasks/main.yml"), &actions).unwrap();
+        let (code, report) = runcil(&dir, &["convert", "download", "-o", "out"]);
+        assert_eq!(code, if ok { 0 } else { 1 }, "case {i}: {report}");
+        let result = fs::read_to_string(dir.join("out/download.rcl")).unwrap();
+        if ok {
+            assert_eq!(
+                result.contains("[artifact.mode]"),
+                actions.contains("mode:"),
+                "{result}"
+            );
+            assert_eq!(
+                result.contains("sha256: lower(artifact.digest)"),
+                actions.contains("checksum:"),
+                "{result}"
+            );
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/download.rcl"]);
+            assert_eq!(code, 0, "case {i}: {log}\n{result}");
+        } else {
+            assert!(report.contains("not converted:"), "case {i}: {report}");
+            assert!(!result.contains("net.download "), "case {i}: {result}");
+        }
+    }
+}
+
+#[test]
 fn inventory_references_do_not_expand_unknown_or_secret_values() {
     let (status, output, report) = converted_inventory(
         "unresolved",

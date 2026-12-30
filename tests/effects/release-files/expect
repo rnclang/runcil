@@ -1,0 +1,8 @@
+1 succeeds
+1 writes /srv/release-index
+1 writes /srv/release-program
+1 calls GET 2
+2 succeeds
+2 keeps /srv/release-index
+2 keeps /srv/release-program
+2 calls GET 0
