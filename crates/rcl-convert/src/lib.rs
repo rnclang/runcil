@@ -192,6 +192,9 @@ pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conv
             path.display()
         )));
     }
+    if let Some((path, reason)) = reads.failed {
+        return Err(Error::new(format!("{}: {reason}", path.display())));
+    }
     result
 }
 

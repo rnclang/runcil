@@ -23,6 +23,9 @@ pub(crate) struct Root {
     pub read: Vec<(PathBuf, Vec<u8>)>,
     /// The files outside of the root that the input names.
     pub outside: Vec<PathBuf>,
+    /// A role can recover from a failed read by treating the file as
+    /// absent. A scoped conversion must still report the failed read.
+    pub failed: Option<(PathBuf, String)>,
 }
 
 thread_local! {
@@ -88,9 +91,7 @@ pub(crate) fn canonicalize(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<fs::ReadDir> {
-    if !inside(path.as_ref()) {
-        return Err(io::ErrorKind::NotFound.into());
-    }
+    check_path(path.as_ref())?;
     fs::read_dir(full(path.as_ref()))
 }
 
@@ -141,30 +142,41 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     };
     let mut bytes = Vec::new();
     let file = fs::File::open(full(path))?;
-    file.take(limit + 1).read_to_end(&mut bytes)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("the file is larger than the limit"));
     }
     Ok(bytes)
 }
 
+/// Missing optional directories and files are distinct from inputs that
+/// resolve outside the project. Remember the latter even if the caller
+/// ignores the error while searching for role files.
+fn check_path(path: &Path) -> io::Result<()> {
+    if inside(path) {
+        return Ok(());
+    }
+    canonicalize(path)?;
+    ROOT.with_borrow_mut(|root| {
+        if let Some(root) = root {
+            root.outside.push(path.to_owned());
+        }
+    });
+    Err(io::Error::other("the input is outside of the project"))
+}
+
 /// The bytes of a file that the result depends on.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
-    if !inside(path) {
-        canonicalize(path)?;
-        ROOT.with_borrow_mut(|root| {
-            if let Some(root) = root {
-                root.outside.push(path.to_owned());
-            }
-        });
-        return Err(io::Error::other("the file is outside of the project"));
-    }
+    check_path(path)?;
     // Who asked for the module reports a file that is too large.
     let bytes = bytes(path);
     ROOT.with_borrow_mut(|root| {
-        if let Some(root) = root
-            && !root.read.iter().any(|(p, _)| p == path)
-        {
+        let Some(root) = root else { return };
+        if let Err(e) = &bytes {
+            root.failed
+                .get_or_insert_with(|| (path.to_owned(), e.to_string()));
+        }
+        if !root.read.iter().any(|(p, _)| p == path) {
             let bytes = bytes.as_deref().unwrap_or_default();
             root.read.push((path.to_owned(), bytes.to_owned()));
         }
