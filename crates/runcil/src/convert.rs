@@ -10,10 +10,20 @@ use crate::{Failure, status};
 /// `runcil convert path... -o dir`.
 pub fn convert(args: &[&str]) -> Result<u8, Failure> {
     let mut output = None;
+    let mut project_root = None;
     let mut paths = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if let Some(dir) = arg.strip_prefix("--output=") {
+        if *arg == "--project-root" || arg.starts_with("--project-root=") {
+            let dir = arg
+                .strip_prefix("--project-root=")
+                .or_else(|| rest.next().copied())
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| Failure::Usage("--project-root needs a directory".into()))?;
+            if project_root.replace(Path::new(dir)).is_some() {
+                return Err(Failure::Usage("repeated --project-root".into()));
+            }
+        } else if let Some(dir) = arg.strip_prefix("--output=") {
             output = Some(dir.to_owned());
         } else if matches!(*arg, "-o" | "--output") {
             let dir = rest
@@ -42,7 +52,21 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
     }
-    let conversion = rcl_convert::convert(&paths).map_err(|e| Failure::Input(e.to_string()))?;
+    let conversion = match project_root {
+        Some(root) => {
+            let limits = rcl_project::Limits::default();
+            rcl_convert::convert_in(
+                root,
+                &paths,
+                rcl_convert::Limits {
+                    file: limits.file,
+                    project: limits.project,
+                },
+            )
+        }
+        None => rcl_convert::convert(&paths),
+    }
+    .map_err(|e| Failure::Input(e.to_string()))?;
     // Nothing is written if a file of the result exists already, also as a
     // link that points nowhere.
     if let Some((path, _)) = conversion

@@ -15,6 +15,9 @@ use crate::Limits;
 pub(crate) struct Root {
     /// The directory, without links in its path.
     dir: PathBuf,
+    /// For convert, paths start at the working directory. Keep the spelling
+    /// of the selected root for diagnostics. Imports use project paths.
+    command_root: Option<PathBuf>,
     limits: Limits,
     /// The files that were read, in their order.
     pub read: Vec<(PathBuf, Vec<u8>)>,
@@ -27,8 +30,13 @@ thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` with every path relative to `dir`, and gives what was read.
-pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T, Root) {
+/// Limit reads to the canonical directory `dir` and give what was read.
+pub(crate) fn below<T>(
+    dir: &Path,
+    command_root: Option<&Path>,
+    limits: Limits,
+    f: impl FnOnce() -> T,
+) -> (T, Root) {
     /// Ends the scope also when the conversion panics.
     struct Scope;
     impl Drop for Scope {
@@ -38,6 +46,7 @@ pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T,
     }
     ROOT.set(Some(Root {
         dir: dir.to_owned(),
+        command_root: command_root.map(Path::to_owned),
         limits,
         ..Root::default()
     }));
@@ -51,16 +60,16 @@ pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T,
 /// The path for the system.
 fn full(path: &Path) -> PathBuf {
     ROOT.with_borrow(|root| match root {
-        Some(root) => root.dir.join(path),
-        None => path.to_owned(),
+        Some(root) if root.command_root.is_none() => root.dir.join(path),
+        _ => path.to_owned(),
     })
 }
 
 /// Whether the path is below the root, also after its links.
-fn inside(path: &Path) -> bool {
+pub(crate) fn inside(path: &Path) -> bool {
     ROOT.with_borrow(|root| {
         root.as_ref().is_none_or(|root| {
-            let real = root.dir.join(path).canonicalize();
+            let real = canonicalize(path);
             real.is_ok_and(|p| p.starts_with(&root.dir))
         })
     })
@@ -93,10 +102,22 @@ pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Search the project's roles last, only when there is a project root.
+pub(crate) fn project_roles() -> Option<PathBuf> {
+    ROOT.with_borrow(|root| {
+        let root = root.as_ref()?;
+        let base = root.command_root.as_deref().unwrap_or(Path::new(""));
+        Some(base.join("roles"))
+    })
+}
+
 /// The path of an import for the one of [`canonicalize`].
 pub(crate) fn relative(path: &Path) -> PathBuf {
     ROOT.with_borrow(|root| {
-        let below = root.as_ref().and_then(|r| path.strip_prefix(&r.dir).ok());
+        let below = root
+            .as_ref()
+            .filter(|r| r.command_root.is_none())
+            .and_then(|r| path.strip_prefix(&r.dir).ok());
         below.unwrap_or(path).to_owned()
     })
 }

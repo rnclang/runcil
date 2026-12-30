@@ -28,7 +28,7 @@ pub(crate) struct Joined {
 /// among others. The conversion reports what is wrong with the file.
 pub(crate) fn local_hosts(file: &Path) -> BTreeSet<String> {
     fn read(file: &Path, depth: usize, count: &mut usize, out: &mut BTreeSet<String>) {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let text = disk::text(file).unwrap_or_default();
         let Ok(mut doc) = yaml::parse(&text) else {
             return;
         };

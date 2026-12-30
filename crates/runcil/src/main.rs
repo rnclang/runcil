@@ -459,7 +459,7 @@ Both remove what a download left that was interrupted a day ago or earlier.
     ),
     (
         "convert",
-        "usage: runcil convert path... -o dir
+        "usage: runcil convert [--project-root dir] path... -o dir
 
 Converts Ansible playbooks, roles, files of tasks and inventories into Runcil
 source below dir, which it creates. A play becomes a scenario file: book.yml
@@ -467,6 +467,10 @@ gives book.rcl, or book-1.rcl, book-2.rcl and so on for several plays. A role
 and a file of tasks become a module. The files that copy reads from
 files/ are copied to dir/files. convert reads the input as data: it runs
 nothing, connects to no machine and replaces no file.
+
+With --project-root, all inputs must stay inside the project. If a role is
+missing next to the playbook or role, convert also looks in roles/ under
+that root. Paths on the command line still start at the working directory.
 
 A task that it cannot convert becomes a step fail with the text of the task
 as comments above it, and a line on standard error:
