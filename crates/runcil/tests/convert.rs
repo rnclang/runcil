@@ -9498,6 +9498,123 @@ fn a_secret_stands_only_where_a_run_protects_it() {
 }
 
 #[test]
+fn play_variable_files_are_inputs_of_the_selected_project() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("play-settings-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    let entry = "project/plays/site.yml";
+    let play = |files: &str| {
+        put(
+            entry,
+            &format!(
+                "- hosts: localhost\n  gather_facts: false\n  vars: {{label: inline-value}}\n  vars_files: {files}\n  tasks:\n    - debug: {{msg: '{{{{ label }}}}'}}\n"
+            ),
+        );
+    };
+    let check = ["check", "--os", "linux", "--project-root", "project", entry];
+    let convert = |output: &str| {
+        let (status, log) = runcil(
+            &dir,
+            &["convert", "--project-root", "project", entry, "-o", output],
+        );
+        let text = fs::read_to_string(dir.join(output).join("site.rcl")).unwrap();
+        (status, log, text)
+    };
+    put("project/plays/base.yml", "label: first-value\n");
+    put("project/data/options.yaml", "label: second-value\n");
+    play("base.yml");
+    assert_eq!(runcil(&dir, &["check", "--os", "linux", entry]).0, 0);
+    let (status, log, source) = convert("single");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("first-value") && !source.contains("inline-value"),
+        "{source}"
+    );
+    play("[base.yml, ../data/options.yaml]");
+    assert_ne!(runcil(&dir, &["convert", entry, "-o", "narrow"]).0, 0);
+    assert_eq!(runcil(&dir, &check).0, 0);
+    let (status, log, source) = convert("ordered");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("second-value") && !source.contains("first-value"),
+        "{source}"
+    );
+    put("project/data/options.yaml", "label: third-value\n");
+    let (status, log, source) = convert("updated");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("third-value") && !source.contains("second-value"),
+        "{source}"
+    );
+    put("project/data/options.yaml", "label: [\n");
+    assert_ne!(runcil(&dir, &check).0, 0);
+    assert_eq!(
+        runcil(&dir, &["check", "--os", "linux", "ordered/site.rcl"]).0,
+        0
+    );
+
+    put("foreign.yml", "label: outside-value\n");
+    put("project/data/example.json", r#"{"label":"from-json"}"#);
+    play("../data/example.json");
+    let (status, log, source) = convert("json");
+    assert_eq!(status, 0, "{log}");
+    assert!(source.contains("from-json"), "{source}");
+    put("project/data/example.txt", "label: outside-value\n");
+    std::os::unix::fs::symlink("../data", dir.join("project/plays/link")).unwrap();
+    std::os::unix::fs::symlink("base.yml", dir.join("project/plays/link.yml")).unwrap();
+    for (i, path) in [
+        "missing.yml",
+        "../../foreign.yml",
+        "../data/example.txt",
+        "link.yml",
+        "link/example.json",
+        "'{{ path }}'",
+        "[[missing.yml, base.yml]]",
+        &dir.join("project/plays/base.yml").display().to_string(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        play(path);
+        let (status, log, source) = convert(&format!("path-{i}"));
+        assert_eq!(status, 1, "{path}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(!format!("{log}{source}").contains("outside-value"));
+        assert_ne!(runcil(&dir, &check).0, 0, "{path}");
+    }
+
+    play("[base.yml, ../data/options.yaml]");
+    for (i, data) in [
+        "label: [",
+        "- not-a-map",
+        "bad-key: sensitive-marker",
+        "label: a\nlabel: b",
+        "label: !vault sensitive-marker",
+        "label: '$ANSIBLE_VAULT;1.1;AES256 sensitive-marker'",
+        "label: {x: 'ENC[sensitive-marker]'}",
+        "label: sensitive-marker\nsops: {}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put("project/data/options.yaml", data);
+        let (status, log, source) = convert(&format!("bad-{i}"));
+        assert_eq!(status, 1, "case {i}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(!source.contains("first-value"));
+        let (status, diagnostic) = runcil(&dir, &check);
+        assert_ne!(status, 0, "case {i}");
+        assert!(!format!("{log}{source}{diagnostic}").contains("sensitive-marker"));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn nested_playbooks_find_roles_in_the_selected_project_only() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nested-roles-{}", std::process::id()));

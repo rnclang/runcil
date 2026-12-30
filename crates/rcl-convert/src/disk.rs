@@ -190,3 +190,37 @@ pub(crate) fn text(path: &Path) -> io::Result<String> {
     String::from_utf8(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is not UTF-8"))
 }
+
+/// Read a literal configuration file relative to the playbook. Without a
+/// selected project the playbook directory is the boundary. Inspect every
+/// component, including any removed by a later parent component.
+pub(crate) fn configuration(dir: &Path, file: &Path) -> Option<String> {
+    use std::path::Component;
+
+    let mut path = canonicalize(&dir.join(".")).ok()?;
+    let root = ROOT
+        .with_borrow(|r| r.as_ref().map(|r| r.dir.clone()))
+        .unwrap_or_else(|| path.clone());
+    if !path.starts_with(&root) || !matches!(file.extension()?.to_str()?, "yml" | "yaml" | "json") {
+        return None;
+    }
+    for part in file.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if path != root => {
+                path.pop();
+            }
+            Component::Normal(name) => {
+                path.push(name);
+                if path.symlink_metadata().ok()?.is_symlink() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !path.is_file() {
+        return None;
+    }
+    text(&relative(&path)).ok()
+}
