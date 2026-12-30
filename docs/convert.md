@@ -748,12 +748,31 @@ step `fail` ends the run. Any other computed name is reported. On `include_tasks
 and `include_role`, `become`, `environment` and `ignore_errors` are reported,
 because Ansible does not give them to the tasks of the file.
 
-`import_playbook` converts the other playbook into scenarios of its own. A
-note says at which place of the order they run. `when`, `vars` and `tags` on it
-are reported, and so are files of `group_vars/` and `host_vars/` next to a
-playbook of another directory. A play that reads a variable which a task of an
-earlier play sets is reported too: Ansible keeps such a variable for the whole
-run, and each scenario has its own.
+Each `import_playbook` can supply a `vars` mapping of literal strings,
+integers and booleans. The values belong to every play reached through
+that import. An outer import takes precedence over an inner one. Both
+override the play's own `vars`, and `vars_files` takes precedence over all
+three. A later sibling starts with its own variables.
+
+```yaml
+- import_playbook: deploy.yml
+  vars: {tier: staging, port: 8080}
+- import_playbook: deploy.yml
+  vars: {tier: live, port: 8081}
+```
+
+Here, if `deploy.yml` has one play, `convert` writes `deploy.rcl` and
+`deploy_2.rcl`. Run them in that order. Running the original entry
+playbook executes both plays in order. With several plays, each imported
+copy gets a separate set of numbered files.
+
+The converter reports computed names and values, encrypted values,
+special Ansible variables, the variable `tags`, and directives such as
+`when` and `tags` on an import. It also reports files of `group_vars/`
+and `host_vars/` next to a playbook of another directory. A play that
+reads a variable which a task of an earlier play sets is reported too.
+Ansible keeps such a variable for the entire run. Each generated scenario
+has its own variables.
 
 ## Sources with a computed name
 

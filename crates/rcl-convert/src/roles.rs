@@ -51,8 +51,10 @@ struct Shared {
     modules: HashMap<PathBuf, Rc<Module>>,
     /// The roles and the files of tasks that are being converted.
     open: Vec<PathBuf>,
-    /// The playbooks that are converted, and the names of their scenarios.
-    playbooks: HashMap<PathBuf, String>,
+    /// A playbook without import variables can reuse its first conversion.
+    playbooks: HashSet<PathBuf>,
+    /// Every generated playbook needs a distinct scenario name.
+    playbook_names: HashSet<String>,
     /// The tags by their symbols.
     tags: HashMap<String, String>,
     /// The variables that the inventories of the input set. The type is that
@@ -495,22 +497,21 @@ impl Project {
         out
     }
 
-    /// The name for the scenarios of the playbook `path`, or `None` if it is
-    /// converted already: two playbooks can import the same one. A name that
-    /// another playbook has gets a number if this one is `imported`.
-    pub fn playbook(&self, path: &Path, name: &str, imported: bool) -> Option<String> {
+    /// Give an import with its own variables a fresh scenario. A later
+    /// import without variables must still get the original defaults.
+    pub fn playbook(&self, path: &Path, name: &str, imported: Option<&Node>) -> Option<String> {
         let mut shared = self.shared.borrow_mut();
-        let key = key(path);
-        if shared.playbooks.contains_key(&key) {
+        let scoped = imported.is_some_and(|node| node.get("vars").is_some());
+        if !scoped && !shared.playbooks.insert(key(path)) {
             return None;
         }
         let mut out = name.to_owned();
         let mut n = 1;
-        while imported && shared.playbooks.values().any(|other| *other == out) {
+        while imported.is_some() && shared.playbook_names.contains(&out) {
             n += 1;
             out = format!("{name}_{n}");
         }
-        shared.playbooks.insert(key, out.clone());
+        shared.playbook_names.insert(out.clone());
         Some(out)
     }
 

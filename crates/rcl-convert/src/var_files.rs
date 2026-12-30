@@ -1,6 +1,6 @@
 //! Plain variable files, resolved in play order before inferring types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::args::Arg;
@@ -24,16 +24,78 @@ fn locate(node: &mut Node, line: usize) -> Option<()> {
                 locate(n, line)?;
             }
         }
-        Kind::Scalar(s)
-            if s.tag.as_deref() == Some("!vault")
-                || s.text.contains("$ANSIBLE_VAULT;")
-                || s.text.contains("ENC[") =>
-        {
-            return None;
-        }
+        Kind::Scalar(s) if protected(s) => return None,
         _ => {}
     }
     Some(())
+}
+
+fn protected(s: &yaml::Scalar) -> bool {
+    matches!(s.tag.as_deref(), Some("!vault" | "!vault-encrypted"))
+        || s.text.contains("$ANSIBLE_VAULT;")
+        || s.text.contains("ENC[")
+}
+
+/// Validate the options of a static playbook import for both readers.
+/// Imported variables are play variables. Ansible treats a variable named
+/// tags as an instruction on this particular directive.
+pub(crate) fn import_options(node: &Node, name: &str) -> Result<(), String> {
+    use crate::value::{self, Scalar};
+    for (key, _) in node.entries().unwrap_or_default() {
+        let key = key.text().unwrap_or_default();
+        if !matches!(key, "import_playbook" | "name" | "vars") {
+            return Err(format!(
+                "{key} on import_playbook is not converted: write it into the playbook {name}"
+            ));
+        }
+    }
+    let Some(vars) = node.get("vars") else {
+        return Ok(());
+    };
+    let supported = vars.entries().is_some_and(|pairs| {
+        pairs.iter().all(|(key, value)| {
+            matches!(value::scalar(key), Some(Scalar::Str(k)) if value::is_name(&k)
+                && k != "tags" && !crate::play::magic(&k))
+                && matches!(
+                    value::scalar(value),
+                    Some(Scalar::Str(_) | Scalar::Int(_) | Scalar::Bool(_))
+                )
+                && value.scalar().is_some_and(|s| !protected(s))
+        })
+    });
+    if !supported {
+        return Err("vars on import_playbook needs a mapping of ordinary variable names to literal text, integers or booleans".into());
+    }
+    Ok(())
+}
+
+/// Apply the outer import after the variables of the inner one or the
+/// play itself, but before vars_files. Do this on a fresh playbook for
+/// each occurrence so variables cannot reach a sibling import.
+pub(crate) fn inherit(play: &mut Node, vars: &Node) -> Result<(), &'static str> {
+    let line = play.line;
+    let Kind::Map(entries) = &mut play.kind else {
+        return Err("a play is a mapping");
+    };
+    let mut incoming = vars.clone();
+    locate(&mut incoming, line).ok_or("cannot import protected play variables")?;
+    let Some((_, own)) = entries.iter_mut().find(|(k, _)| k.text() == Some("vars")) else {
+        entries.push((crate::by_system::scalar(&incoming, "vars"), incoming));
+        return Ok(());
+    };
+    let (Kind::Map(own), Kind::Map(values)) = (&mut own.kind, incoming.kind) else {
+        return Err("vars of a play with import variables must be a mapping");
+    };
+    // Place new bindings before local expressions that may read them.
+    let mut values = values;
+    let names = values
+        .iter()
+        .filter_map(|(k, _)| k.text())
+        .collect::<HashSet<_>>();
+    own.retain(|(k, _)| !k.text().is_some_and(|key| names.contains(key)));
+    values.append(own);
+    *own = values;
+    Ok(())
 }
 
 fn files(play: &Node, dir: &Path) -> Option<Node> {

@@ -1,0 +1,5 @@
+- import_playbook: leaf.yml
+  vars:
+    flavor: inner
+    tier: middle
+    port: 8300

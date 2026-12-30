@@ -1,0 +1,15 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [settings.yml]
+  vars:
+    edition: local
+    flavor: base
+    tier: local
+    port: 8000
+    active: true
+    label: "{{ flavor }} {{ tier }}"
+  tasks:
+    - copy:
+        dest: "{{ out }}/{{ flavor }}"
+        content: "{{ label }} {{ port + 1 }} {{ active }} {{ edition }}\n"
