@@ -725,7 +725,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `to_nice_yaml` | `yaml`. The layout differs, and a note says so. The options for the layout, such as `width`, have no effect |
 | `urlencode` | `escape.url` followed by `replace` to keep `/` in a text. A mapping or list of pairs forms a query in Jinja and is reported here |
 | `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already. Between other quotes, such as `"{{ x \| quote }}"`, it is reported: a shell reads its quotes as a part of the text there |
-| `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
+| `from_json`, `from_yaml` | `json.decode`, `yaml.decode`. A field can be compared with a value or used as a condition. A task condition must return a Boolean. A missing field without a default fails. `default(true)` replaces a missing field and keeps `false` and `null`. `not` tests a value for truth, including empty lists and maps. Using a protected field directly as a condition is reported. |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
 | `x.splitlines()` | `lines` after mapping Python line breaks to line feeds. CRLF counts as one break. A final break adds no empty line. Arguments are reported. |
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |

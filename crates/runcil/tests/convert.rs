@@ -9491,6 +9491,29 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
 }
 
 #[test]
+fn a_decoded_guard_does_not_expose_a_hidden_result() {
+    for (i, guard) in [
+        "doc.flag | default(false)",
+        "not doc.flag",
+        "doc.flag and false",
+        "doc.values[0] or true",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - command: echo marker-sensitive\n      register: probe\n      no_log: true\n    - debug: {{msg: selected}}\n      vars:\n        doc: \"{{{{ probe.stdout | from_json }}}}\"\n      when: {guard}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("decoded-secret-{i}"), &play);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(status, 1, "{guard}: {report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!report.contains("marker-sensitive"));
+        assert!(!scenario.contains("message \"selected\""));
+    }
+}
+
+#[test]
 fn a_link_that_points_nowhere_is_not_replaced() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("convert-link-{}", std::process::id()));

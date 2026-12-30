@@ -1,0 +1,91 @@
+- hosts: localhost
+  name: Apply settings only if the probe requests them
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Read status
+      command:
+        argv:
+          - printf
+          - '%s'
+          - '{"options":{"stale":false},"ready":true,"name":"web","empty":[],"enabled":false,"note":null}'
+      check_mode: false
+      changed_when: false
+      register: probe
+    - name: Record the up-to-date branch
+      copy:
+        dest: "{{ out }}/up-to-date.txt"
+        content: "up-to-date\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.options.stale | default(true) or doc.name != 'web' or not doc.ready
+    - name: Record the missing branch
+      copy:
+        dest: "{{ out }}/missing.txt"
+        content: "missing\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.options.new | default(true)
+    - name: Record the absent-path branch
+      copy:
+        dest: "{{ out }}/absent-path.txt"
+        content: "absent-path\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.extra.flag | default(true)
+    - name: Record the unchanged branch
+      copy:
+        dest: "{{ out }}/unchanged.txt"
+        content: "unchanged\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.enabled | default(true)
+    - name: Record the true branch
+      copy:
+        dest: "{{ out }}/true.txt"
+        content: "true\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.ready and not doc.enabled
+    - name: Record the short branch
+      copy:
+        dest: "{{ out }}/short.txt"
+        content: "short\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.ready or doc.unknown
+    - name: Record the off branch
+      copy:
+        dest: "{{ out }}/off.txt"
+        content: "off\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.enabled and doc.unknown
+    - name: Record the null branch
+      copy:
+        dest: "{{ out }}/null.txt"
+        content: "null\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: not doc.note
+    - name: Record the empty branch
+      copy:
+        dest: "{{ out }}/empty.txt"
+        content: "empty\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: not doc.empty
+    - name: Record the fallback branch
+      copy:
+        dest: "{{ out }}/fallback.txt"
+        content: "fallback\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: doc.note or doc.ready
+    - name: Record the inverted branch
+      copy:
+        dest: "{{ out }}/inverted.txt"
+        content: "inverted\n"
+      vars:
+        doc: "{{ probe.stdout | from_json }}"
+      when: not (doc.name and doc.empty)
