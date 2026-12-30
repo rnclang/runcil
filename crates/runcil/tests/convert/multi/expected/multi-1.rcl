@@ -7,3 +7,9 @@ import "std/apt" as apt
 sudo.package "redis-server":
     title: "Install redis"
     manager: apt.manager
+
+sudo.exec ["apt-mark", "manual", "--", "redis-server"]:
+    title: "Install redis"
+    when: not run.dryRun
+    policy:
+        changedWhen: false

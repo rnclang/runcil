@@ -18,7 +18,7 @@ values:
 
 group "Run the handlers of pre_tasks":
     handler refresh_the_packages:
-        sudo.exec "apt-get update":
+        sudo.apt.refresh:
             title: "Refresh the packages"
 
     steps:
@@ -43,6 +43,12 @@ group "Run the handlers after these steps":
             title: "Install the shop"
             manager: apt.manager
             notify: restart_the_shop_2
+
+        sudo.exec ["apt-mark", "manual", "--", "company-shop"]:
+            title: "Install the shop"
+            when: not run.dryRun
+            policy:
+                changedWhen: false
 
         sudo.file "/etc/systemd/system/shop.service":
             title: "Install the unit"

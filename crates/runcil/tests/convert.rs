@@ -3920,12 +3920,12 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "package \"one\":\n    manager: apt.manager\n    refresh: true\n",
-            "package \"two\":\n    manager: apt.manager\n    refresh: true\n",
-            "package \"three\":\n    manager: apt.manager\n",
-            "package \"four\":\n    manager: apt.manager\n    refresh: valid != 0\n",
+            "apt.refresh:\n    maxAge: 1h\n    policy:\n        changedWhen: false\n\npackage \"one\":\n    manager: apt.manager\n",
+            "apt.refresh:\n    maxAge: 1h\n    policy:\n        changedWhen: false\n\npackage \"two\":\n    manager: apt.manager\n",
+            "package \"three\":\n    manager: apt.manager\n\nexec [\"apt-mark\", \"manual\", \"--\", \"three\"]:\n    when: not run.dryRun\n    policy:\n        changedWhen: false\n\napt.refresh:\n    when: (valid) != 0\n    maxAge: (valid) * 1s\n",
+            "package \"four\":\n    manager: apt.manager\n",
         ],
-        lacks: &[],
+        lacks: &["refresh: true", "apt-get update"],
     },
     Row {
         name: "masked and no_block of systemd",
@@ -6536,8 +6536,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["exec \"apt-get update\""],
-        lacks: &[],
+        has: &["apt.refresh:\n    maxAge: 1m\n"],
+        lacks: &["apt-get update"],
     },
     Row {
         name: "wait_for",
@@ -9407,7 +9407,7 @@ fn apt_get_is_a_backend_choice_and_grants_no_other_permissions() {
         ),
         (
             "apt: {update_cache: true, force_apt_get: yes}",
-            "exec \"apt-get update\"",
+            "apt_2.refresh",
         ),
         ("apt: {name: app, force_apt_get: '{{ choose }}'}", ""),
         ("apt: {upgrade: full, force_apt_get: false}", ""),
@@ -9450,6 +9450,363 @@ fn apt_get_is_a_backend_choice_and_grants_no_other_permissions() {
 }
 
 #[test]
+fn apt_can_remove_unused_dependencies_without_a_package_selection() {
+    for (i, (task, want)) in [
+        ("apt: {autoremove: true}", "apt.removeUnused as cleaned"),
+        (
+            "ansible.builtin.apt: {autoremove: yes, purge: true}",
+            "apt.removeUnused as cleaned:\n    purge: true",
+        ),
+        (
+            "apt: {autoremove: true, purge: false, force_apt_get: yes}",
+            "apt.removeUnused as cleaned",
+        ),
+        ("apt: autoremove=yes", "apt.removeUnused as cleaned"),
+        ("apt: {autoremove: false}", ""),
+        ("apt: {autoremove: true, update_cache: true}", ""),
+        ("apt: {autoremove: true, cache_valid_time: 300}", ""),
+        ("apt: {autoremove: true, force_apt_get: false}", ""),
+        ("apt: {autoremove: true, autoclean: true}", ""),
+        ("apt: {autoremove: true, upgrade: dist}", ""),
+        (
+            "apt: {autoremove: true, allow_change_held_packages: true}",
+            "",
+        ),
+        ("apt: {autoremove: true, allow_downgrade: true}", ""),
+        ("apt: {autoremove: true, force: true}", ""),
+        ("apt: {autoremove: true, mystery: true}", ""),
+        ("apt: {autoremove: '{{ clean }}'}", ""),
+        ("apt: {autoremove: true, purge: '{{ clean }}'}", ""),
+        ("apt: {purge: true}", ""),
+        ("package: {autoremove: true}", ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    clean: true\n  tasks:\n    - {task}\n      register: cleaned\n    - debug: {{msg: 'changed={{{{ cleaned.changed }}}}'}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("autoremove-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(want.is_empty()),
+            "{task}: {report}\n{scenario}"
+        );
+        if want.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(
+                !scenario.contains("apt.removeUnused")
+                    && !scenario.contains("exec \"apt-get")
+                    && scenario.contains("fail \"Not converted:"),
+                "{scenario}"
+            );
+        } else {
+            assert!(scenario.contains(want), "{task}: {scenario}");
+            assert!(
+                !scenario.contains("purge: true") || want.contains("purge: true"),
+                "{scenario}"
+            );
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_removal_uses_the_typed_result_of_a_command() {
+    for (i, (names, options, ok)) in [
+        ("scan.stdout_lines", "purge: true", true),
+        ("scan.stdout_lines", "purge: false", true),
+        ("scan.stdout_lines", "purge: true, force_apt_get: yes", true),
+        ("scan.stdout_lines", "purge: true, autoremove: false", true),
+        ("scan.stdout_lines", "purge: true, autoremove: true", false),
+        ("scan.stdout", "purge: true", false),
+        ("scan.rc", "purge: true", false),
+        ("names", "purge: true", false),
+        ("scan.stdout_lines", "purge: true, force: true", false),
+        (
+            "scan.stdout_lines",
+            "purge: true, update_cache: true",
+            false,
+        ),
+        (
+            "scan.stdout_lines",
+            "purge: true, allow_change_held_packages: true",
+            false,
+        ),
+        (
+            "scan.stdout_lines",
+            "purge: true, allow_downgrade: true",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - command: /usr/bin/printf 'charts-tool\n'
+      changed_when: false
+      check_mode: false
+      register: scan
+    - apt: {{name: '{{{{ {names} }}}}', state: absent, {options}}}
+      when: scan.stdout_lines | length > 0
+      register: removed
+    - debug: {{msg: 'changed={{{{ removed.changed }}}}'}}
+"#
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("remove-lines-{i}"), &play);
+        assert_eq!(code, i32::from(!ok), "{play}: {report}\n{scenario}");
+        if !ok {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("apt.remove"), "{scenario}");
+        } else {
+            assert!(
+                scenario.contains("apt.remove lines(scan.text) as removed")
+                    && scenario.contains("len(lines(scan.text)) > 0"),
+                "{scenario}"
+            );
+            assert_eq!(
+                scenario.contains("purge: true"),
+                options.contains("purge: true"),
+                "{scenario}"
+            );
+            assert!(
+                !scenario.contains("autoremove: true") && !scenario.contains("apt.removeUnused"),
+                "{scenario}"
+            );
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_dist_upgrade_reports_the_inactive_autoclean_request() {
+    for (i, (options, ok, note)) in [
+        (
+            "upgrade: dist, autoclean: true, update_cache: true",
+            true,
+            true,
+        ),
+        ("upgrade: dist, autoclean: false", true, false),
+        (
+            "upgrade: dist, autoclean: yes, force_apt_get: true",
+            true,
+            true,
+        ),
+        ("upgrade: full, autoclean: true", false, false),
+        ("upgrade: safe, autoclean: true", false, false),
+        ("autoclean: true", false, false),
+        ("upgrade: dist, autoclean: '{{ cleanup }}'", false, false),
+        ("upgrade: dist, autoclean: true, force: yes", false, false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{cleanup: true}}\n  tasks:\n    - apt: {{{options}}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("dist-clean-{i}"), &play);
+        assert_eq!(code, i32::from(!ok), "{play}: {report}\n{scenario}");
+        if *ok {
+            assert_eq!(report.contains("before autoclean"), *note, "{report}");
+            assert!(
+                scenario.contains("package.upgrade:")
+                    && scenario.contains("manager: apt.manager")
+                    && scenario.contains("allowRemove: true"),
+                "{scenario}"
+            );
+            assert_eq!(
+                scenario.contains("refresh: true"),
+                options.contains("update_cache: true"),
+                "{scenario}"
+            );
+            assert!(
+                !scenario.contains("apt-get autoclean") && !scenario.contains("apt.removeUnused"),
+                "{scenario}"
+            );
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        } else {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("package.upgrade:"), "{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_refresh_keeps_the_age_and_scope_of_the_index_request() {
+    for (i, (args, required, rejected)) in [
+        ("update_cache: true", "apt.refresh", "maxAge:"),
+        ("update_cache: true, cache_valid_time: 0", "apt.refresh", "maxAge:"),
+        ("update_cache: true, cache_valid_time: 3600", "maxAge: 1h", "apt-get update"),
+        ("update_cache: no, cache_valid_time: 60", "maxAge: 1m", "apt-get update"),
+        ("cache_valid_time: 95", "maxAge: 1m35s", "apt-get update"),
+        ("cache_valid_time: '7200', force_apt_get: true", "maxAge: 2h", "apt-get update"),
+        ("pkg: null, update-cache: yes, cache_valid_time: 1", "maxAge: 1s", "apt-get update"),
+        ("update_cache: true, cache_valid_time: '{{ ttl | int }}'", "* 1s", "apt-get update"),
+        ("update_cache: yes, cache_valid_time: -1", "", ""),
+        ("cache_valid_time: 9999999999", "", ""),
+        ("update_cache: yes, cache_valid_time: future", "", ""),
+        ("cache_valid_time: 0, update_cache: false", "", ""),
+        ("update_cache: false", "", ""),
+        ("update_cache: true, allow_downgrade: true", "", ""),
+        ("update_cache: true, allow_change_held_packages: true", "", ""),
+        ("update_cache: true, force_apt_get: false", "", ""),
+        ("update_cache: true, state: nonsense", "", ""),
+        ("cache_valid_time: 7200, autoremove: true", "", ""),
+        ("update_cache: true, cache_valid_time: 300, autoclean: true", "", ""),
+        ("name: agent, cache_valid_time: 3600", "maxAge: 1h", "refresh: true"),
+        ("name: agent=2, cache_valid_time: 30, allow_downgrade: true", "maxAge: 30s", "refresh: true"),
+        ("name: agent, cache_valid_time: 0", "manager: apt.manager", "apt.refresh"),
+        ("upgrade: dist, update_cache: true, cache_valid_time: 600", "maxAge: 10m", "refresh: true"),
+        ("name: apt, state: present, update_cache: true", "apt.refresh", "refresh: true"),
+        ("name: one=2, cache_valid_time: 0, update_cache: true", "apt.install", "refresh: true"),
+        ("name: one, update_cache: false", "manager: apt.manager", "apt.refresh"),
+        ("name: one, update_cache: \"{{ refresh | bool }}\"", "when:", "refresh: true"),
+        ("name: apt, cache_valid_time: \"{{ ttl | int }}\"", "* 1s", "refresh: true"),
+        ("name: apt, update_cache: true, cache_valid_time: \"{{ ttl | int }}\"", "* 1s", "refresh: true"),
+        ("name: apt, update_cache: \"{{ do_refresh | bool }}\", cache_valid_time: \"{{ ttl | int }}\"", "", ""),
+        ("update_cache: \"{{ do_refresh | bool }}\"", "", ""),
+        ("name: apt, state: absent, purge: true, update_cache: true", "", ""),
+    ].into_iter().enumerate() {
+        let play = format!("- hosts: all\n  gather_facts: false\n  become: yes\n  tasks:\n    - apt: {{{args}}}\n      register: seen\n    - debug: {{msg: 'changed={{{{ seen.changed }}}}'}}\n");
+        let (dir, code, scenario, report) = convert_text(&format!("index-request-{i}"), &play);
+        assert_eq!(code, i32::from(required.is_empty()), "{args}: {report}\n{scenario}");
+        if required.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("sudo.apt.refresh"), "{scenario}");
+        } else {
+            assert!(scenario.contains(required), "{args}: {scenario}");
+            assert!(!scenario.contains(rejected), "{args}: {scenario}");
+            let refresh = rejected != "apt.refresh";
+            assert_eq!(report.contains("/var/lib/apt/runcil-refresh"), refresh, "{args}: {report}");
+            assert_eq!(scenario.matches("sudo.apt.refresh").count(), usize::from(refresh), "{args}: {scenario}");
+            if refresh && (args.starts_with("name:") || args.starts_with("upgrade:")) {
+                let (before, after) = scenario.split_once("sudo.apt.refresh").unwrap();
+                assert!(!before.contains(" as seen"), "{scenario}");
+                let (index, package) = after.split_once("sudo.").unwrap();
+                assert!(index.contains("changedWhen: false"), "{scenario}");
+                assert!(package.contains(" as seen"), "{scenario}");
+            }
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_keeps_the_requested_packages_from_becoming_unused() {
+    for (i, (task, argv)) in [
+        (
+            "apt: {name: worker}",
+            r#"["apt-mark", "manual", "--", "worker"]"#,
+        ),
+        (
+            "apt: {name: worker=1.2}",
+            r#"["apt-mark", "manual", "--", "worker"]"#,
+        ),
+        (
+            "apt: {name: worker, state: latest, update_cache: true}",
+            r#"["apt-mark", "manual", "--", "worker"]"#,
+        ),
+        (
+            "apt: {name: [worker, helper]}",
+            r#"concat(["apt-mark", "manual", "--"], ["worker", "helper"])"#,
+        ),
+        (
+            "apt: {name: 'worker,helper'}",
+            r#"concat(["apt-mark", "manual", "--"], ["worker", "helper"])"#,
+        ),
+        (
+            "apt: {name: '{{ wanted }}'}",
+            r#"concat(["apt-mark", "manual", "--"], wanted)"#,
+        ),
+        ("apt: {name: worker, state: absent}", ""),
+        ("apt: {name: worker, state: absent, purge: true}", ""),
+        ("apt: {upgrade: dist}", ""),
+        ("apt: {name: '*', state: latest}", ""),
+        ("apt: {update_cache: true}", ""),
+        ("package: {name: worker}", ""),
+        ("dnf: {name: worker}", ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{wanted: [worker, helper], enabled: true}}\n  tasks:\n    - {task}\n      when: enabled\n      become: true\n      register: current\n      notify: reload\n    - debug: {{msg: 'changed={{{{ current.changed }}}}'}}\n  handlers:\n    - name: reload\n      debug: {{msg: notified}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("manual-{i}"), &play);
+        assert_eq!(status, 0, "{task}: {report}");
+        if argv.is_empty() {
+            assert!(!scenario.contains("apt-mark"), "{task}: {scenario}");
+        } else {
+            let cmd = format!("sudo.exec {argv}");
+            let (before, after) = scenario
+                .split_once(&cmd)
+                .unwrap_or_else(|| panic!("{task}: {scenario}"));
+            assert!(before.contains(" as current:"), "{scenario}");
+            assert!(before.contains("notify: reload"), "{scenario}");
+            assert!(!after.contains("notify: reload"), "{scenario}");
+            assert!(
+                after.contains("not run.dryRun") && after.contains("enabled"),
+                "{scenario}"
+            );
+            assert!(after.contains("changedWhen: false"), "{scenario}");
+            assert_eq!(scenario.matches("apt-mark").count(), 1);
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{task}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_index_preconditions_cannot_be_bypassed() {
+    for (i, policy) in [
+        "check_mode: true",
+        "check_mode: false",
+        "ignore_errors: true",
+        "failed_when: false",
+        "failed_when: result.rc == 2",
+        "retries: 3",
+        "until: result.changed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - apt: {{name: worker, cache_valid_time: 300}}\n      register: result\n      {policy}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("index-policy-{i}"), &play);
+        assert_eq!(code, 1, "{policy}: {report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(
+            !scenario.contains("apt.refresh") && !scenario.contains("package \""),
+            "{scenario}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_permissions_and_selections_remain_separate() {
     for (i, (task, want)) in [
         ("apt: {name: handbook=2}", "apt.install \"handbook\":\n    version: \"2\""),
@@ -9471,7 +9828,7 @@ fn apt_permissions_and_selections_remain_separate() {
         ),
         (
             "apt: {name: handbook=2, state: present, update_cache: true}",
-            "apt.install \"handbook\":\n    version: \"2\"\n    refresh: true",
+            "apt.refresh:\n    policy:\n        changedWhen: false\n\napt.install \"handbook\":\n    version: \"2\"",
         ),
         (
             "dpkg_selections: {name: handbook, selection: hold}",
@@ -12873,6 +13230,49 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
         assert!(host.contains(&format!("address: {address}")), "{output}");
     }
     assert!(!output.contains("encrypted_payload"), "{output}");
+}
+
+#[test]
+fn apt_removal_keeps_its_literal_selectors() {
+    for (i,(task,want)) in [
+        ("apt: {name: 'atlas-*', state: absent}", "apt.remove [\"atlas-*\"]"),
+        ("ansible.builtin.apt: {pkg: ['abc-*-lib', 'abc-tool'], state: absent, purge: true, autoremove: true}", "apt.remove [\"abc-*-lib\", \"abc-tool\"]:\n    purge: true\n    autoremove: true"),
+        ("apt: {package: 'lib.a, atlas+', state: absent, purge: yes}", "apt.remove [\"lib.a\", \"atlas+\"]:\n    purge: true"),
+        ("apt: {name: 'atlas-tool', state: absent, autoremove: yes}", "autoremove: true"),
+        ("apt: {name: ['atlas-*'], state: absent, autoremove: false, purge: false}", "apt.remove [\"atlas-*\"]"),
+        ("apt: {name: 'atlas-*', state: present}", ""),
+        ("apt: {name: 'atlas-*', state: absent, update_cache: true}", ""),
+        ("apt: {name: 'atlas-*', state: absent, force: true}", ""),
+        ("apt: {name: 'atlas-*', state: absent, purge: '{{ option }}'}", ""),
+        ("apt: {name: 'atlas*', state: absent}", ""),
+        ("apt: {name: '*', state: absent, purge: true}", ""),
+        ("apt: {name: ['atlas-*', '*-lib'], state: absent}", ""),
+        ("apt: {name: ['atlas-*', '{{ user_input }}'], state: absent}", ""),
+        ("apt: {name: 'atlas-*-*', state: absent}", ""),
+        ("apt: {name: 'atlas-?:i386', state: absent, purge: true}", ""),
+        ("apt: {name: '--help', state: absent, purge: true}", ""),
+        ("apt: {name: [], state: absent, autoremove: true}", ""),
+        ("apt: {name: 'atlas=2', state: absent, purge: true}", ""),
+        ("apt: {name: '{{ names }}', state: absent, purge: true}", ""),
+        ("apt: {name: 'atlas-*', state: absent, allow_change_held_packages: true}", ""),
+        ("apt: {name: 'atlas-*', state: absent, unknown: true}", ""),
+        ("package: {name: 'atlas-*', state: absent}", ""),
+    ].iter().enumerate() {
+        let play=format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("remove-{i}"),&play);
+        assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
+        if want.is_empty() {
+            assert!(report.contains("not converted:"),"{report}");
+            assert!(!scenario.contains("apt.remove ")&&!scenario.contains("apt-get"),"{scenario}");
+        } else {
+            assert!(scenario.contains(want),"{task}: {scenario}");
+            for entry in ["a.yml","out/a.rcl"] {
+                let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
+                assert_eq!(code,0,"{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]

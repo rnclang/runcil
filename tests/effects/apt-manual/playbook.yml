@@ -1,0 +1,30 @@
+- name: Keep explicitly requested packages installed
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Keep a dependency even after its consumer disappears
+      apt: {name: handbook-core, state: present}
+      register: current
+      notify: unexpected
+
+    - name: Keep an already held version without permission to upgrade it
+      apt: {name: "handbook-fonts=1"}
+      register: fixed
+      notify: unexpected
+
+    - name: Request a list including an already manual package
+      apt: {name: [handbook-lang, handbook-core], state: present}
+      register: bundle
+      notify: unexpected
+
+    - name: Leave a different automatic dependency alone
+      apt: {name: handbook-extra, state: latest}
+      when: false
+
+    - name: No version or package change
+      fail: {msg: unexpected version change}
+      when: current.changed or fixed.changed or bundle.changed
+
+  handlers:
+    - name: unexpected
+      fail: {msg: marking a package as manual must not notify a handler}

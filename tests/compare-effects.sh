@@ -26,6 +26,7 @@
 #                 program bin/NAME of the case runs after the note
 #   setup.sh      prepares each machine before the first run
 #   preview.sh    optional local preview assertions for each side before application
+#   after.sh      optional assertions after each snapshot, given the side and run
 #   times         paths whose modification time counts
 #   www           files that a server on 127.0.0.1:8080 of the machine has. A
 #                 request is a call, such as `GET /tool 200`
@@ -222,6 +223,9 @@ perform() {
             $docker exec "$container" /effects/run.sh "$tool" "$run"
         fi
         $docker exec "$container" /effects/snapshot.sh "$run"
+        if [ -f "$case/after.sh" ]; then
+            $docker exec "$container" timeout -k 5 60 sh -eu /effects/case/after.sh "$1" "$run" </dev/null
+        fi
     done
     $docker cp "$container:/effects/state" "$out/$1" >/dev/null
     if [ "$system" = ssh ]; then

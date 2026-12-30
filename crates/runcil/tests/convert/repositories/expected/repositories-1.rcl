@@ -17,10 +17,20 @@ sudo.apt.repository "https://download.docker.com/linux/ubuntu":
     components: ["stable"]
     arch: "amd64"
 
+sudo.apt.refresh:
+    title: "Install Docker"
+    policy:
+        changedWhen: false
+
 sudo.package "docker-ce":
     title: "Install Docker"
     manager: apt.manager
-    refresh: true
+
+sudo.exec ["apt-mark", "manual", "--", "docker-ce"]:
+    title: "Install Docker"
+    when: not run.dryRun
+    policy:
+        changedWhen: false
 
 sudo.net.download "https://github.com/docker/compose/releases/download/v2.29.1/docker-compose-linux-x86_64":
     title: "Fetch compose"

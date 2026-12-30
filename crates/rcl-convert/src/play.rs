@@ -2104,6 +2104,17 @@ impl<'a> Play<'a> {
         let never_fails = never_fails(node);
         let allow = never_fails.then_some("true").or(inh.ignore_errors);
         let tolerated = allow.is_some();
+        if ops.iter().any(|op| op.required)
+            && (tolerated
+                || node.get("failed_when").is_some()
+                || node.get("until").is_some()
+                || node.get("retries").is_some()
+                || node.get("check_mode").is_some())
+        {
+            return Err(
+                "a task with required steps cannot override failures, retries or check mode".into(),
+            );
+        }
         if let Some(condition) = allow {
             policy.push(Prop::expr("allowFail", condition));
         }
@@ -2143,9 +2154,14 @@ impl<'a> Play<'a> {
         let register = node
             .get("register")
             .map(|r| r.text().unwrap_or_default().to_owned());
-        let kind = ops
-            .last()
-            .map_or(typed::Kind::Other, |op| kind_of(&op.step.head));
+        // A task can need a check before the operation or a follow-up
+        // after it. Only the operation supplies the task's result.
+        let result = ops
+            .iter()
+            .rposition(|op| !op.looks)
+            .map_or(ops.len(), |i| i + 1);
+        let last = ops[..result].last();
+        let kind = last.map_or(typed::Kind::Other, |op| kind_of(&op.step.head));
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
         self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
@@ -2175,7 +2191,7 @@ impl<'a> Play<'a> {
             }
             let c = self.result_cond(u, register.as_deref(), kind, line)?;
             // The status that the request expects is its own judgment.
-            let status = ops.last().and_then(|op| op.step.get("expect"));
+            let status = last.and_then(|op| op.step.get("expect"));
             let expected = status.map(|status| format!("result.statusCode == {status}"));
             let judged = register
                 .as_deref()
@@ -2194,7 +2210,7 @@ impl<'a> Play<'a> {
             let f = Arg::of(f);
             let c = self.result_cond(&f, register.as_deref(), kind, line)?;
             policy.push(Prop::expr("failedWhen", c.code));
-            let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+            let exec = last.is_some_and(|op| op.step.head == "exec");
             if exec && !fails_without_program(&f, register.as_deref().unwrap_or_default()) {
                 let text = if tolerated {
                     FAILED_WITHOUT_PROGRAM
@@ -2205,7 +2221,7 @@ impl<'a> Play<'a> {
             }
         }
         self.st.result_changed = None;
-        let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+        let exec = last.is_some_and(|op| op.step.head == "exec");
         if exec
             && tolerated
             && (register.is_some() || !notify.is_empty())
@@ -2225,7 +2241,6 @@ impl<'a> Play<'a> {
                 "a changed item notifies the handlers here even if another item fails, and in Ansible only a loop without a failed item does".to_owned(),
             );
         }
-        let count = ops.len();
         let mut others = Vec::new();
         let last_alias = register
             .as_ref()
@@ -2241,6 +2256,7 @@ impl<'a> Play<'a> {
                 changed: own_changed,
                 counts,
                 looks,
+                required: _,
                 policy: own_policy,
             } = op;
             let when = match own {
@@ -2372,7 +2388,7 @@ impl<'a> Play<'a> {
             if !inh.hook && !grouped {
                 step.tags = inh.own_tags();
             }
-            if i + 1 < count
+            if i + 1 < result
                 && counts
                 && let Some(name) = &register
             {
@@ -2380,7 +2396,7 @@ impl<'a> Play<'a> {
                 others.push(alias.clone());
                 step.alias = Some(alias);
             }
-            if i + 1 == count
+            if i + 1 == result
                 && let Some(name) = &register
                 && let Some(alias) = last_alias.clone()
             {
@@ -2423,7 +2439,7 @@ impl<'a> Play<'a> {
             if step.head == "fs.stat"
                 && each.is_none()
                 && let Some(name) = &register
-                && i + 1 == count
+                && i + 1 == result
             {
                 let extra = self.linux_stat(&step, name, line)?;
                 items.push(Item::Step(step));

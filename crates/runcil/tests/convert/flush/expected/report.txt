@@ -1,2 +1,3 @@
 flush.yml:9: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 flush.yml:54: note: if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them
+flush.yml:62: note: apt.refresh records each update attempt in /var/lib/apt/runcil-refresh on the managed machine. Preview only reads this file. A failed mirror stops the update.

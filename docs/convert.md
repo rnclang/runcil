@@ -250,8 +250,8 @@ case where the converter first makes a separate task for each file.
 | Module | Runcil | Options |
 |---|---|---|
 | `dpkg_selections` | `apt.hold` or `apt.unhold` | For one literal name with an optional architecture, `selection: hold` holds the installed package and `selection: install` releases the hold without installing anything. Other selections require manual conversion. To keep the new version after an upgrade, place a hold after the installation |
-| `apt` with `name=version` | `apt.install` | One exact version in state `present` or `installed`. The two literal Booleans `allow_change_held_packages` and `allow_downgrade` map independently to `allowChangeHeld` and `allowDowngrade`. Both default to false, including when neither option appears in the task. Each permission covers the APT transaction, including dependencies. With a dot or a plus sign in the name, the operation checks the exact package and version in the cache before installation. Use `update_cache` to request `refresh`. Other uses of these permission options require manual conversion |
-| `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`, `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern, a file, a URL and a group of packages are reported, and so is an empty list in the task. `apt` with only `update_cache` becomes `exec "apt-get update"`, and that of `pacman` `exec "pacman --sync --refresh"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
+| `apt` with `name=version` | `apt.install` | One exact version in state `present` or `installed`. The two literal Booleans `allow_change_held_packages` and `allow_downgrade` map independently to `allowChangeHeld` and `allowDowngrade`. Both default to false, including when neither option appears in the task. Each permission covers the APT transaction, including dependencies. With a dot or a plus sign in the name, the operation checks the exact package and version in the cache before installation. An index request runs before the installation. Other uses of these permission options require manual conversion |
+| `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` (see [APT index updates and removals](#apt-index-updates-and-removals)), `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern outside the supported APT removals, a file, a URL and a group of packages are reported, and so is an empty list in the task. An update alone becomes `apt.refresh` for `apt` and `exec "pacman --sync --refresh"` for `pacman`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. With `daemon_reload: true`, `systemd.reload` of `std/systemd` runs first. A Boolean expression such as `"{{ unit is changed }}"` guards only that reload. The service step still runs when the unit is unchanged. A literal `masked` adds `systemd.mask`. The step sets or removes the persistent mask before the service checks whether the unit is enabled or running. A mask together with a request to start or enable the unit is reported, as are `scope` other than `system` and `daemon_reexec`. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks` and `trim_blocks`, here or in a first line `#jinja2:` of the template, change how the converter reads the template. The other options of that line, such as `variable_start_string`, are reported. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
 | `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. `remote_src` is reported |
@@ -303,6 +303,59 @@ On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
 Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
 fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
 directory that BusyBox creates has the mode `2755`.
+
+### APT index updates and removals
+
+Explicitly requesting an APT package can change whether it survives
+`autoremove`, even when its installed version already matches. After a
+successful named install or upgrade the converter runs `apt-mark manual`
+on exactly those names in the same session. As in Ansible this does not
+change the registered result or notify handlers. It leaves holds in place
+and never runs in preview. An absent package request, a whole-system
+upgrade and a generic `package` task do not add this step. The managed host
+needs `apt-mark` for named APT installs. Tasks that override failures,
+retries or check mode across required steps need manual conversion.
+
+A standalone `update_cache: true` becomes `apt.refresh`. A positive
+`cache_valid_time` in seconds implies an update even with `update_cache: false`.
+For example, 3600 becomes `maxAge: 1h`. Zero only requests an update when
+`update_cache` does. A computed age must have an unambiguous update condition
+and fit a nonnegative Runcil duration.
+
+A named package can already be current when an update is due. The converter
+therefore puts the requested index check before the package operation. Only
+the package result determines its registered change and notifications. An
+unconditional refresh on `package.upgrade` already runs before planning. A
+positive age limit on an upgrade uses a separate check. The converter reports
+a limit after a repository change, a selection that may be empty with a
+separate refresh, and failure handling or retries that could allow the
+transaction to continue after the check failed. A task that needs the two
+steps also rejects a per-task `check_mode` override. It cannot safely run
+a real update during a preview or just one of the two steps.
+
+**Additional file on the managed machine.** Each conversion that uses
+`apt.refresh` prints a note. An actual update writes a private record at
+`/var/lib/apt/runcil-refresh` before contacting the mirrors and records success
+only after a usable index is available. A failed mirror stops the operation
+even if APT could use a partial result. The next check retries a pending
+update. A successful response without changed lists still satisfies a later
+age check. Preview reads the index and any existing record without writing
+either. The operation requires GNU file and date utilities, `flock`, and
+APT with `--error-on=any` on the managed machine.
+
+For `state: absent` or `removed`, a literal `purge` or `autoremove` option or a
+supported wildcard selects `apt.remove`. The two options are independent and
+default to false. Use ordinary package names or a fixed prefix ending in
+`-*` with an optional literal suffix. A computed list of strings, including
+the output lines of a command, is checked by the operation before removal.
+An empty computed list skips the operation. The converter rejects
+`autoremove: true` on such a list and rejects an index update combined with
+these removals.
+
+An explicit `autoremove: true` without names or an index request becomes
+`apt.removeUnused`. It can purge residual configuration only when requested.
+For `upgrade: dist` with `autoclean: true`, Ansible returns after the upgrade.
+The converter reports that behavior and emits no extra cache cleanup.
 
 ### Secrets
 

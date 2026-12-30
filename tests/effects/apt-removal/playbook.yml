@@ -1,0 +1,14 @@
+- name: Remove old development packages and their unused dependencies
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Purge the old builds and the standalone tool
+      ansible.builtin.apt:
+        name:
+          - shelf-*-dev
+          - shelf-v1-dev
+          - reader.aux-*
+          - atlas-tool
+        state: absent
+        purge: true
+        autoremove: true

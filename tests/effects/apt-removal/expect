@@ -1,0 +1,11 @@
+1 succeeds
+1 removes /etc/shelf-v1-dev.conf
+1 removes /etc/shelf-v2-dev.conf
+1 removes /etc/reader.aux-v1.conf
+1 removes /etc/atlas-tool.conf
+1 removes /etc/atlas-helper.conf
+1 keeps /etc/shelf-v2-doc.conf
+1 keeps /etc/readerxaux-v1.conf
+2 succeeds
+2 keeps /etc/shelf-v2-doc.conf
+2 keeps /etc/readerxaux-v1.conf
