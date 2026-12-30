@@ -268,6 +268,20 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
 
+      - name: Verify the TLS files made by a playbook and its exported program
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          bin="$PWD/target/debug/runcil"
+          out=$(mktemp -d "$RUNNER_TEMP/tls.XXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          cd tests/tls
+          "$bin" convert playbook.yml -o "$out/generated"
+          "$bin" build -o "$out/direct" playbook.yml
+          "$bin" build -o "$out/exported" "$out/generated/playbook.rcl"
+          sh check.sh "$out/direct"
+          sh check.sh "$out/exported"
+
       - name: Check, run and build with a transitive package offline
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"

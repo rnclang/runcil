@@ -1,0 +1,35 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Create the server key
+      community.crypto.openssl_privatekey:
+        path: "{{ key_path }}"
+        owner: "{{ account }}"
+        group: "{{ team }}"
+        mode: "0600"
+      when: enabled
+    - name: Ask for one DNS name
+      community.crypto.openssl_csr:
+        path: "{{ request_path }}"
+        privatekey_path: "{{ key_path }}"
+        common_name: "{{ hostname }}"
+        owner: "{{ account }}"
+        group: "{{ team }}"
+        mode: "0640"
+      when: enabled
+    - name: Issue the server certificate
+      community.crypto.x509_certificate:
+        path: "{{ cert_path }}"
+        privatekey_path: "{{ key_path }}"
+        csr_path: "{{ request_path }}"
+        provider: selfsigned
+        selfsigned_not_after: "+90d"
+        owner: "{{ account }}"
+        group: "{{ team }}"
+        mode: "0644"
+      when: enabled
+      notify: reload
+  handlers:
+    - name: reload
+      shell: "echo reload >> {{ event_path | quote }}"

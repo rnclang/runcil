@@ -12815,6 +12815,60 @@ fn inventory_references_do_not_expand_unknown_or_secret_values() {
 }
 
 #[test]
+fn local_tls_tasks_require_safe_paths_modes_and_lifetimes() {
+    for (i,(task,want)) in [
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", "tls.privateKey \"/etc/server.key\":"),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', type: RSA, size: 4096}", "mode: 0o600"),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example'}", "commonName: \"node.example\""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", "tls.selfSigned \"/etc/cert\":"),
+        ("x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+3650d'}", "days: 3650"),
+        ("other.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", ""),
+        ("ansible.builtin.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0644'}", ""),
+        ("community.crypto.openssl_privatekey: {path: relative.pem, mode: '0600'}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', force: true}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', state: absent}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', type: ECC}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', size: 2048}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', regenerate: always}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', passphrase: DO_NOT_COPY}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', return_content: true}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example', subject_alt_name: ['DNS:node.invalid']}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/server.key, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example'}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_content: DO_NOT_COPY, common_name: 'node.example'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: ownca, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/cert, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/server.key, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d', privatekey_passphrase: DO_NOT_COPY}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d', ignore_timestamps: false}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+0d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '-1d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+1h'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '++7d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+36501d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '20300101000000Z'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '{{ period }}'}", ""),
+    ].iter().enumerate() {
+        let play=format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("tls-files-{i}"),&play);
+        assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
+        assert!(!scenario.contains("DO_NOT_COPY") && !report.contains("DO_NOT_COPY"));
+        if want.is_empty() {
+            assert!(report.contains("not converted:"),"{report}");
+            assert!(!scenario.contains("\ntls."),"{scenario}");
+        } else {
+            assert!(scenario.contains(want),"{task}: {scenario}");
+            for entry in ["a.yml","out/a.rcl"] {
+                let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
+                assert_eq!(code,0,"{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn literal_words_do_not_defer_role_variables() {
     for (i, (vars, tasks, expected)) in [
         (
