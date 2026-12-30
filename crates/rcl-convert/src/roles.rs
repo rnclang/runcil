@@ -27,6 +27,7 @@ use crate::{Conversion, Error, Line, Origin};
 #[derive(Default)]
 pub struct Project {
     shared: RefCell<Shared>,
+    pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
 }
 
 /// The file that makes the output directory a project.
@@ -223,6 +224,9 @@ impl Project {
     pub fn load_tasks(&self, path: &Path, dirs: &[PathBuf]) -> Option<(Input, Node)> {
         let (input, mut node) = self.load(path)?;
         self.spread(&mut node, path, dirs);
+        if let Some(inputs) = self.sops.borrow().as_ref() {
+            inputs.expand(&mut node);
+        }
         Some((input, node))
     }
 
@@ -1671,8 +1675,15 @@ impl Play<'_> {
     fn vaulted(&mut self, name: &str, line: usize) -> Binding {
         let b = self.secret(name, line);
         let seen = self.project.shared.borrow().vaulted.contains_key(name);
-        let why = match self.project.sealed() {
-            Some(files) if !seen => {
+        let sops = self
+            .project
+            .sops
+            .borrow()
+            .as_ref()
+            .and_then(|i| i.sources.get(name).cloned());
+        let why = match (sops, self.project.sealed()) {
+            (Some(source), _) => format!("supply the field {source} of the SOPS input"),
+            (None, Some(files)) if !seen => {
                 format!("it can be a value of {files}, which is under a vault")
             }
             _ => "the inventory has it under a vault".to_owned(),
@@ -1700,8 +1711,17 @@ impl Play<'_> {
     /// Declares a secret of the file.
     pub(crate) fn secret(&mut self, name: &str, line: usize) -> Binding {
         let ident = self.param_name(name, line);
+        let doc = self
+            .project
+            .sops
+            .borrow()
+            .as_ref()
+            .and_then(|i| i.sources.get(name))
+            .map(|field| format!("Supply SOPS field {field}."))
+            .into_iter()
+            .collect::<Vec<_>>();
         self.st.file.params.push(Param {
-            doc: Vec::new(),
+            doc: doc.clone(),
             name: ident.clone(),
             ty: "string".into(),
             default: None,
@@ -1719,7 +1739,7 @@ impl Play<'_> {
             computed: false,
             given: Given::default(),
             give: Give::Secret,
-            doc: Vec::new(),
+            doc,
         });
         let binding = Binding::secret(ident);
         self.st.scopes[0].insert(name.to_owned(), binding.clone());

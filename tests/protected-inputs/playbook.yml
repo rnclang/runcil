@@ -1,0 +1,10 @@
+- name: Write service credentials
+  hosts: all
+  connection: local
+  gather_facts: false
+  pre_tasks:
+    - name: Load protected settings
+      community.sops.load_vars:
+        file: settings.sops.yml
+  roles:
+    - client

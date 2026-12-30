@@ -33,6 +33,7 @@ mod plays;
 mod results;
 mod roles;
 mod sets;
+mod sops;
 mod source;
 mod sources;
 mod system_vars;
@@ -260,7 +261,7 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         if inventories.is_empty() {
             variable_files(&project, path);
         }
-        playbook(&project, path, text, false)?;
+        playbook(&project, path, text, false, paths.len() == 1)?;
     }
     // One module serves a file and all that include it. The types of its
     // parameters come from the values there, so these go first.
@@ -627,7 +628,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
         }
         let shown = path.to_string_lossy().into_owned();
         let text = disk::text(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
-        return playbook(project, &path, &text, true);
+        return playbook(project, &path, &text, true, false);
     }
     project.report(&mut vec![line]);
     Ok(())
@@ -645,7 +646,7 @@ struct Playbook {
 }
 
 impl Playbook {
-    fn read(project: &Project, path: &Path, text: &str) -> Result<Playbook, Error> {
+    fn read(project: &Project, path: &Path, text: &str, sole: bool) -> Result<Playbook, Error> {
         let shown = path.to_string_lossy().into_owned();
         project.read(&shown);
         let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
@@ -662,6 +663,9 @@ impl Playbook {
         let dir = path.parent().unwrap_or(Path::new("."));
         for play in &mut plays {
             var_files::resolve(play, dir);
+        }
+        if sole && let [play] = plays.as_mut_slice() {
+            sops::prepare(project, play, dir);
         }
         Ok(Playbook {
             dir: dir.to_owned(),
@@ -707,7 +711,13 @@ impl Playbook {
 
 /// Converts one playbook, the text of the file `path`. `imported` says that
 /// another playbook names it.
-fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Result<(), Error> {
+fn playbook(
+    project: &Project,
+    path: &Path,
+    text: &str,
+    imported: bool,
+    sole: bool,
+) -> Result<(), Error> {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -718,7 +728,7 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     if !imported {
         project.begins();
     }
-    let input = Playbook::read(project, path, text)?;
+    let input = Playbook::read(project, path, text, sole)?;
     let count = input.plays.iter().filter(|p| !imports(p)).count();
     let mut number = 0;
     for (i, node) in input.plays.iter().enumerate() {

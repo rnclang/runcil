@@ -278,6 +278,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/check-decoded.sh "$PWD/target/debug/runcil"
 
+      - name: Check protected inputs and their file effects without a decryptor
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          python3 -B tests/check-protected-inputs.py "$PWD/target/debug/runcil"
+
       - name: Run a program that was built before
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"

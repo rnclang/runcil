@@ -1,0 +1,23 @@
+- name: Client material
+  copy:
+    dest: "{{ out }}/{{ item.key }}.client"
+    content: "{{ item.value.client }}"
+    mode: '0600'
+  loop: "{{ agents | dict2items }}"
+  no_log: true
+  notify: reload
+- name: Issuer material
+  ansible.builtin.copy:
+    dest: "{{ out }}/{{ item.key }}.issuer"
+    content: "{{ item.value.issuer }}"
+    mode: '0640'
+  loop: "{{ agents | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  notify: reload
+- name: Registry credential
+  template:
+    src: service.j2
+    dest: "{{ out }}/service"
+    mode: '0600'
+  notify: reload
