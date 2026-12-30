@@ -1,0 +1,32 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Write unit
+      copy:
+        dest: /etc/systemd/system/weather.service
+        content: "[Unit]\nDescription=Weather\n"
+      register: unit
+
+    - name: Write override
+      copy:
+        dest: /etc/systemd/system/weather.service.d/override.conf
+        content: "[Service]\nRestart=always\n"
+      register: override
+
+    - name: Apply either change before starting
+      ansible.builtin.systemd_service:
+        name: weather.service
+        daemon_reload: "{{ unit is changed or override is changed }}"
+        state: started
+        enabled: true
+
+    - name: Reload with no service name
+      systemd:
+        daemon-reload: "{{ unit is changed }}"
+
+    - name: Gate the whole task
+      systemd:
+        daemon_reload: "{{ override is changed }}"
+        name: weather
+        state: stopped
+      when: unit is changed

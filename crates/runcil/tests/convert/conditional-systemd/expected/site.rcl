@@ -1,0 +1,39 @@
+## A play of site.yml
+##
+## Converted from site.yml:1. Ansible ran the play on the hosts localhost.
+
+import "std/systemd" as systemd
+
+file "/etc/systemd/system/weather.service" as unit:
+    title: "Write unit"
+    content: |
+        [Unit]
+        Description=Weather
+
+file "/etc/systemd/system/weather.service.d/override.conf" as override:
+    title: "Write override"
+    content: |
+        [Service]
+        Restart=always
+
+systemd.reload:
+    title: "Apply either change before starting"
+    when: unit.changed == true or override.changed == true
+
+service "weather.service":
+    title: "Apply either change before starting"
+    state: "started"
+    enabled: true
+
+systemd.reload:
+    title: "Reload with no service name"
+    when: unit.changed == true
+
+systemd.reload:
+    title: "Gate the whole task"
+    when: unit.changed == true and override.changed == true
+
+service "weather":
+    title: "Gate the whole task"
+    when: unit.changed == true
+    state: "stopped"

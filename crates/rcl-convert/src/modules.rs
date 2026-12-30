@@ -878,7 +878,10 @@ fn service(
         "systemd" => args.get(&["name", "service", "unit"]),
         _ => args.get(&["name"]),
     };
-    let reload = opt_bool(p, args, &["daemon_reload", "daemon-reload"], line)? == Some(true);
+    let reload = args
+        .get(&["daemon_reload", "daemon-reload"])
+        .map(|arg| p.bool_value(&arg, line))
+        .transpose()?;
     if module == "systemd"
         && opt_bool(p, args, &["daemon_reexec", "daemon-reexec"], line)? == Some(true)
     {
@@ -905,9 +908,13 @@ fn service(
         }
     }
     let mut ops = Vec::new();
-    if reload {
+    if let Some(guard) = reload.filter(|value| value.code != "false") {
         let alias = p.import("std/systemd");
-        ops.push(Op::host(Step::new(&format!("{alias}.reload"), None)));
+        let mut op = Op::host(Step::new(&format!("{alias}.reload"), None));
+        if guard.code != "true" {
+            op.when = Some(guard);
+        }
+        ops.push(op);
     }
     let Some(name) = name else {
         if args.has(&["state", "enabled"]) {

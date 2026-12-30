@@ -10,6 +10,7 @@
         src: app.service
         dest: /etc/systemd/system/app.service
         mode: "0644"
+      register: written_unit
       notify: restart app
 
     - name: Start the service
@@ -17,7 +18,7 @@
         name: app
         state: started
         enabled: true
-        daemon_reload: true
+        daemon_reload: "{{ written_unit is changed }}"
 
     - name: Write the configuration
       copy:
