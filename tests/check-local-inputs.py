@@ -97,6 +97,36 @@ def check(binary, work):
     assert "ENC[AES" not in program
     run(binary, "check", "--os", "linux", pair / "playbook.rcl")
 
+    # A role may declare the only public input in an embedded Params record.
+    # A play variable still has precedence over this inventory value.
+    role = base / "roles/web"
+    for subdir in ["defaults", "tasks"]:
+        (role / subdir).mkdir(parents=True)
+    (role / "defaults/main.yml").write_text("port: 80\n")
+    (role / "tasks/main.yml").write_text('- debug:\n    msg: "port={{ port }}"\n')
+    host.write_text(inventory + "      port: 8080\n")
+    for pos, (selector, overrides, port) in enumerate([
+        ("builder", "", 8080), ("[builder]", "", 8080),
+        ("[all]", "  vars: {port: 8081}\n", 8081),
+    ]):
+        play.write_text(f"- hosts: {selector}\n  gather_facts: false\n{overrides}  roles: [web]\n")
+        dest = work / f"role-{pos}"
+        run(binary, "convert", host, play, "-o", dest)
+        values = (dest / keys).read_text()
+        if overrides:
+            assert "port:" not in values
+        else:
+            assert "embed web.Params" in (dest / "site.rcl").read_text()
+            assert "port: 8080" in values
+        expected = f"port={port}".encode()
+        assert expected in run("ansible-playbook", "-i", host, play)
+        assert expected in run(binary, "run", dest / "site.rcl", "--args-file", dest / keys)
+    host.write_text(inventory + "      labels: [{'True': yes, '01': value}]\n")
+    run(binary, "convert", host, "-o", work / "string-keys")
+    labels = (work / "string-keys" / keys).read_text()
+    assert '"True": true' in labels and '"01": value' in labels
+    host.write_text(inventory)
+
     # An INI inventory and host_vars take the same route.
     (base / "local.ini").write_text("[workers]\nbuilder ansible_connection=local count=4\n")
     sub = base / "host_vars"
@@ -109,6 +139,9 @@ def check(binary, work):
     assert entire == (all_values / keys).read_text()
     for i, content in enumerate([
         original.replace("hosts: builder", "hosts: elsewhere"),
+        original.replace("hosts: builder", "hosts: []"),
+        original.replace("hosts: builder", "hosts: [builder, elsewhere]"),
+        original.replace("hosts: builder", "hosts: ['{{ target }}']"),
         original.replace("hosts: builder", "hosts: builder\n  connection: ssh"),
         original + "\n- hosts: builder\n  tasks: []\n",
     ]):
@@ -121,6 +154,8 @@ def check(binary, work):
         inventory + "      ansible_host: elsewhere\n",
         inventory + "      ansible_user: remote\n",
         inventory + "      ansible_password: EXCLUDE\n",
+        inventory + "      labels: [{true: a, 'True': b}]\n",
+        inventory + "      labels: {nested: [{10: EXCLUDE}]}\n",
         inventory + "      extra: '{{ missing }}'\n",
         inventory + "      token: !vault |\n        EXCLUDE\n",
         inventory + "      token: 'ENC[AES256_GCM,data:EXCLUDE]'\n",

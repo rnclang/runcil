@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Key, plain_words};
 use crate::over::{self, Given};
-use crate::roles::Project;
+use crate::roles::{Give, Project};
 use crate::source;
 use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
@@ -148,10 +148,14 @@ impl Local {
         let matches_host =
             |target: &str| target == self.host || target == "all" || self.groups.contains(target);
         let hosts = play.get("hosts").map(Arg::of);
-        if !hosts
-            .as_ref()
-            .and_then(Arg::literal_text)
-            .is_some_and(matches_host)
+        let target = match hosts.as_ref() {
+            Some(Arg::List(items)) => match items.as_slice() {
+                [only] => only.literal_text(),
+                _ => None,
+            },
+            other => other.and_then(Arg::literal_text),
+        };
+        if !target.is_some_and(matches_host)
             || play
                 .get("connection")
                 .is_some_and(|c| c.text() != Some("local"))
@@ -181,14 +185,17 @@ impl Local {
                 let Some(value) = self.values.get(&take.name) else {
                     continue;
                 };
-                let Some(param) = param else { continue };
-                if param.secret {
+                if take.give == Give::Secret || param.as_ref().is_some_and(|p| p.secret) {
                     return Err(Error::new(format!(
                         "the local host cannot supply {} as a public argument",
                         take.name
                     )));
                 }
-                values.insert(param.name.clone(), value.clone());
+                // An embedded role contributes its public fields directly to
+                // the scenario's Params, without a separate declaration.
+                if matches!(take.give, Give::Value | Give::Omitted) {
+                    values.insert(take.ident.clone(), value.clone());
+                }
             }
         } else {
             for (name, value) in &self.values {
@@ -1545,13 +1552,14 @@ fn data(e: &crate::jinja::Expr) -> Option<Arg> {
 
 /// An external secret source can leave an envelope in an ordinary YAML
 /// string. Do not copy these strings into a public argument file.
+/// Reject non-string keys too. They cannot round-trip in an argument map.
 fn protected(a: &Arg) -> bool {
     let envelope = |s: &str| s.contains("ENC[AES256_GCM,") || s.contains("$ANSIBLE_VAULT;");
     match a {
         Arg::List(items) => items.iter().any(protected),
         Arg::Map(entries) => entries
             .iter()
-            .any(|(k, v)| envelope(&k.text) || protected(v)),
+            .any(|(k, v)| !k.string || envelope(&k.text) || protected(v)),
         Arg::Scalar { .. } => a.literal_text().is_some_and(envelope),
     }
 }
@@ -1592,11 +1600,7 @@ fn inline(a: &Arg, text: bool) -> String {
             let entries: Vec<String> = entries
                 .iter()
                 .map(|(k, v)| {
-                    let key = if crate::value::is_name(&k.text) {
-                        k.text.clone()
-                    } else {
-                        quoted(&k.text)
-                    };
+                    let key = quoted(&k.text);
                     format!("{key}: {}", inline(v, false))
                 })
                 .collect();
