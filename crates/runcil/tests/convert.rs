@@ -9681,6 +9681,40 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn urlencode_keeps_text_paths_separate_from_query_parameters() {
+    let source = r#"- hosts: all
+  vars:
+    release: 'dir/a+b ?'
+  tasks:
+    - debug: {msg: "{{ release | urlencode }}"}
+"#;
+    let (dir, status, scenario, report) = convert_text("url-path", source);
+    assert_eq!(status, 0, "{report}");
+    assert!(scenario.contains("escape.url("), "{scenario}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, output) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{output}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    for value in ["{key: x}", "[[key, x]]", "[x, y]"] {
+        let input = source.replace("'dir/a+b ?'", value);
+        let (dir, status, _, report) = convert_text("url-query", &input);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{report}");
+    }
+    let hidden = source
+        .replace(
+            "    - debug",
+            "    - command: echo sentinel\n      no_log: true\n      register: result\n    - debug",
+        )
+        .replace("release |", "result.stdout |");
+    let (dir, status, _, report) = convert_text("url-hidden", &hidden);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(status, 1, "{report}");
+    assert!(!report.contains("sentinel"), "{report}");
+}
+
+#[test]
 fn a_long_path_does_not_exhaust_the_nesting_limit() {
     let parts = ["part"; 64].join(", ");
     let play = format!(
