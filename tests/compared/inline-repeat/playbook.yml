@@ -26,3 +26,22 @@
         dest: "{{ out }}/outside"
         content: "start:{{ token }}[{% for token in colors if token == 'absent' %}{{ token }}{% endfor %}]{{ token }}:end"
         mode: "0600"
+    - name: The inner default name hides the current task item
+      ansible.builtin.copy:
+        dest: "{{ out }}/default-{{ item }}"
+        content: "x{% for item in ['a', 'b'] %}{{ item }}{% endfor %}/{{ item }}"
+        mode: "0600"
+      loop: [outer]
+    - name: The inner custom name hides the current task item
+      ansible.builtin.copy:
+        dest: "{{ out }}/custom-{{ result }}"
+        content: "x{% for result in ['a', 'b'] %}{{ result }}{% endfor %}/{{ result }}"
+        mode: "0600"
+      loop: [outer]
+      loop_control:
+        loop_var: result
+    - name: Skip an empty literal
+      ansible.builtin.copy:
+        dest: "{{ out }}/empty"
+        content: "left{% for n in [] %}{{ n }}{% endfor %}right"
+        mode: "0600"

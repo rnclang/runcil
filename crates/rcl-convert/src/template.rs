@@ -516,9 +516,11 @@ impl Play<'_> {
         if let Some(render) = self.st.render.as_mut() {
             render.locals.pop();
             render.names.remove(&own);
-        } else {
+        } else if name == crate::lists::ELEMENT {
             self.st.used.remove(&own);
         }
+        // Keep a comprehension name reserved in the scenario. A later
+        // insertion can declare a parameter even after this scope ends.
         out
     }
 
@@ -705,6 +707,11 @@ impl Play<'_> {
                     at,
                 } => {
                     self.at(*at);
+                    // An empty literal contributes no text. Its elements have
+                    // no type and its body and condition are never evaluated.
+                    if matches!(list, Expr::List(values) if values.is_empty()) {
+                        continue;
+                    }
                     let names = (name.as_str(), key.as_ref());
                     let items = self.comprehension(names, list, test.as_ref(), body, line)?;
                     out.push(Part::Code(string_code(

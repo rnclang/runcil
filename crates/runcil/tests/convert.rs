@@ -9335,6 +9335,61 @@ fn command_arguments_can_come_from_a_list_expression() {
 }
 
 #[test]
+fn an_inline_loop_has_its_own_scope() {
+    for (i, (text, control)) in [
+        ("x{% for n in [] %}{{ n }}{% endfor %}y", ""),
+        ("x{% for n in ['a', 'b'] %}{{ n }}{% endfor %}{{ n }}", ""),
+        (
+            "x{% for item in ['a', 'b'] %}{{ item }}{% endfor %}/{{ item }}",
+            "      loop: [outer]\n",
+        ),
+        (
+            "x{% for result in ['a', 'b'] %}{{ result }}{% endfor %}/{{ result }}",
+            "      loop: [outer]\n      loop_control: {loop_var: result}\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: /tmp/labels\n        content: \"{text}\"\n{control}"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("inline-scope-{i}"), &play);
+        assert_eq!(status, 0, "{text}: {report}\n{scenario}");
+        if i == 0 {
+            assert!(scenario.contains("content: \"xy\""), "{scenario}");
+        }
+        if !control.is_empty() {
+            let outer = scenario
+                .split_once("each: ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            let inner = scenario
+                .split_once(" for ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            assert_ne!(inner, outer, "{scenario}");
+            assert!(
+                scenario.contains(&format!("join([{inner} for {inner} in ")),
+                "{scenario}"
+            );
+            assert!(scenario.contains(&format!("/${outer}")), "{scenario}");
+        }
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(code, 0, "{entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
     for (i, (text, accepted)) in [
         (
