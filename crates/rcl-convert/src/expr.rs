@@ -905,6 +905,15 @@ impl Play<'_> {
             ty = ty.closed();
         }
         let secret = values.iter().any(|v| v.secret);
+        // Once a list is built, its individual words lose their parts. Carry
+        // the alternatives supplied by parameters and loops into its element.
+        if ty == Ty::Str {
+            for item in &mut values {
+                if item.parts.is_some() {
+                    item.given.texts = crate::options::shown_texts(item);
+                }
+            }
+        }
         let given = Given::list(values.iter().map(|v| &v.given));
         let long = codes.iter().map(|c| c.len() + 2).sum::<usize>() > 90;
         let several = codes.len() > 1 && matches!(ty, Ty::Record(_));

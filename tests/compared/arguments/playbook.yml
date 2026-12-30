@@ -1,0 +1,17 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    program: /usr/bin
+    extras: ["--color", "blue green"]
+  tasks:
+    - name: Record the boundaries of each argument
+      command:
+        argv: >-
+          {{ [program ~ '/printf', '<%s>', '', 'two words', "a'b", '*']
+             + (extras if style == 'long' else []) }}
+      register: written
+    - name: Save the result
+      copy:
+        dest: "{{ out }}/arguments"
+        content: "{{ written.stdout }}"

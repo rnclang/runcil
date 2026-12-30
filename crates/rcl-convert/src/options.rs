@@ -460,7 +460,7 @@ fn wrapped(words: &[String]) -> String {
 /// The texts of a value that the input gives, with U+0000 in the place of
 /// what it does not give. A value with several parts has each text of a part
 /// in its place, one part at a time.
-fn shown_texts(t: &Typed) -> Vec<String> {
+pub(crate) fn shown_texts(t: &Typed) -> Vec<String> {
     if let Some(known) = &t.known {
         return vec![known.clone()];
     }
