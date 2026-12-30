@@ -19,6 +19,7 @@ mod flush;
 mod inventory;
 mod jinja;
 mod line;
+mod linux_stat;
 mod listeners;
 mod lists;
 mod local;

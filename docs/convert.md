@@ -245,7 +245,7 @@ case where the converter first makes a separate task for each file.
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
 | `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body`, `body_format` (`raw` or `json`), `headers` (a mapping with literal names and text values, which may use secrets), `url_username`, `url_password`. With `body_format: json`, a string goes through as written. Other supported data becomes JSON. When the body reads a string parameter of a role, pass a plain YAML string to that role. The converter reports a different type before turning it into text. Spacing and escapes can differ. Use literal string keys in mappings. A JSON request gets `Content-Type: application/json` unless the task sets that header |
-| `stat` | `fs.stat` | `path` |
+| `stat` | `fs.stat` | `path`. A read of `issock`, `uid` or `gid` also needs GNU `stat` on the target. For an existing path, one `exec.read` gets its file type, numeric owner and group and four-digit mode. Like `fs.stat`, it examines a final symbolic link itself. A task policy on this combination is reported |
 | `slurp` | `fs.read` | `src` |
 | `debug` | `message` | `msg`, `var`. The result of a command shows its output, a list and a mapping their JSON |
 | `fail` | `fail` | `msg` |
@@ -827,6 +827,7 @@ keep their order, because the input gives the keys.
 | `r.rc` | `r.exitCode` |
 | `r.stat.exists` | `r.output has value` |
 | `r.stat.isdir`, `isreg`, `islnk` | `r.output.kind == "directory"`, `"file"`, `"link"` |
+| `r.stat.issock`, `r.stat.uid`, `r.stat.gid` | Linux socket test and numeric ownership. Guard ownership with `r.stat.exists` or a successful socket test. A missing path gives false for `r.stat.issock \| default(false)`. With these fields, mode is the four-digit text returned by the same call |
 | `r.stat.size`, `r.stat.mode == "0644"` | `r.output.size`, `r.output.permissions == 0o644`, after a test of `exists` |
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |

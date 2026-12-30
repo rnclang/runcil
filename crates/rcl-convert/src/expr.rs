@@ -1342,6 +1342,9 @@ impl Play<'_> {
             ..exists
         };
         let known = self.is_known(&output);
+        if let Some(value) = self.linux_field(&r.code, name, &exists, known)? {
+            return Ok(value);
+        }
         let kind = match name {
             "exists" => return Ok(if known { Typed::bool(true) } else { exists }),
             "isdir" => "directory",

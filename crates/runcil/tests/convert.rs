@@ -9949,6 +9949,60 @@ fn many_path_choices_still_expose_relative_names() {
 }
 
 #[test]
+fn stat_reads_linux_fields_only_for_the_requested_result() {
+    for (i, (test, ok, linux)) in [
+        ("probe.stat.issock | default(false)", true, true),
+        ("probe.stat.exists and probe.stat.uid == 12", true, true),
+        (
+            "probe.stat.issock and probe.stat.gid == 15 and probe.stat.mode == '0660'",
+            true,
+            true,
+        ),
+        (
+            "probe.stat.exists and probe.stat.mode == '0600'",
+            true,
+            false,
+        ),
+        ("probe.stat.exists and probe.stat.isdir", true, false),
+        ("probe.stat.uid == 12", false, true),
+        ("probe.stat.gid == 12", false, true),
+        ("probe.stat.checksum == '1234'", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - stat: {{ path: /srv/first }}
+      register: other
+    - stat: {{ path: /srv/second }}
+      register: probe
+    - assert:
+        that:
+          - other.stat.exists
+          - {test}
+"#
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("linux-stat-{i}"), &play);
+        assert_eq!(code, if ok { 0 } else { 1 }, "{test}: {report}");
+        assert_eq!(
+            scenario.matches("exec.read").count(),
+            usize::from(linux),
+            "{scenario}"
+        );
+        if linux {
+            assert!(scenario.contains("probe.output.path"), "{scenario}");
+            assert!(report.contains("GNU stat"), "{report}");
+        }
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{test}: {log}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn the_values_of_a_role_map_can_be_records() {
     for (i, keyword) in ["loop: '{{ apps | dict2items }}'", "with_dict: '{{ apps }}'"]
         .iter()

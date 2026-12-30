@@ -582,6 +582,11 @@ jobs:
           ./greet-merged --name World > merged.out 2> /dev/null
           cmp run.out merged.out
 
+      - name: Check socket metadata and guard conditions
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-socket.sh "$PWD/target/debug/runcil"
+
       - name: Programs run every kind of step
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
