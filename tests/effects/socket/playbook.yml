@@ -1,0 +1,23 @@
+- name: Verify the service endpoint
+  hosts: all
+  gather_facts: false
+  vars:
+    maintenance: false
+    clients: 0
+  tasks:
+    - name: Check access
+      when: not maintenance
+      block:
+        - name: Read the endpoint metadata
+          ansible.builtin.stat:
+            path: /srv/endpoint.sock
+            get_checksum: false
+          register: endpoint
+
+        - name: Require a socket with restricted access
+          ansible.builtin.assert:
+            that:
+              - endpoint.stat.issock | default(false)
+              - endpoint.stat.uid == 0
+              - endpoint.stat.gid == clients
+              - endpoint.stat.mode == '0660'

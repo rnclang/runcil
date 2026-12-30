@@ -187,6 +187,8 @@ pub struct State {
     /// The results of the tasks with `no_log`: every field of theirs is a
     /// secret.
     pub(crate) private: HashSet<String>,
+    /// Additional metadata keyed by the scoped alias of fs.stat.
+    pub(crate) stat_details: HashMap<String, String>,
     /// The condition that is converted belongs to `assert`.
     pub(crate) asserting: bool,
     /// The template that is being converted.
@@ -2286,7 +2288,17 @@ impl<'a> Play<'a> {
                 }
                 step.alias = Some(alias);
             }
-            items.push(Item::Step(step));
+            if step.head == "fs.stat"
+                && each.is_none()
+                && let Some(name) = &register
+                && i + 1 == count
+            {
+                let extra = self.linux_stat(&step, name, line)?;
+                items.push(Item::Step(step));
+                items.extend(extra);
+            } else {
+                items.push(Item::Step(step));
+            }
         }
         if let Some(each) = each.filter(|_| grouped) {
             let place = format!("Loop at {}:{line}", self.input.path);
