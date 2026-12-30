@@ -10102,6 +10102,14 @@ fn guarded_dictionary_loops_skip_only_the_missing_input() {
 
 #[test]
 fn the_controller_directory_is_a_portable_input() {
+    struct Converted(PathBuf);
+
+    impl Drop for Converted {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     let source = r#"- hosts: all
   vars:
     parent_path: "{{ playbook_dir | dirname }}"
@@ -10114,6 +10122,8 @@ fn the_controller_directory_is_a_portable_input() {
     let mut previous = None;
     for name in ["entry", "some other entry"] {
         let (dir, status, scenario, report) = convert_text(name, source);
+        let converted = Converted(dir);
+        let dir = &converted.0;
         assert_eq!(status, 0, "{report}\n{scenario}");
         assert_eq!(
             scenario.matches("param playbook_dir: string\n").count(),
@@ -10127,7 +10137,7 @@ fn the_controller_directory_is_a_portable_input() {
         }
         previous = Some(scenario);
         for entry in ["a.yml", "out/a.rcl"] {
-            let (exit, output) = runcil(&dir, &["check", "--os", "linux", entry]);
+            let (exit, output) = runcil(dir, &["check", "--os", "linux", entry]);
             assert_eq!(exit, 0, "{output}");
         }
     }
