@@ -1491,6 +1491,9 @@ impl Play<'_> {
     }
 
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        if let Some(value) = self.capture_or(base, index, line)? {
+            return Ok(value);
+        }
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {
             return Ok(t);
@@ -2125,13 +2128,71 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// A capture without a match is None in Ansible. Here the caller
+    /// provides the missing list, so the resulting text has a fixed type.
+    fn capture_or(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        line: usize,
+    ) -> Result<Option<Typed>, Reason> {
+        let Expr::Or(left, right) = base else {
+            return Ok(None);
+        };
+        let Expr::Filter(text, name, args) = left.as_ref() else {
+            return Ok(None);
+        };
+        if name != "regex_search" || !matches!(index, Expr::Int(0)) || !args.named.is_empty() {
+            return Ok(None);
+        }
+        let [pattern, Expr::Str(group)] = args.list.as_slice() else {
+            return Ok(None);
+        };
+        let Expr::List(items) = right.as_ref() else {
+            return Ok(None);
+        };
+        let [Expr::Str(fallback)] = items.as_slice() else {
+            return Ok(None);
+        };
+        let (p, groups) = self.pattern(pattern, line, false)?;
+        let n = group
+            .strip_prefix('\\')
+            .filter(|s| {
+                s.len() <= 2 && !s.starts_with('0') && s.bytes().all(|c| c.is_ascii_digit())
+            })
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n <= groups)
+            .ok_or("regex_search needs a numbered capture in the pattern")?;
+        // Runcil gives an empty string for a group that did not participate.
+        // Python gives None. Do not lose that difference behind a fallback.
+        if ["|", ")?", ")*", "){0"]
+            .iter()
+            .any(|token| p.contains(token))
+        {
+            return Err("regex_search with a capture that can be skipped is not converted".into());
+        }
+        let t = self.string_arg(text, line)?;
+        let missing = format!("{}{}", r#""", "#.repeat(n), source::string(fallback));
+        let code = format!(
+            "(regex.find({}, {}) ?? [{missing}])[{n}]",
+            t.code,
+            source::string(&p)
+        );
+        Ok(Some(Typed::new(code, Ty::Str, level::ATOM)))
+    }
+
     /// A pattern of Python as one of Runcil, and the number of its groups.
-    fn pattern(&mut self, e: &Expr, line: usize) -> Result<(String, usize), Reason> {
+    fn pattern(
+        &mut self,
+        e: &Expr,
+        line: usize,
+        multiline: bool,
+    ) -> Result<(String, usize), Reason> {
         let Expr::Str(s) = e else {
             return Err("a computed regular expression is not converted".into());
         };
         let out = checked_pattern(s)?;
-        if s.replace("\\\\", "").replace("\\$", "").contains('$') {
+        if !multiline && s.replace("\\\\", "").replace("\\$", "").contains('$') {
             self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
         }
         let plain = s.replace("\\\\", "");
@@ -2148,10 +2209,11 @@ impl Play<'_> {
     /// start for `match`.
     fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
         let mut any_case = false;
+        let mut multiline = false;
         for (option, value) in &args.named {
             match (option.as_str(), value) {
                 ("ignorecase", Expr::Bool(on)) => any_case = *on,
-                ("multiline", Expr::Bool(false)) => {}
+                ("multiline", Expr::Bool(on)) if !*on || name != "match" => multiline = *on,
                 _ => return Err(format!("{option} of the test {name} is not converted")),
             }
         }
@@ -2159,7 +2221,7 @@ impl Play<'_> {
             return Err(unknown(format!("the test {name} with these arguments")));
         };
         let t = self.string_arg(a, line)?;
-        let (p, _) = self.pattern(p, line)?;
+        let (p, _) = self.pattern(p, line, multiline)?;
         // Flags stand in front of everything else.
         let own = p.strip_prefix("(?").and_then(|r| r.split_once(')'));
         let own = own.filter(|(f, _)| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic()));
@@ -2169,6 +2231,9 @@ impl Play<'_> {
         }
         if any_case && !flags.contains('i') {
             flags.push('i');
+        }
+        if multiline && !flags.contains('m') {
+            flags.push('m');
         }
         if !flags.is_empty() {
             flags = format!("(?{flags})");
@@ -2684,7 +2749,7 @@ impl Play<'_> {
             }
             ("regex_replace", 1 | 2) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, groups) = self.pattern(&args.list[0], line)?;
+                let (pattern, groups) = self.pattern(&args.list[0], line, false)?;
                 let start = pattern.starts_with('^') && !pattern.contains('|');
                 let ends_empty = !start && crate::modules::found(&pattern, "");
                 let new = match args.list.get(1) {
@@ -2712,7 +2777,7 @@ impl Play<'_> {
             }
             ("regex_search", 1) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, _) = self.pattern(&args.list[0], line)?;
+                let (pattern, _) = self.pattern(&args.list[0], line, false)?;
                 let pattern = source::string(&pattern);
                 if want == Some(&Ty::Bool) {
                     return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);

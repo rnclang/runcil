@@ -1,0 +1,23 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: A status between other lines
+      command:
+        argv: [printf, "opening\nstatus OK\nlabel=blue\nclosing\n"]
+      register: report
+      changed_when: report.stdout is search('^status (ok|updated)$', multiline=True, ignorecase=True)
+
+    - name: Save the change and a captured field
+      copy:
+        dest: "{{ out }}/report"
+        content: |
+          {{ 'updated' if report.changed else 'kept' }}
+          {{ ((report.stdout | regex_search('label=(\S+)', '\1')) or ['unknown'])[0] if report.rc == 0 else '' }}
+          {{ ((report.stdout | regex_search('id=(\S+)', '\1')) or ['unknown'])[0] }}
+          {{ 'yes' if report.stdout is regex('^closing$', multiline=true) else 'no' }}
+          {{ 'yes' if report.stdout is search('^opening$', multiline=false) else 'no' }}
+          {{ 'yes' if report.stdout is search('^status', multiline=true, ignorecase=false) else 'no' }}
+          {{ ((report.stdout | regex_search('(label)=(\S+)', '\2')) or ['missing'])[0] }}
+          {{ ((report.stdout | regex_search('(key)=(\S+)', '\2')) or ['missing'])[0] }}
+          {{ 'yes' if report.stdout is search('(?m)^status', multiline=true) else 'no' }}
