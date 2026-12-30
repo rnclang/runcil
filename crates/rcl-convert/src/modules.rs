@@ -2638,7 +2638,10 @@ fn assert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Rea
             if matches!(text, Arg::List(_)) {
                 return Err("a list in fail_msg is not converted: write one text".into());
             }
-            vec![(public(p.text_of(&text, line)?, "a message")?, when)]
+            vec![(
+                public(p.assertion_message(&text, line)?, "a message")?,
+                when,
+            )]
         }
         None => wrong
             .into_iter()

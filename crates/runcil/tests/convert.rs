@@ -2752,6 +2752,56 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "only an assertion message shows the strings in a list",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {choices: [stable, canary], numbers: [1, 2]}
+  tasks:
+    - assert: {that: channel in choices, fail_msg: "Try {{ choices }}."}
+    - assert: {that: channel in choices, msg: "Empty {{ [] }}."}
+    - assert: {that: channel in choices, fail_msg: "No {{ numbers }}."}
+    - command: "print {{ choices }}"
+    - copy: {dest: /srv/message, content: "Try {{ choices }}."}
+    - assert: {that: channel in choices, fail_msg: "{{ choices }}"}
+    - assert: {that: channel in choices, fail_msg: [one, two]}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "fail \"Try ",
+            "for choice in choices",
+            "fail \"Empty [].\"",
+            "a.yml:6: not converted:",
+            "a.yml:7: not converted:",
+            "a.yml:8: not converted:",
+            "a.yml:9: not converted:",
+            "a.yml:10: not converted:",
+        ],
+        lacks: &["a.yml:4: not converted:", "a.yml:5: not converted:"],
+    },
+    Row {
+        name: "an assertion cannot print a list made from hidden output",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - command: read-values
+      no_log: true
+      register: result
+    - assert: {that: enabled, fail_msg: "Items {{ result.stdout_lines }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: a secret in a message",
+            "sensitive: true",
+        ],
+        lacks: &["fail \"Items ", "json(choice)", "result_var.lines"],
+    },
+    Row {
         name: "assertions that are reported",
         files: &[(
             "a.yml",

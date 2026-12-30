@@ -302,6 +302,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Check failure messages with lists in both forms of a playbook
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          python3 -B tests/check-assert-choices.py "$PWD/target/debug/runcil"
+
       - name: Check the task user without changing privileges
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
