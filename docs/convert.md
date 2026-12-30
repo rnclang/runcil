@@ -727,9 +727,19 @@ Ansible runs a role once in a play for the same variables. The converter leaves
 the second entry out. It cannot leave out a role that two other roles depend on,
 and writes a note.
 
+A literal `tasks_from` on `import_role` or `include_role` selects a file under
+the role's `tasks/` directory. For example, `tasks_from: setup/network` tries
+`tasks/setup/network` first, then the same path with `.yml`, `.yaml`, or
+`.json`, in that order. The selected file runs with the defaults, variables,
+dependencies, handlers and file search paths of its role. Different entries
+of a role can be called in the same play. A missing file, a computed selector,
+a path with a link, an empty component, `.` or `..`, and a cycle are reported.
+A named entry with role argument validation or an explicit `public`,
+`allow_duplicates` or `rolespec_validate` option is also reported.
+
 `ignore_errors` and `environment` on a role are reported, and so are
-`tasks_from` with another file than `main`, `apply` with anything but the tags
-of the include, a role with a computed name, and a directory such as
+`apply` with anything but the tags of the include, a role with a computed
+name, and a directory such as
 `defaults/main/`. The plugins and the modules of a role are Python and are not
 read.
 
