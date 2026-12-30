@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-cache"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "sha2",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-check"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-conformance",
  "rcl-contract",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-conformance"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rcl-check",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-contract"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-spec",
  "saphyr-parser",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-convert"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-fmt",
  "rcl-value",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-diag"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-spec",
  "saphyr-parser",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-fmt"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-conformance",
  "rcl-diag",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-fold"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
  "rcl-plan",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-lint"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-check",
  "rcl-contract",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-llvm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-check",
  "rcl-conformance",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-plan"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
  "serde",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-project"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rcl-check",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-syntax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-conformance",
  "rcl-diag",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-toolchain"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rustls",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "runcil"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rcgen",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-spec",
  "rcl-toolchain",

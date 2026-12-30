@@ -39,10 +39,13 @@ scenario.
 
 ## Install
 
-[Install](docs/install.md) describes the archives of a
-[release](https://github.com/rnclang/runcil/releases). Until the first one is
-there, the [installer](install-runcil.sh) builds `runcil` and what it needs
-from source, for your user, on macOS or Linux:
+For a [CLI release](https://github.com/rnclang/runcil/releases) tagged
+`v<version>`, choose the full archive for your system. Follow the
+[installation guide](docs/install.md) to verify it and run a first scenario.
+A release tagged `kit-<version>` contains compiler tools only.
+
+To install from source on macOS or Linux, run the
+[installer](install-runcil.sh) as your own user:
 
 ```sh
 curl -fL https://raw.githubusercontent.com/rnclang/runcil/master/install-runcil.sh -o install-runcil.sh

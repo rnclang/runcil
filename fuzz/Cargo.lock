@@ -159,7 +159,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rcl-check"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-contract",
  "rcl-diag",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-contract"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-spec",
  "saphyr-parser",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-diag"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-spec",
  "saphyr-parser",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-fmt"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
  "rcl-syntax",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-fold"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
  "rcl-plan",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-plan"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
  "serde",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "rcl-syntax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rcl-diag",
 ]

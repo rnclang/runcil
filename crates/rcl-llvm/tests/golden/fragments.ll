@@ -182,7 +182,7 @@ declare void @rcl_v_unknown(ptr)
 @s.3 = private unnamed_addr constant [6 x i8] c"first\0A"
 @s.4 = private unnamed_addr constant [5 x i8] c"last\0A"
 @s.5 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.6 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.6 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @fragments.0 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, i64 }] [
   { i64, ptr, i64, i64, i64 } { i64 1, ptr @s.2, i64 2, i64 1, i64 0 }

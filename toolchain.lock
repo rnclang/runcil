@@ -1,1 +1,15 @@
 # The packs and kits of this runcil. Written by `cargo xtask lock`.
+runtime v0.1.0
+packs https://github.com/rnclang/runtime/releases/download/v0.1.0
+pack d8d17981a3e62e400d18f6eebc143c7b59e4431f27b0707e77f14a851fb754fc pack-darwin-amd64.tar.zst
+pack 787c87279f72bd0a6613ba1eba32b70504f1cc74b67131eaf2ebacdf64da1b0c pack-darwin-arm64.tar.zst
+pack 15dd59782770e6a994315f4ceeb458451d852fdd65fd442014bc1f8fd2d0c9a6 pack-linux-amd64-gnu.tar.zst
+pack 4d8d1bd6036dc25f956f3d14b9e40bbf3308485b689ce0ca23e65de2a15ab028 pack-linux-amd64.tar.zst
+pack 38797ade3dd26575eb59ae48c0421d361860752580a1076eac53c3bbf3023882 pack-linux-arm64-gnu.tar.zst
+pack 48e96d82e3c441b0f00ad725dc9cf49404440390dcd2b94731657fbd213fb51b pack-linux-arm64.tar.zst
+rust 1.101.0
+kits https://github.com/rnclang/runcil/releases/download/kit-1.101.0
+kit bff2696bb2f4fc047e10bbf950373b757971255e9c61f9cd000240d49de9b497 kit-aarch64-apple-darwin.tar.zst
+kit 3f4cd1f2f5053bfe71803702c287892226c238abe69a4b6cf8820f58af0eaf1a kit-aarch64-unknown-linux-gnu.tar.zst
+kit 24606bf20ca9ed51783b4b7868faeb4f077f3699b5b0ec88ebaf1543c67fcf88 kit-x86_64-apple-darwin.tar.zst
+kit 0547bd3b4e988a687020d75d5351f46d42d1c03b79f23b97b6b6ab725811b951 kit-x86_64-unknown-linux-gnu.tar.zst
