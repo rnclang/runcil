@@ -1,0 +1,9 @@
+artifacts:
+  - name: index
+    dest: /srv/release-index
+    mode: "0640"
+    digest: ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b
+  - name: program
+    dest: /srv/release-program
+    mode: "0755"
+    digest: bf664cf84f00f6ed76164c8457fdeaf8e4dee547226e9ffcf8274e2d2246fed9

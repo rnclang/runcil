@@ -3040,6 +3040,63 @@ fn file_of_url(url: &Arg) -> Option<String> {
     (plain && path).then(|| name.to_owned())
 }
 
+/// A direct field of the current loop item. Plain words alone would not
+/// prove that every possible value is in the permission or checksum set.
+fn download_field(
+    p: &mut Play<'_>,
+    value: &Arg,
+    prefix: &str,
+    line: usize,
+) -> Result<Option<Typed>, Reason> {
+    let Some((name, _)) = &p.st.item else {
+        return Ok(None);
+    };
+    let Some(Scalar::Template(template)) = value.scalar() else {
+        return Ok(None);
+    };
+    let Some(text) = template.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    let Ok(pieces) = jinja::pieces(text) else {
+        return Ok(None);
+    };
+    let [jinja::Piece::Insert(e @ jinja::Expr::Attr(base, _))] = pieces.as_slice() else {
+        return Ok(None);
+    };
+    if !matches!(base.as_ref(), jinja::Expr::Name(n) if n==name) {
+        return Ok(None);
+    }
+    let field = p.expr(e, None, line)?.present()?;
+    if field.ty != Ty::Str {
+        return Ok(None);
+    }
+    if field.secret || !field.given.only_literals() {
+        return Err(
+            "a download mode or digest from a loop needs a fixed list of public strings".into(),
+        );
+    }
+    Ok(Some(field))
+}
+
+fn download_checksum(p: &mut Play<'_>, value: &Arg, line: usize) -> Result<String, Reason> {
+    let valid = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    let why = "only a checksum sha256:<digest> is converted";
+    if let Some(field) = download_field(p, value, "sha256:", line)? {
+        if !field.given.texts.iter().all(|s| valid(s)) {
+            return Err(why.into());
+        }
+        return Ok(format!("lower({})", field.code));
+    }
+    let raw = value
+        .literal_text()
+        .ok_or("a checksum that is not literal is not converted")?;
+    let digest = raw
+        .strip_prefix("sha256:")
+        .filter(|d| valid(d))
+        .ok_or(why)?;
+    Ok(source::string(&digest.to_ascii_lowercase()))
+}
+
 fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let from = args.get(&["url"]);
     let url = address(p, args, line)?;
@@ -3058,18 +3115,16 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
     let mut step = Step::new("net.download", Some(url));
     step.prop("to", dest.clone());
     if let Some(a) = args.get(&["mode"]) {
-        let v = p.mode(&a, line)?;
+        let v = if let Some(field) = download_field(p, &a, "", line)? {
+            let table = crate::options::mode_table("get_url", field.given.texts)?;
+            format!("{table}[{}]", field.code)
+        } else {
+            p.mode(&a, line)?
+        };
         step.prop("mode", v);
     }
     if let Some(c) = args.get(&["checksum"]) {
-        let c = c
-            .literal_text()
-            .ok_or("a checksum that is not literal is not converted")?;
-        let digest = c
-            .strip_prefix("sha256:")
-            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or("only a checksum sha256:<digest> is converted")?;
-        step.prop("sha256", source::string(&digest.to_ascii_lowercase()));
+        step.prop("sha256", download_checksum(p, &c, line)?);
     }
     optional_string(
         p,

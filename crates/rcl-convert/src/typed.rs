@@ -281,6 +281,9 @@ pub struct Given {
     /// The value has no other text: nobody gives another one in a run, and a
     /// text that is not in the list is one plain word.
     pub all: bool,
+    /// All alternatives come from literal texts. A word with no specified
+    /// value cannot serve as a permission or a checksum.
+    literal: bool,
     /// The texts of the elements of a list, together.
     element: Option<Box<Given>>,
     /// The texts of the fields of a record.
@@ -316,8 +319,14 @@ impl Given {
         Given {
             texts: vec![s.to_owned()],
             all: true,
+            literal: true,
             ..Given::default()
         }
+    }
+
+    /// Whether the recorded texts cover every possible string.
+    pub fn only_literals(&self) -> bool {
+        self.all && self.literal && !self.texts.is_empty()
     }
 
     /// A word without a character that a command reads, such as a number or
@@ -383,6 +392,7 @@ impl Given {
     pub fn or(self, other: Given) -> Given {
         let mut out = self;
         out.all &= other.all;
+        out.literal &= other.literal;
         out.fixed_keys = out.fixed_keys
             && other.fixed_keys
             && out

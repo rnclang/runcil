@@ -1,0 +1,12 @@
+- name: Download the files
+  ansible.builtin.get_url:
+    url: "http://127.0.0.1:8080/{{ artifact.name }}"
+    dest: "{{ artifact.dest }}"
+    mode: "{{ artifact.mode }}"
+    checksum: "sha256:{{ artifact.digest }}"
+    owner: root
+    group: root
+  loop: "{{ artifacts }}"
+  loop_control:
+    loop_var: artifact
+  register: fetched
