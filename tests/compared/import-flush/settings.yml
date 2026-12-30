@@ -1,0 +1,2 @@
+- copy: {dest: "{{ out }}/first", content: setting}
+  notify: [second, first]

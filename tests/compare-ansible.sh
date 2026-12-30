@@ -73,6 +73,15 @@ with_ansible() {
     ansible=0
     (cd "$case" && OUT=$work/a PATH=$path ansible-playbook -i localhost, "$1" \
         -e "$2" -e "out=$work/a") >"$work/a.log" 2>&1 </dev/null || ansible=$?
+    if [ -e "$case/repeat" ]; then
+        [ "$ansible" -eq 0 ] || fail "$name: the first application failed"
+        cp -R "$work/a" "$work/first"
+        (cd "$case" && OUT=$work/a PATH=$path ansible-playbook -i localhost, "$1" \
+            -e "$2" -e "out=$work/a") >"$work/a-again.log" 2>&1 </dev/null || fail "$name: the repeat failed"
+        grep -q 'changed=0 ' "$work/a-again.log" || fail "$name: Ansible reported changes"
+        diff -r "$work/first" "$work/a" || fail "$name: Ansible changed the repeat"
+        rm -rf "$work/first"
+    fi
 }
 
 # compare LABEL SCENARIO [RUNCIL-OPTION], after with_ansible
@@ -84,6 +93,15 @@ compare() {
     converted=0
     OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
         >"$work/b.log" 2>&1 </dev/null || converted=$?
+    if [ -e "$case/repeat" ]; then
+        [ "$converted" -eq 0 ] || fail "$run: the first application failed"
+        diff -r "$work/a" "$work/b" ||
+            fail "$run: the first application differs"
+        OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
+            >"$work/b-again.log" 2>&1 </dev/null || fail "$run: the repeat failed"
+        grep -q ', 0 changed,' "$work/b-again.log" ||
+            fail "$run: Runcil changed the repeat"
+    fi
     list "$work/a" >"$work/a.list"
     list "$work/b" >"$work/b.list"
     # A playbook that does nothing compares nothing.

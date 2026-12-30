@@ -1,0 +1,7 @@
+- copy: {dest: "{{ out }}/second", content: setting}
+  notify: second
+- meta: flush_handlers
+- command: "head -n 2 {{ out }}/events"
+  register: observed
+  changed_when: false
+- copy: {dest: "{{ out }}/before", content: "{{ observed.stdout }}"}

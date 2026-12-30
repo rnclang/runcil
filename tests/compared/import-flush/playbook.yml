@@ -1,0 +1,16 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Write the settings
+      import_tasks: settings.yml
+    - name: Load the settings
+      ansible.builtin.import_tasks: load.yml
+    - name: Notify again after the first flush
+      copy: {dest: "{{ out }}/third", content: ready}
+      notify: first
+  handlers:
+    - name: first
+      shell: "echo first >> {{ out }}/events"
+    - name: second
+      shell: "echo second >> {{ out }}/events"
