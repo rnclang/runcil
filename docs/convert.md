@@ -753,6 +753,13 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
 | `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A numbered capture with a fallback, such as `((x \| regex_search('id=(\d+)', '\1')) or ['unknown'])[0]`, reads the captured text or the literal fallback. Patterns that can skip a group are reported. Without a fallback or a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
+A replacement in `regex_replace` may be a string expression. For example,
+`text | regex_replace('old', 'node-' + name)` inserts the value of
+`name` as data. A dollar sign in that value stays a dollar sign, even in
+`$1`. A backslash in a computed replacement fails before the step runs,
+even if the pattern finds nothing. Use a literal for Python escapes and
+group references. The pattern still has to be fixed.
+
 In a mapping expression a repeated string key keeps its first position
 and takes its last value. The converter reports the repetition if any
 key is computed or if replacing a value would drop an expression that

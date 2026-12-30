@@ -1,0 +1,19 @@
+- hosts: localhost
+  name: Write a client configuration
+  connection: local
+  gather_facts: false
+  vars:
+    original: "one=service://localhost:9000\ntwo=service://localhost:9000\nkeep=none\n"
+  tasks:
+    - name: Point both clients at this node
+      when: not (bypass | default(false))
+      copy:
+        dest: "{{ out }}/clients"
+        content: "{{ original | regex_replace('service://localhost:9000', 'service://' + endpoint + ':8443') }}"
+        mode: '0640'
+    - name: Keep a line without a match
+      when: not (bypass | default(false))
+      copy:
+        dest: "{{ out }}/other"
+        content: "{{ original | regex_replace('absent', endpoint) }}"
+        mode: '0640'

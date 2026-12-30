@@ -294,6 +294,11 @@ jobs:
           mkdir "$RUNNER_TEMP/hosts"
           sh tests/run-over-hosts.sh target/debug/runcil runtime "$RUNNER_TEMP/hosts"
 
+      - name: Check computed replacement strings in both forms of a playbook
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          python3 -B tests/check-replacements.py "$PWD/target/debug/runcil"
+
       # The other sample programs are measured at night (nightly.yml).
       - name: The local sample program stays below its limit
         if: runner.os == 'Linux'

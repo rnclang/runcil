@@ -2754,10 +2754,26 @@ impl Play<'_> {
                 let ends_empty = !start && crate::modules::found(&pattern, "");
                 let new = match args.list.get(1) {
                     Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
-                    Some(_) => {
-                        return Err(
-                            "a computed replacement of regex_replace is not converted".into()
-                        );
+                    Some(expr) => {
+                        let value = self.expr(expr, text, line)?.present()?;
+                        if value.ty != Ty::Str {
+                            return Err("regex_replace needs a string replacement".into());
+                        }
+                        if value.secret {
+                            return Err(
+                                "a secret in a computed replacement is not converted".into()
+                            );
+                        }
+                        if let Some(s) = &value.known {
+                            source::string(&replacement(s, groups)?)
+                        } else {
+                            self.note(line, "a computed replacement of regex_replace must have no backslashes: write a literal for Python escapes or group references".into());
+                            // A dollar in Python is plain text. Escape every one before
+                            // marking each unsupported backslash as an invalid group
+                            // prefix. The runtime validates the replacement even when
+                            // the pattern finds nothing, before the step can run.
+                            format!(r#"replace(replace({}, '$', '$$'), '\', '$\')"#, value.code)
+                        }
                     }
                     None => "\"\"".into(),
                 };

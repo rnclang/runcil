@@ -7492,6 +7492,40 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "regex_replace accepts computed text but not a computed pattern or a hidden result",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {base: sample, count: 3}
+  tasks:
+    - debug: {msg: "{{ base | regex_replace('old', 'at ' + endpoint + '!') }}"}
+    - debug: {msg: "{{ base | regex_replace('old', endpoint) }}"}
+    - debug: {msg: "{{ base | regex_replace('old', count) }}"}
+    - debug: {msg: "{{ base | regex_replace(pattern, endpoint) }}"}
+    - debug: {msg: "{{ base | regex_replace('x*', endpoint) }}"}
+    - command: read-values
+      no_log: true
+      register: result
+    - debug: {msg: "{{ base | regex_replace('old', result.stdout) }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            r#"replace(replace("at $endpoint!", '$', '$$'), '\', '$\')"#,
+            r#"replace(replace(endpoint, '$', '$$'), '\', '$\')"#,
+            "a.yml:6: not converted: regex_replace needs a string replacement",
+            "a.yml:7: not converted: a computed regular expression",
+            "a.yml:8: not converted: regex_replace with the pattern",
+            "a.yml:12: not converted:",
+        ],
+        lacks: &[
+            "a.yml:4: not converted:",
+            "a.yml:5: not converted:",
+            "replace(result_var.text,",
+        ],
+    },
+    Row {
         name: "the output of a command that got a secret",
         files: &[(
             "a.yml",
