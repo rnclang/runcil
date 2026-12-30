@@ -48,6 +48,61 @@ fn wrapped(entry: &str, login: &Login) -> (Plan, String) {
 }
 
 #[test]
+fn an_inventory_wrapper_can_import_only_the_selected_package_entry_by_path() {
+    use std::fs;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("package-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("lib/nested")).unwrap();
+    fs::write(
+        dir.join("runcil.yaml"),
+        "language: 1\npackages:\n  tools/hello: {path: ./lib}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lib/package.yaml"),
+        "package: tools/hello\nlanguage: 1\noperations:\n  greet: {module: ./greet.rcl}\n",
+    )
+    .unwrap();
+    fs::write(dir.join("lib/greet.rcl"), "message \"hello\"\n").unwrap();
+    fs::write(dir.join("lib/helper.rcl"), "message \"internal\"\n").unwrap();
+    let entry = dir.join("lib/nested/call.rcl");
+    let body = "import \"../helper.rcl\"\n\nparam workers: int\n\nhelper\noutput: workers\n";
+    fs::write(&entry, body).unwrap();
+    fs::write(dir.join("lib/nested/other.rcl"), body).unwrap();
+    let options = rcl_project::Options {
+        root: Some(dir.clone()),
+        ..Default::default()
+    };
+    let project = Project::load(&entry, &target(), &options).unwrap();
+    let selected = plan(&project, Some("linux"));
+    for mut wrapper in [
+        Wrapper::new(&selected, &Login::default(), &[]),
+        Wrapper::arguments(&selected, false),
+        Wrapper::arguments(&selected, true),
+    ] {
+        let project = Project::wrapped(&entry, &wrapper, &target(), &options).unwrap();
+        plan(&project, None).validate().unwrap();
+
+        // A wrapper is not itself a member of the package.
+        assert!(wrapper.source.contains("./lib/nested/call.rcl"));
+        wrapper.source = wrapper
+            .source
+            .replace("./lib/nested/call.rcl", "./lib/nested/other.rcl");
+        let project = Project::wrapped(&entry, &wrapper, &target(), &options).unwrap();
+        let profiles = Profiles::spec("linux").unwrap();
+        let Err(errors) = project.check_profiles(&rcl_contract::spec(), &profiles) else {
+            panic!("imported an unselected package file");
+        };
+        assert!(
+            errors.iter().any(|d| d.code == rcl_diag::Code::InvalidPath),
+            "{errors:?}"
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_arguments_of_a_host_can_miss_a_required_parameter() {
     // The second entry has names of the source around it, and no host.
     let other = "param found: string\nparam h: int = 1\nparam a: bool\nmessage found\n";

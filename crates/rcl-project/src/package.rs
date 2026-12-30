@@ -4,7 +4,7 @@ use crate::path::{Name, Problem, Reader};
 use crate::{Dependency, Manifest, Package};
 use rcl_diag::{Code, Diagnostic, Position};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -31,6 +31,21 @@ pub fn local_directory(input: &str) -> io::Result<String> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// Register the names alone, before resolving any imports. Unused packages
+/// may be missing, and a path must not depend on the order of imports.
+pub(super) fn directories(manifest: &Manifest) -> HashSet<PathBuf> {
+    let fetched = |name: &String| Path::new(".runcil/packages").join(name);
+    manifest
+        .packages
+        .iter()
+        .filter_map(|(name, source)| match source {
+            Dependency::Path(path) => local_directory(path).ok().map(PathBuf::from),
+            Dependency::Git { .. } => Some(fetched(name)),
+        })
+        .chain(manifest.pins.keys().map(fetched))
+        .collect()
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -161,10 +176,6 @@ impl Catalog {
         (!module.standard)
             .then(|| self.owners.get(module.parsed.source.name()).cloned())
             .flatten()
-    }
-
-    pub fn directory(&self, owner: Option<&str>) -> Option<&str> {
-        Some(&self.by_name.get(owner?)?.dir)
     }
 
     pub fn import(

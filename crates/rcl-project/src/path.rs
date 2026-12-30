@@ -186,6 +186,8 @@ fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)
 
 pub(super) struct Reader<'a> {
     files: Files<'a>,
+    directories: HashSet<PathBuf>,
+    physical: HashSet<PathBuf>,
     limits: Limits,
     seen: HashSet<Id>,
     remaining: u64,
@@ -196,8 +198,19 @@ pub(super) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(files: Files<'a>, limits: Limits) -> Self {
+    pub fn new(files: Files<'a>, limits: Limits, manifest: &crate::Manifest) -> Self {
+        let directories = crate::package::directories(manifest);
+        let physical = match &files {
+            Files::Disk(root) => directories
+                .iter()
+                .filter_map(|dir| root.join(dir).canonicalize().ok())
+                .filter(|dir| dir.starts_with(root))
+                .collect(),
+            Files::Memory(_) => HashSet::new(),
+        };
         Self {
+            directories,
+            physical,
             files,
             limits,
             seen: HashSet::new(),
@@ -228,20 +241,38 @@ impl<'a> Reader<'a> {
         self.made.insert(name, bytes);
     }
 
-    /// Constrain a package's relative imports, templates and resources both
-    /// lexically and after resolving symbolic links in a local directory.
+    /// A module selected as the entry may itself be in a registered package.
+    /// The closest enclosing directory wins when two packages are nested.
+    pub fn directory(&self, path: &str) -> Option<String> {
+        Self::enclosing(&self.directories, Path::new(path))?
+            .to_str()
+            .map(str::to_owned)
+    }
+
+    fn enclosing<'p>(directories: &HashSet<PathBuf>, path: &'p Path) -> Option<&'p Path> {
+        path.ancestors().find(|p| directories.contains(*p))
+    }
+
+    /// Check the boundary before consulting either the module or resource
+    /// cache. Reusing an already loaded file must not grant access to it.
     pub fn inside(&self, file: &Name, directory: Option<&str>) -> Result<(), Problem> {
-        let Some(dir) = directory else { return Ok(()) };
-        if !Path::new(&file.path).starts_with(dir) {
+        if file.standard {
+            return Ok(());
+        }
+        let expected = directory.map(Path::new);
+        if Self::enclosing(&self.directories, Path::new(&file.path)) != expected {
             return Err(Problem::Outside);
         }
         if let Files::Disk(root) = &self.files {
-            let package = root.join(dir).canonicalize()?;
-            if !package.starts_with(root) {
+            let package = expected
+                .map(|dir| root.join(dir).canonicalize())
+                .transpose()?;
+            if package.as_ref().is_some_and(|p| !p.starts_with(root)) {
                 return Err(Problem::Outside);
             }
-            if let Ok(path) = root.join(&file.path).canonicalize()
-                && !path.starts_with(&package)
+            if !self.physical.is_empty()
+                && let Ok(path) = root.join(&file.path).canonicalize()
+                && Self::enclosing(&self.physical, &path) != package.as_deref()
             {
                 return Err(Problem::Outside);
             }

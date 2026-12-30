@@ -141,6 +141,62 @@ fn manifest_identity_versions_and_native_permission_are_checked_before_use() {
 }
 
 #[test]
+fn the_manifest_is_the_only_interface_to_a_registered_directory() {
+    let dir = Tree::new("exports");
+    dir.put("runcil.yaml", PROJECT);
+    dir.put("lib/package.yaml", HELLO);
+    dir.put("lib/hidden.rcl", "message \"internal\"\n");
+    dir.put("lib/note.txt", "hello\n");
+    dir.put(
+        "lib/nested/call.rcl",
+        "import \"../hidden.rcl\"\n\nhidden\n",
+    );
+    dir.put(
+        "lib/greet.rcl",
+        "import \"./nested/call.rcl\"\n\nprimary param name: string\n\ncall\nmessage \"$name\"\n",
+    );
+    dir.put("main.rcl", ENTRY);
+    dir.expect(&["check", "main.rcl"], 0, "");
+    dir.expect(
+        &["check", "--project-root", ".", "lib/nested/call.rcl"],
+        0,
+        "",
+    );
+    symlink("lib", dir.0.join("alias")).unwrap();
+    symlink("lib/hidden.rcl", dir.0.join("outside.rcl")).unwrap();
+    symlink("lib/note.txt", dir.0.join("note.txt")).unwrap();
+    for line in [
+        "import \"./lib/hidden.rcl\" as helper\n\nhelper\n",
+        "import \"./sub/../lib/nested/call.rcl\"\n\ncall\n",
+        "import \"./outside.rcl\"\n\noutside\n",
+        "import \"./alias/hidden.rcl\"\n\nhidden\n",
+        "message @embed(\"./note.txt\")\n",
+        "message @embed(\"./alias/note.txt\")\n",
+        "template banner:\n    source: \"./note.txt\"\n",
+        "import \"./lib/greet.rcl\" as direct\nimport \"tools/hello\"\n\nhello.greet \"Hi\"\ndirect \"Hi\"\n",
+        "import \"tools/hello\"\nimport \"./lib/greet.rcl\" as direct\n\nhello.greet \"Hi\"\ndirect \"Hi\"\n",
+    ] {
+        dir.put("main.rcl", line);
+        dir.expect(&["check", "main.rcl"], 3, "RCL2106");
+    }
+    dir.put("main.rcl", "import \"./lib/hidden.rcl\"\n\nhidden\n");
+    dir.expect(&["build", "main.rcl", "-o", "program"], 3, "RCL2106");
+    assert!(!dir.0.join("program").exists());
+    dir.expect(&["run", "main.rcl", "--dry-run"], 3, "RCL2106");
+
+    // Register the package through a link instead. Its physical directory
+    // remains private, and relative imports within the package still work.
+    dir.put("runcil.yaml", &PROJECT.replace("./lib", "./alias"));
+    dir.expect(&["check", "main.rcl"], 3, "RCL2106");
+    dir.put("main.rcl", ENTRY);
+    dir.expect(&["check", "main.rcl"], 0, "");
+
+    dir.put("runcil.yaml", "language: 1\n");
+    dir.put("main.rcl", "import \"./lib/hidden.rcl\"\n\nhidden\n");
+    dir.expect(&["check", "main.rcl"], 0, "");
+}
+
+#[test]
 fn relative_paths_and_links_in_package_modules_stay_in_the_package() {
     let dir = Tree::new("boundaries");
     dir.put("main.rcl", ENTRY);

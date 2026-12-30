@@ -240,7 +240,11 @@ impl Project {
             options.only_own_manifest,
             Some(VERSION),
         )?;
-        let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
+        let reader = Reader::new(
+            Files::Disk(root.clone()),
+            options.limits(&manifest),
+            &manifest,
+        );
         let source = wrapper.map(|wrapper| wrapper.source.as_str());
         let mut converted = Converted::default();
         converted.runs_here = options.runs_here;
@@ -313,7 +317,7 @@ impl Project {
             PathBuf::new(),
             "main.rcl".into(),
             source,
-            Reader::new(Files::Memory(files), limits),
+            Reader::new(Files::Memory(files), limits, &manifest),
             target,
             Converted::default(),
             manifest,
@@ -386,6 +390,11 @@ impl Project {
             }
             let parsed = &modules[current].parsed;
             let owner = catalog.owner(&modules[current]);
+            let directory = if modules[current].standard {
+                None
+            } else {
+                reader.directory(parsed.source.name())
+            };
             let mut next = Vec::new();
             let mut imports = Vec::new();
             let mut packages = Vec::new();
@@ -523,12 +532,17 @@ impl Project {
                     });
                     continue;
                 }
-                let of_wrapper = source.is_some() && current == 0 && generated(&path);
-                let found = match of_wrapper {
+                let wrapper = source.is_some() && current == 0;
+                let found = match wrapper && generated(&path) {
                     true => converted.play(&path, &mut reader),
                     false => path::resolve(&modules[current], &path).and_then(|name| {
+                        // A synthetic inventory wrapper invokes the selected
+                        // entry. This grants no access to its neighbors or
+                        // to any imports made by the entry itself.
+                        if !wrapper || converted.entry.as_ref() != Some(&name.path) {
+                            reader.inside(&name, directory.as_deref())?;
+                        }
                         if let Some(owner) = &owner {
-                            reader.inside(&name, catalog.directory(Some(owner)))?;
                             catalog.own(&name.path, owner)?;
                         }
                         converted.module(name, &mut reader)
@@ -564,7 +578,7 @@ impl Project {
                 }
             }
             let mut assets = Assets {
-                directory: catalog.directory(owner.as_deref()),
+                directory: directory.as_deref(),
                 reader: &mut reader,
                 loaded: &mut loaded,
                 store: &mut store,
