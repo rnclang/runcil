@@ -44,7 +44,16 @@ runcil run main.rcl
 The program prints `"Hello, Ada!"`. The first command adds a dependency to
 `runcil.yaml`, creating the file if needed. The files under `lib` stay
 where they are. Edit one and the next check or build reads the new file.
-Relative imports, resources and templates must stay inside the package.
+Import `team/messages` to use its exports. You cannot import
+`./lib/greet.rcl` directly, even if you have already imported the package.
+Files inside `lib` can import helpers from the same package by relative
+path. Only list public operations in `package.yaml`.
+
+Relative imports, embedded files and external templates cannot cross the
+package boundary in either direction. A symbolic link to an internal file
+has the same restriction. If you register a second package inside `lib`,
+its files belong to that package. An ordinary directory next to `lib`
+keeps its usual relative imports.
 
 ## Use a repository
 
