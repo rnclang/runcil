@@ -216,6 +216,27 @@ impl Ty {
 }
 
 impl Ty {
+    /// A fallback for a lookup by one of the map's own keys. It is never
+    /// taken, but it must have the value type even for an empty role default.
+    pub fn entry_default(&self) -> Option<String> {
+        match self {
+            Ty::Map(_) => Some("{}".into()),
+            Ty::Record(fields) => {
+                let mut entries = Vec::new();
+                for field in fields.iter().filter(|f| !f.optional) {
+                    let key = if is_name(&field.name) {
+                        field.name.clone()
+                    } else {
+                        source::string(&field.name)
+                    };
+                    entries.push(format!("{key}: {}", field.ty.entry_default()?));
+                }
+                Some(format!("{{{}}}", entries.join(", ")))
+            }
+            _ => self.stand_in().map(str::to_owned),
+        }
+    }
+
     /// The value that stands where a map has no entry. The converter reads
     /// only keys that the map has, so no run gets it.
     pub fn stand_in(&self) -> Option<&'static str> {

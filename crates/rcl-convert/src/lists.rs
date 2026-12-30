@@ -269,8 +269,8 @@ impl Play<'_> {
     /// The filter `dict2items` for a map.
     fn items_of_map(&mut self, map: &Typed, value: &Ty, line: usize) -> Result<Typed, Reason> {
         let other = value
-            .stand_in()
-            .ok_or("dict2items of a mapping of mappings is not converted")?;
+            .entry_default()
+            .ok_or("the value type of this mapping is not converted by dict2items")?;
         self.note_key_order(map, line);
         let x = self.iteration();
         let field = |name: &str, ty: Ty| Field {

@@ -789,6 +789,11 @@ A mapping becomes a record, whose keys are fixed. A default of a
 role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
 `map`, so that the run or the caller can give other keys:
 `param options: map[string] = {Port: "22"}`. The values of a map have one type.
+For `dict2items` and `with_dict` the values can be records. For example, when a
+loop reads `item.value.region` and `item.value.color`, an empty default `apps: {}`
+becomes a map whose values have those two fields. A caller can supply new
+application names. The empty map runs no steps.
+
 Where the default has texts, numbers and Booleans, they become the texts that
 Ansible writes. A list or a mapping without a value, such as `options:`, becomes
 a parameter that can be null and counts as an empty one.
