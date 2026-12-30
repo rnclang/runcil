@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Key, plain_words};
 use crate::over::{self, Given};
-use crate::roles::Project;
+use crate::roles::{Give, Project};
 use crate::source;
 use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
@@ -81,6 +81,7 @@ struct Out {
     places: Vec<Origin>,
     /// Every variable has a line of its own.
     long: bool,
+    arguments: Option<Local>,
 }
 
 impl Out {
@@ -128,6 +129,95 @@ type Files = BTreeMap<String, Vars>;
 /// them.
 const ENDINGS: [&str; 3] = [".yml", ".yaml", ".json"];
 
+/// A single explicitly local host is a set of arguments, never an SSH
+/// destination. This form is only available to file conversion.
+pub(crate) struct Local {
+    path: PathBuf,
+    host: String,
+    groups: BTreeSet<String>,
+    values: BTreeMap<String, String>,
+}
+
+impl Local {
+    pub(crate) fn check(&self, path: &str, plays: &[Node]) -> Result<(), Error> {
+        let [play] = plays else {
+            return Err(Error::new(
+                "local arguments need exactly one play".to_owned(),
+            ));
+        };
+        let matches_host =
+            |target: &str| target == self.host || target == "all" || self.groups.contains(target);
+        let hosts = play.get("hosts").map(Arg::of);
+        let target = match hosts.as_ref() {
+            Some(Arg::List(items)) => match items.as_slice() {
+                [only] => only.literal_text(),
+                _ => None,
+            },
+            other => other.and_then(Arg::literal_text),
+        };
+        if !target.is_some_and(matches_host)
+            || play
+                .get("connection")
+                .is_some_and(|c| c.text() != Some("local"))
+        {
+            return Err(Error::at(
+                path,
+                play.line,
+                format!(
+                    "the play must select the local host {} without a remote connection",
+                    self.host
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn export(
+        &self,
+        project: &Project,
+        play: Option<&crate::plays::Done>,
+    ) -> Result<(), Error> {
+        // An argument file must have no unknown keys. A play may also
+        // override a variable or give its parameter a different name.
+        let mut values = BTreeMap::new();
+        if let Some(play) = play {
+            for (take, param) in &play.takes {
+                let Some(value) = self.values.get(&take.name) else {
+                    continue;
+                };
+                if take.give == Give::Secret || param.as_ref().is_some_and(|p| p.secret) {
+                    return Err(Error::new(format!(
+                        "the local host cannot supply {} as a public argument",
+                        take.name
+                    )));
+                }
+                // An embedded role contributes its public fields directly to
+                // the scenario's Params, without a separate declaration.
+                if matches!(take.give, Give::Value | Give::Omitted) {
+                    values.insert(take.ident.clone(), value.clone());
+                }
+            }
+        } else {
+            for (name, value) in &self.values {
+                if let Some(key) = project.key(name) {
+                    values.insert(key, value.clone());
+                }
+            }
+        }
+        let mut text = format!(
+            "# Local arguments for {}. Pass with --args-file.\n",
+            self.host
+        );
+        if values.is_empty() {
+            text.push_str("{}\n");
+        }
+        for (key, value) in values {
+            text.push_str(&format!("{key}: {value}\n"));
+        }
+        project.add(self.path.clone(), text.into_bytes())
+    }
+}
+
 /// Converts the inventory `text` of the file `path`. `playbooks` are the
 /// directories of the playbooks, whose variable files count too.
 pub fn convert(
@@ -135,15 +225,27 @@ pub fn convert(
     path: &Path,
     text: &str,
     playbooks: &[PathBuf],
-) -> Result<(), Error> {
+) -> Result<Option<Local>, Error> {
     let (mut inv, out) = read(project, path, text, playbooks, None)?;
+    if let Some(args) = out.arguments {
+        if let Some(bad) = inv
+            .lines
+            .iter()
+            .find(|line| line.kind == Kind::NotConverted)
+        {
+            return Err(Error::at(&bad.file, bad.line, bad.text.clone()));
+        }
+        project.report(&mut inv.lines);
+        return Ok(Some(args));
+    }
     project.report(&mut inv.lines);
     // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "hosts".to_owned());
-    project.add(PathBuf::from(format!("{stem}.yaml")), out.text.into_bytes())
+    project.add(PathBuf::from(format!("{stem}.yaml")), out.text.into_bytes())?;
+    Ok(None)
 }
 
 /// The inventory of a run.
@@ -762,12 +864,81 @@ impl Inventory<'_> {
         self.text(project, &merged, hosts)
     }
 
+    /// Use the same precedence and resolved references as normal hosts.
+    /// Require one unambiguous transport and refuse partial argument files.
+    fn local_inputs(
+        &mut self,
+        host: &str,
+        groups: &BTreeSet<String>,
+        mut vars: Vars,
+    ) -> Option<Local> {
+        let connection = vars.remove("ansible_connection")?;
+        let file = Path::new(&self.shown).file_stem()?.to_str()?;
+        let path = PathBuf::from(format!("{file}.args.yaml"));
+        self.say(
+            &connection,
+            Kind::Note,
+            format!(
+                "the host {host} is local. Pass {} with --args-file when running on this machine",
+                path.display()
+            ),
+        );
+        if let Some(var) = vars.remove("ansible_python_interpreter") {
+            self.connection_note("ansible_python_interpreter", &var);
+        }
+        if self.sealed || !self.secrets.is_empty() {
+            self.say(
+                &connection,
+                Kind::NotConverted,
+                "a local argument file cannot contain vaulted variables".to_owned(),
+            );
+        }
+        let mut values = BTreeMap::new();
+        for (name, var) in vars {
+            if !is_name(&name)
+                || name.starts_with("ansible_")
+                || not_data(&var.value).is_some()
+                || protected(&var.value)
+            {
+                self.say(
+                    &var,
+                    Kind::NotConverted,
+                    format!("the local host cannot supply {name} as a public argument"),
+                );
+                continue;
+            }
+            self.names.push((name.clone(), Ty::of(&var.value)));
+            values.insert(name, inline(&var.value, false));
+        }
+        Some(Local {
+            path,
+            host: host.to_owned(),
+            groups: groups.clone(),
+            values,
+        })
+    }
+
     fn text(
         &mut self,
         project: &Project,
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
+        if self.run.is_none()
+            && self.hosts.len() == 1
+            && let [(host, own, _, all)] = hosts.as_slice()
+            && all
+                .get("ansible_connection")
+                .is_some_and(|var| var.value.literal_text() == Some("local"))
+        {
+            let mut vars = all.clone();
+            vars.extend(own.clone());
+            let arguments = self.local_inputs(host, &self.or_ungrouped(host), vars);
+            return Out {
+                arguments,
+                ..Out::default()
+            };
+        }
         let mut groups: BTreeMap<String, Vec<Shown>> = BTreeMap::new();
         for (name, vars) in merged {
             if name == "ungrouped" {
@@ -1379,6 +1550,20 @@ fn data(e: &crate::jinja::Expr) -> Option<Arg> {
     })
 }
 
+/// An external secret source can leave an envelope in an ordinary YAML
+/// string. Do not copy these strings into a public argument file.
+/// Reject non-string keys too. They cannot round-trip in an argument map.
+fn protected(a: &Arg) -> bool {
+    let envelope = |s: &str| s.contains("ENC[AES256_GCM,") || s.contains("$ANSIBLE_VAULT;");
+    match a {
+        Arg::List(items) => items.iter().any(protected),
+        Arg::Map(entries) => entries
+            .iter()
+            .any(|(k, v)| !k.string || envelope(&k.text) || protected(v)),
+        Arg::Scalar { .. } => a.literal_text().is_some_and(envelope),
+    }
+}
+
 /// Why a value cannot stand in an inventory.
 fn not_data(a: &Arg) -> Option<String> {
     match a {
@@ -1415,11 +1600,7 @@ fn inline(a: &Arg, text: bool) -> String {
             let entries: Vec<String> = entries
                 .iter()
                 .map(|(k, v)| {
-                    let key = if crate::value::is_name(&k.text) {
-                        k.text.clone()
-                    } else {
-                        quoted(&k.text)
-                    };
+                    let key = quoted(&k.text);
                     format!("{key}: {}", inline(v, false))
                 })
                 .collect();

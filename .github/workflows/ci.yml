@@ -367,7 +367,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           if git diff --quiet HEAD^1 HEAD -- crates/rcl-convert \
-            tests/compare-ansible.sh tests/compare-inventory.sh tests/compared .github/workflows/ci.yml; then
+            tests/compare-ansible.sh tests/compare-inventory.sh tests/compared \
+            tests/check-local-inputs.py tests/local-inputs .github/workflows/ci.yml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -380,6 +381,7 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/compare-ansible.sh "$PWD/target/debug/runcil"
           sh tests/compare-inventory.sh "$PWD/target/debug/runcil"
+          python3 -B tests/check-local-inputs.py "$PWD/target/debug/runcil"
 
       - name: Convert public Ansible roles
         if: runner.os == 'Linux'

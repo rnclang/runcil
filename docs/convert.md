@@ -1121,3 +1121,28 @@ These places are reported:
 
 A program that writes an inventory is not run, and a directory of inventories
 is not read: name each file.
+
+### A single local host
+
+An inventory with exactly one host and a literal `ansible_connection: local`
+describes work on this machine. Convert it with the playbook to get an
+argument file for that play. Review both files before running the result.
+
+```sh
+runcil convert site.yml hosts.yml -o local
+runcil run local/site.rcl --args-file local/hosts.args.yaml --dry-run
+```
+
+The play must select the host, one of its groups or `all`, without a
+remote connection. You can write a single literal target as a string or
+a one-element list. The file includes only public values the scenario takes,
+including the parameters of embedded roles. A value the play sets takes
+precedence over the inventory. Mapping keys must be strings at every depth.
+Converting the inventory alone gives
+all its public arguments. Omit unused ones before passing such a file to a
+scenario. Keep secrets in a separate secret source. Unsupported connection
+variables and vaulted inputs prevent this export.
+
+This form produces no SSH inventory. A direct run of a playbook with
+`--inventory` still refuses to use an inventory variable to switch from
+SSH to the local machine.
