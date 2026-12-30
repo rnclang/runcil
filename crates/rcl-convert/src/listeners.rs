@@ -28,6 +28,17 @@ pub(crate) struct Listener {
     shape: String,
 }
 
+impl Listener {
+    /// A declaration is local only when the exact role owns the action.
+    pub(crate) fn matches_owner(&self, dir: &Path, handler: &Node) -> bool {
+        !self.imported
+            && self.listen.is_empty()
+            && self.role.as_ref() == Some(&key(dir))
+            && handler.get("name").and_then(Node::text) == Some(self.name.as_str())
+            && self.shape == shape(handler)
+    }
+}
+
 /// A name in `notify` of a task.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Call {
@@ -44,11 +55,13 @@ pub(crate) struct Call {
 /// Do not transfer a variable, condition, listener, chained notification,
 /// alternate user or other task keyword to a different scope.
 pub(crate) fn portable(handler: &Known) -> bool {
+    !handler.name.is_empty() && !handler.replaced && literal_action(&handler.node)
+}
+
+/// A command or a service change that does not read the scope of its role.
+pub(crate) fn literal_action(task: &Node) -> bool {
     let literal = |node: &Node| Arg::of(node).literal_text().is_some();
-    let task = &handler.node;
-    if handler.name.is_empty()
-        || handler.replaced
-        || !task.get("name").is_some_and(literal)
+    if !task.get("name").is_some_and(literal)
         || !task.entries().is_some_and(|entries| entries.len() == 2)
     {
         return false;

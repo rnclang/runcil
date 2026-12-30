@@ -1,0 +1,9 @@
+- name: Render secondary
+  ansible.builtin.template:
+    src: service.j2
+    dest: "{{ out }}/secondary"
+  when: choice != 'base' and choice != 'none'
+  notify: restart worker
+- copy:
+    dest: "{{ out }}/independent"
+    content: separate

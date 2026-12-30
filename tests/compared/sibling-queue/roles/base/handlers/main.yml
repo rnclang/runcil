@@ -1,0 +1,2 @@
+- name: restart worker
+  command: awk 'BEGIN { root = ENVIRON["OUT"]; getline x < (root "/marker"); print x >> (root "/events") }'

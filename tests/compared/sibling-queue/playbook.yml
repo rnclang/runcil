@@ -1,0 +1,14 @@
+- hosts: all
+  name: Share one notification across two roles
+  connection: local
+  gather_facts: false
+  roles:
+    - role: base
+    - extra
+  tasks:
+    - copy:
+        dest: "{{ out }}/marker"
+        content: ready
+    - fail:
+        msg: Stop before the restart
+      when: choice == 'stop'
