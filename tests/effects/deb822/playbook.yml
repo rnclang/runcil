@@ -1,0 +1,26 @@
+- name: Add repositories for this release
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Trust the public key bundled with the role
+      ansible.builtin.deb822_repository:
+        name: example-tools
+        uris: https://packages.example.org/tools
+        suites: "{{ ansible_distribution_release }}-stable"
+        components: main
+        signed_by: "{{ lookup('ansible.builtin.file', 'vendor.asc') }}"
+      register: source
+    - name: Record a change to the source
+      copy:
+        dest: /srv/repository-installed
+        content: "configured\n"
+      when: source.changed
+    - name: Configure a flat repository with two mirrors
+      deb822_repository:
+        name: example-flat
+        types: deb
+        uris:
+          - "https://mirror.example.org/{{ ansible_facts['distribution_release'] }}"
+          - https://cdn.example.org/fallback
+        suites: ./
+        signed_by: /etc/apt/keyrings/flat.gpg

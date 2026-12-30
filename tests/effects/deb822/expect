@@ -1,0 +1,8 @@
+1 succeeds
+1 writes /etc/apt/sources.list.d/example-tools.sources
+1 writes /etc/apt/sources.list.d/example-flat.sources
+1 writes /srv/repository-installed
+2 succeeds
+2 keeps /etc/apt/sources.list.d/example-tools.sources
+2 keeps /etc/apt/sources.list.d/example-flat.sources
+2 keeps /srv/repository-installed
