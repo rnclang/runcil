@@ -1311,6 +1311,9 @@ impl<'a> Play<'a> {
             .iter()
             .map(String::as_str)
             .collect();
+        if crate::tls::omit_source(&lines) {
+            return Vec::new();
+        }
         let margin = node.column.saturating_sub(1);
         // A comment at the level of the task belongs to the next one.
         let next = |l: &str| {

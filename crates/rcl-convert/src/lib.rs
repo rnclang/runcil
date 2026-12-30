@@ -38,6 +38,7 @@ mod source;
 mod sources;
 mod system_vars;
 mod template;
+mod tls;
 mod tree;
 mod typed;
 mod undefined;

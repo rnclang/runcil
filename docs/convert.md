@@ -277,6 +277,9 @@ case where the converter first makes a separate task for each file.
 | `sysctl` | `sysctl.value` of `std/sysctl` | `name`, `value`, `sysctl_file` as `path` (`/etc/sysctl.conf` without it), `state`, `reload` and `sysctl_set` as `apply`. The step gives the kernel this one value if it has another one, and only that and a change of the file count as a change. Ansible loads the whole file after each change of it, also for the other keys in it. The other lines of the file stay as they are, and Ansible removes the spaces around their `=`. `ignoreerrors` is reported |
 | `ini_file` | `ini.option` or `ini.section` of `std/ini` | `path`, `section`, `option` as `name`, `value`, `allow_no_value`, `no_extra_spaces` as `separator: "="`, `state`, `create` (the directory must exist, and Ansible makes it), `owner`, `group`, `mode`. Without `option` the step is `ini.section`. A line that has the value stays as it is, also with other spaces around its `=`. A new option gets a line of its own, and Ansible writes it over a line such as `;name = value`. The step fails if the file has the section twice, or the section has the option twice. `values`, `exclusive: no`, `section_has_values` and `backup` are reported |
 | `git` | `git.checkout` of `std/git` | `repo`, `dest` as `to`, `version` as `ref`, `update`, `force`, `depth`, `recursive` as `submodules`, `key_file` as `identityFile`, `accept_newhostkey` as `acceptNewHostKey`. `accept_hostkey` becomes the same, with a note: a key that has changed is not accepted. An update leaves `HEAD` detached, and Ansible leaves it on the branch. The other options, `clone: no` and a `version` that starts with `refs/` are reported |
+| `community.crypto.openssl_privatekey` | `tls.privateKey` of `std/tls` | `path`, `owner`, `group` and an explicit `mode` of 0600 or 0640. The key is a 4096-bit RSA key. The run stops on an incompatible key |
+| `community.crypto.openssl_csr` | `tls.request` | `path`, `privatekey_path`, `common_name` for one DNS name, `owner`, `group` and an explicit `mode` of 0600, 0640 or 0644 |
+| `community.crypto.x509_certificate` | `tls.selfSigned` | `provider: selfsigned`, `path`, `privatekey_path`, `csr_path`, `selfsigned_not_after` in days such as `+90d`, `owner`, `group` and the same modes as a request |
 | `mount` | `mount.point` of `std/mount` | `path`, `src` as `source`, `fstype` as `type`, `opts` as the list `options`, `dump`, `passno` as `pass`, `fstab` as `table`, and the states `mounted`, `present` (`apply: false`), `absent` and `absent_from_fstab`. The directory stays with `absent`, and a note says so. The step fails if another file system is mounted at `path`. Swap space (`path: none`, `fstype: swap`) with the states `present` and `absent` becomes a `file.line` for the table. The other states, `boot: no`, `backup` and `opts_no_log: yes` are reported: write `no_log: true` for the task instead |
 | `postgresql_user` | `postgres.role` and `postgres.password` of `std/postgres` | `name`, `state`, `role_attr_flags` as `superuser`, `createDatabase` and the other attributes, `conn_limit` as `connectionLimit`, `password` as a second step, `login_host` or `login_unix_socket` as `host`, `login_port` as `port`, `login_user` as `user` (`postgres` without it, as in Ansible). A role that exists and cannot log in can do so after the step, and Ansible leaves that alone. `login_password` is reported: `psql` reads a password from `.pgpass`. So are an empty password, `expires`, `comment`, `configuration`, `priv` and `fail_on_user: no` |
 | `postgresql_db` | `postgres.database` of `std/postgres` | `name`, `state` (`present` and `absent`), `owner`, `encoding`, `lc_collate` as `collate`, `lc_ctype` as `ctype`, `template`, and the connection as above. `tablespace`, `conn_limit`, `comment`, `force` and the other states are reported |
@@ -340,6 +343,22 @@ paths under `vars/`, links, parent paths, a conflicting name in `vars_files`, a 
 a registered loop result or a loop of more than 32 records. A file must
 contain a SOPS metadata block with an encrypted MAC. The structural check
 does not establish that the ciphertext can be decrypted.
+
+### TLS files
+
+The three operations run on Linux with OpenSSL 3. Use absolute paths in
+trusted directories. Only the paths and the desired attributes go into a
+program. The machine makes the key and keeps it across name changes.
+An existing key of another kind or size stops the run, even when the
+Ansible collection would regenerate it. An expired certificate also stops
+the run. Replace such files separately after checking their use.
+
+A dry run cannot check a certificate against a request that does not yet
+exist. On a new machine it reports this failure and leaves the files
+absent. A dry run after the first application checks the whole chain.
+Key contents, passphrases, other providers and additional options require
+a manual step. The converter leaves the source of a rejected task with
+a key or passphrase out of its comments.
 
 ### Values in commands
 
