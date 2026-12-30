@@ -1,0 +1,25 @@
+# Model the three changes with disposable files. Only the command and its
+# dependent condition account for the difference between check and apply.
+- hosts: server
+  gather_facts: false
+  tasks:
+    - name: Perform dist upgrade
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/version"
+        content: "2"
+        mode: "0600"
+    - name: Autoremove unused packages
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/unused"
+        state: absent
+    - name: Find residual configurations
+      ansible.builtin.command:
+        argv: [find, residual, -type, f]
+        chdir: "{{ playbook_dir }}"
+      changed_when: false
+      register: found
+    - name: Purge residual kernel packages
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/residual/config"
+        state: absent
+      when: found.stdout_lines | length > 0

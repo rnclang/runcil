@@ -368,6 +368,7 @@ jobs:
         run: |
           if git diff --quiet HEAD^1 HEAD -- crates/rcl-convert \
             tests/compare-ansible.sh tests/compare-inventory.sh tests/compared \
+            tests/deployments/forecasts tests/deployments/test_forecasts.py \
             tests/check-local-inputs.py tests/local-inputs .github/workflows/ci.yml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -378,6 +379,7 @@ jobs:
         if: steps.converter.outputs.changed == 'true'
         run: |
           pipx install --force --include-deps ansible==15.0.0
+          python3 -B tests/deployments/test_forecasts.py
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/compare-ansible.sh "$PWD/target/debug/runcil"
           sh tests/compare-inventory.sh "$PWD/target/debug/runcil"

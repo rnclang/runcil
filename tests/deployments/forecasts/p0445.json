@@ -1,0 +1,14 @@
+{
+  "server": {
+    "reason": "Check mode skips the command that lists residual packages. Its empty output leaves the purge out of the preview. Apply finds a residual configuration, then purges it. A repeat finds none.",
+    "preview": [
+      "Perform dist upgrade",
+      "Autoremove unused packages"
+    ],
+    "apply": [
+      "Perform dist upgrade",
+      "Autoremove unused packages",
+      "Purge residual kernel packages"
+    ]
+  }
+}

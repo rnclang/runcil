@@ -101,12 +101,30 @@ the SHA-256 of the state before and after the invocation, the SHA-256 of
 its ordered change log and the integer exit code. Use lowercase hexadecimal
 digests and an empty byte string for an empty change log.
 
-Preview must leave state intact and predict the changes. Apply must make
-a change on at least one host. Repeat must leave the result intact with
-no changes. Every invocation must succeed. All three paths must agree.
-Manual translation, omissions, skips, missing hosts and missing observations
-block release. A failed ordinary deployment cannot be classified as an edge
-case to reach the threshold.
+Preview must leave state intact. Apply must make a change on at least one
+host. Repeat must leave the result intact with no changes. Every invocation
+must succeed. Compare each Runcil path with Ansible on every host and in
+every phase. A different preview fails even when both applies agree.
+Manual translation, omissions, skipped measurements, missing hosts and
+missing observations block release. A failed ordinary deployment cannot be
+classified as an edge case to reach the threshold.
+
+Sometimes Ansible cannot predict a change that depends on a command it
+skips in check mode. Document the reason separately for each affected host
+in `tests/deployments/forecasts/<id>.json`. List its reference actions in
+order for `preview` and `apply`, with one name per change. Hash the UTF-8
+names with an LF after each name. Both logs must match the reviewed lists.
+Add a synthetic Ansible reproducer in `forecasts/<id>.yml` and test it in
+`tests/deployments/test_forecasts.py`. CI runs the reproducer separately
+from scoring. Synthetic runs never supply deployment evidence.
+
+For example, [p0445](../tests/deployments/forecasts/p0445.json) queries
+residual package configurations with a command. Ansible skips the command
+during preview. An empty result leaves the purge out of the forecast.
+Apply finds a residual configuration and also purges it. The expected
+change counts for this initial state are two, three and zero. The
+[reproducer](../tests/deployments/forecasts/p0445.yml) uses temporary files
+to exercise that condition without changing any packages.
 
 For a reviewed edge case use status `edge`, the observed `failure`, a stable
 `blocker` name, its tracking `issue` number and `priority`. Repeated causes
