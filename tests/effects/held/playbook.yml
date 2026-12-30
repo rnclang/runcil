@@ -1,0 +1,23 @@
+- name: Upgrade one held package
+  hosts: all
+  gather_facts: false
+  vars:
+    desired:
+      release: "2"
+  tasks:
+    - name: Install the pinned version
+      ansible.builtin.apt:
+        name: "handbook={{ desired.release }}"
+        state: present
+        allow_change_held_packages: true
+
+    - name: Restore the hold
+      ansible.builtin.dpkg_selections:
+        name: handbook
+        selection: hold
+
+    - name: Check that the hold is in effect
+      command: dpkg --get-selections handbook
+      register: current
+      changed_when: false
+      failed_when: current.stdout is not search('hold$')

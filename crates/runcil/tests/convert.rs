@@ -9278,6 +9278,104 @@ other: "{{ {} | combine({true: 'a'}) }}"
 ];
 
 #[test]
+fn apt_permissions_and_selections_remain_separate() {
+    for (i, (task, want)) in [
+        (
+            "apt: {name: handbook=2, allow_change_held_packages: true}",
+            "allowChangeHeld: true\n    allowDowngrade: false",
+        ),
+        (
+            "ansible.builtin.apt: {name: 'handbook:amd64=1:2.1-1', allow_downgrade: true}",
+            "allowChangeHeld: false\n    allowDowngrade: true",
+        ),
+        (
+            "apt: {name: handbook=2, allow_downgrade: true, allow_change_held_packages: true}",
+            "allowChangeHeld: true\n    allowDowngrade: true",
+        ),
+        (
+            "apt: {name: handbook=2, allow_change_held_packages: false}",
+            "allowChangeHeld: false\n    allowDowngrade: false",
+        ),
+        (
+            "dpkg_selections: {name: handbook, selection: hold}",
+            "selection: \"hold\"",
+        ),
+        (
+            "ansible.legacy.dpkg_selections: {name: 'handbook:amd64', selection: install}",
+            "selection: \"install\"",
+        ),
+        (
+            "apt: {name: handbook, allow_change_held_packages: true}",
+            "",
+        ),
+        (
+            "apt: {name: handbook=2, state: absent, allow_change_held_packages: true}",
+            "",
+        ),
+        (
+            "apt: {name: 'handbook=*', allow_change_held_packages: true}",
+            "",
+        ),
+        (
+            "apt: {name: 'handbook=', allow_change_held_packages: true}",
+            "",
+        ),
+        (
+            "apt: {name: 'handbook=2', allow_change_held_packages: '{{ allow }}'}",
+            "",
+        ),
+        (
+            "apt: {name: 'app.foo=2', allow_change_held_packages: true}",
+            "allowChangeHeld: true",
+        ),
+        (
+            "apt: {name: 'app+foo=2', allow_change_held_packages: true}",
+            "allowChangeHeld: true",
+        ),
+        (
+            "dpkg_selections: {name: handbook, selection: deinstall}",
+            "",
+        ),
+        ("dpkg_selections: {name: handbook, selection: purge}", ""),
+        ("dpkg_selections: {name: 'hand*', selection: hold}", ""),
+        ("dpkg_selections: {name: '--list', selection: hold}", ""),
+        (
+            "dpkg_selections: {name: handbook, selection: '{{ action }}'}",
+            "",
+        ),
+        (
+            "dpkg_selections: {name: handbook, selection: hold, unknown: true}",
+            "",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir, code, scenario, report) = convert_text(&format!("held-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(want.is_empty()),
+            "{task}: {report}\n{scenario}"
+        );
+        if want.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(
+                !scenario.contains("apt.selection \"") && !scenario.contains("\npackage \""),
+                "{scenario}"
+            );
+        } else {
+            assert!(scenario.contains(want), "{task}: {scenario}");
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn small_playbooks() {
     let mut problems = Vec::new();
     for (i, row) in ROWS.iter().enumerate() {

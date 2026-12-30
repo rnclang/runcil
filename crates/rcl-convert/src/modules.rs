@@ -165,7 +165,9 @@ pub fn short_name(module: &str) -> Option<&'static str> {
     }
     let short = match short {
         "systemd_service" => "systemd",
-        "get_url" | "uri" => return MORE.iter().find(|m| **m == short).copied(),
+        "get_url" | "uri" | "dpkg_selections" => {
+            return MORE.iter().find(|m| **m == short).copied();
+        }
         s => s,
     };
     if is_include(short) {
@@ -174,7 +176,7 @@ pub fn short_name(module: &str) -> Option<&'static str> {
     MODULES.iter().find(|m| **m == short).copied()
 }
 
-const MORE: [&str; 2] = ["get_url", "uri"];
+const MORE: [&str; 3] = ["get_url", "uri", "dpkg_selections"];
 
 /// The modules that run the tasks of another file.
 const INCLUDES: [&str; 4] = [
@@ -216,6 +218,7 @@ pub fn form(module: &str) -> Form {
 pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Out, Reason> {
     let ops = match module {
         "apt" | "dnf" | "yum" | "pacman" | "package" => package(p, module, args, line)?,
+        "dpkg_selections" => selection(p, args)?,
         "service" | "systemd" => service(p, module, args, line)?,
         "copy" | "template" => copy(p, module, args, line)?,
         "file" => file(p, args, line)?,
@@ -571,6 +574,75 @@ fn shell_word(word: &str, part: bool) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
+/// One Debian package, optionally qualified with its architecture.
+fn apt_name(text: &str) -> bool {
+    let (name, arch) = text
+        .split_once(':')
+        .map_or((text, None), |(n, a)| (n, Some(a)));
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    name.len() >= 2
+        && alnum(name.as_bytes()[0])
+        && name.bytes().all(|c| alnum(c) || b"+.-".contains(&c))
+        && arch.is_none_or(|a| {
+            !a.is_empty() && alnum(a.as_bytes()[0]) && a.bytes().all(|c| alnum(c) || c == b'-')
+        })
+}
+
+fn selection(p: &mut Play<'_>, args: &mut Args) -> Result<Vec<Op>, Reason> {
+    let Some(name) = args.get(&["name"]) else {
+        return Err("dpkg_selections needs name".into());
+    };
+    let name = name
+        .literal_text()
+        .filter(|n| apt_name(n))
+        .ok_or("dpkg_selections needs one literal package name")?;
+    let choice = args.get(&["selection"]);
+    let word = choice
+        .as_ref()
+        .and_then(Arg::literal_text)
+        .filter(|s| matches!(*s, "hold" | "install"))
+        .ok_or("dpkg_selections needs selection hold or install")?;
+    let alias = p.import("std/apt");
+    let mut step = Step::new(&format!("{alias}.selection"), Some(source::string(name)));
+    step.prop("selection", source::string(word));
+    Ok(vec![Op::host(step)])
+}
+
+/// Opt in only for one exact installation. Ansible defaults to denying
+/// downgrades even when it may update a held package.
+fn apt_permissions(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    line: usize,
+    step: &mut Step,
+    names: &Arg,
+) -> Result<(), Reason> {
+    if !args.has(&["allow_change_held_packages", "allow_downgrade"]) {
+        return Ok(());
+    }
+    let held = opt_bool(p, args, &["allow_change_held_packages"], line)?.unwrap_or(false);
+    let down = opt_bool(p, args, &["allow_downgrade"], line)?.unwrap_or(false);
+    let why = "the permissions of apt need one exact name=version and state present";
+    if step.get("version").is_none() || step.get("state").is_some() {
+        return Err(why.into());
+    }
+    let (name, version) = names.raw().and_then(|s| s.split_once('=')).ok_or(why)?;
+    if !apt_name(name)
+        || version.is_empty()
+        || names.literal_text().is_some()
+            && (!version.as_bytes()[0].is_ascii_digit()
+                || !version
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".+~:-".contains(&c)))
+    {
+        return Err(why.into());
+    }
+    step.prop("manager", source::string("apt"));
+    step.prop("allowChangeHeld", held.to_string());
+    step.prop("allowDowngrade", down.to_string());
+    Ok(())
+}
+
 fn package(
     p: &mut Play<'_>,
     module: &str,
@@ -752,6 +824,9 @@ fn package(
     )?;
     if let Some(v) = version {
         step.prop("version", v);
+    }
+    if module == "apt" {
+        apt_permissions(p, args, line, &mut step, &names)?;
     }
     if refresh == "true" {
         step.prop("refresh", "true");
