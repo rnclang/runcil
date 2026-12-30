@@ -9159,6 +9159,88 @@ const SECRETS: &[&str] = &[
 
 /// A variable can have the name of any option of a program.
 #[test]
+fn command_arguments_can_come_from_a_list_expression() {
+    let source = r#"- hosts: all
+  vars:
+    directory: /srv/my app
+    flags: true
+    extras: ["--color", "blue green"]
+  tasks:
+    - command:
+        argv: "{{ [directory ~ '/worker', '', 'two words'] + (extras if flags else []) }}"
+    - command:
+        argv: "{{ ['worker', 'it is fine'] }}"
+"#;
+    let (dir, status, scenario, report) = convert_text("argv-list", source);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        r#"exec concat("#,
+        r#""", "two words""#,
+        r#"["worker", "it is fine"]"#,
+    ] {
+        assert!(scenario.contains(expected), "{scenario}");
+    }
+    let (status, message) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{message}\n{scenario}");
+    for (i, value) in [
+        "'run something'",
+        "[]",
+        "[1, 2]",
+        "['run', '$HOME']",
+        "['run'] + (['~/file'] if flags else [])",
+        "['run', 'one'] if flags else ['run', '$HOME']",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n"
+        );
+        let (_, status, _, report) = convert_text(&format!("argv-refuse-{i}"), &play);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
+fn computed_argv_keeps_known_expansions_through_list_expressions() {
+    for (i, (value, extra)) in [
+        ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),
+        ("['printf', '%s', '$HOME'] | map('trim') | list", ""),
+        ("['printf', '  ~/child '] | map('trim') | list", ""),
+        ("['printf', 'x/$' ~ item]", "      loop: ['HOME', 'USER']\n"),
+        ("['printf', word ~ '/child']", "      vars: {word: '~'}\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n{extra}"
+        );
+        let (dir, status, _, report) = convert_text(&format!("argv-expanded-{i}"), &play);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
+fn computed_argv_does_not_expose_a_hidden_result() {
+    let source = r#"- hosts: all
+  tasks:
+    - command: first
+      register: hidden
+      no_log: true
+    - command:
+        argv: "{{ ['second'] + [hidden.stdout] }}"
+"#;
+    let (_, status, scenario, report) = convert_text("argv-hidden", source);
+    assert_eq!(status, 1, "{report}");
+    assert!(report.contains("a secret in a command"), "{report}");
+    assert!(!scenario.contains("exec concat("), "{scenario}");
+}
+
+#[test]
 fn a_parameter_has_no_option_of_the_tool() {
     let names = rcl_check::PROGRAM_OPTIONS
         .iter()
@@ -9657,88 +9739,6 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
     let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap_or_default();
     (dir, status, scenario, report)
-}
-
-#[test]
-fn command_arguments_can_come_from_a_list_expression() {
-    let source = r#"- hosts: all
-  vars:
-    directory: /srv/my app
-    flags: true
-    extras: ["--color", "blue green"]
-  tasks:
-    - command:
-        argv: "{{ [directory ~ '/worker', '', 'two words'] + (extras if flags else []) }}"
-    - command:
-        argv: "{{ ['worker', 'it is fine'] }}"
-"#;
-    let (dir, status, scenario, report) = convert_text("argv-list", source);
-    assert_eq!(status, 0, "{report}");
-    for expected in [
-        r#"exec concat("#,
-        r#""", "two words""#,
-        r#"["worker", "it is fine"]"#,
-    ] {
-        assert!(scenario.contains(expected), "{scenario}");
-    }
-    let (status, message) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
-    assert_eq!(status, 0, "{message}\n{scenario}");
-    for (i, value) in [
-        "'run something'",
-        "[]",
-        "[1, 2]",
-        "['run', '$HOME']",
-        "['run'] + (['~/file'] if flags else [])",
-        "['run', 'one'] if flags else ['run', '$HOME']",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let play = format!(
-            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n"
-        );
-        let (_, status, _, report) = convert_text(&format!("argv-refuse-{i}"), &play);
-        assert_eq!(status, 1, "{value}\n{report}");
-        assert!(report.contains("not converted:"), "{value}\n{report}");
-    }
-}
-
-#[test]
-fn computed_argv_keeps_known_expansions_through_list_expressions() {
-    for (i, (value, extra)) in [
-        ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),
-        ("['printf', '%s', '$HOME'] | map('trim') | list", ""),
-        ("['printf', '  ~/child '] | map('trim') | list", ""),
-        ("['printf', 'x/$' ~ item]", "      loop: ['HOME', 'USER']\n"),
-        ("['printf', word ~ '/child']", "      vars: {word: '~'}\n"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let play = format!(
-            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n{extra}"
-        );
-        let (dir, status, _, report) = convert_text(&format!("argv-expanded-{i}"), &play);
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(status, 1, "{value}\n{report}");
-        assert!(report.contains("not converted:"), "{value}\n{report}");
-    }
-}
-
-#[test]
-fn computed_argv_does_not_expose_a_hidden_result() {
-    let source = r#"- hosts: all
-  tasks:
-    - command: first
-      register: hidden
-      no_log: true
-    - command:
-        argv: "{{ ['second'] + [hidden.stdout] }}"
-"#;
-    let (_, status, scenario, report) = convert_text("argv-hidden", source);
-    assert_eq!(status, 1, "{report}");
-    assert!(report.contains("a secret in a command"), "{report}");
-    assert!(!scenario.contains("exec concat("), "{scenario}");
 }
 
 #[test]
