@@ -86,6 +86,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
+| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook. They must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
@@ -103,11 +104,11 @@ This is every keyword of a play, a role, a block and a task:
 
 | | Keywords |
 |---|---|
-| Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
+| Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
 | In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list` and `with_dict`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
-| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
+| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.

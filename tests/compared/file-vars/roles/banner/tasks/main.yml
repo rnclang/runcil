@@ -1,0 +1,4 @@
+- name: Record the flavor in the role
+  copy:
+    dest: "{{ out }}/banner"
+    content: "{{ flavor }}\n"

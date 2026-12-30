@@ -39,6 +39,7 @@ mod typed;
 mod undefined;
 mod uses;
 mod value;
+mod var_files;
 mod vaults;
 pub mod yaml;
 
@@ -654,10 +655,15 @@ impl Playbook {
             return Err(Error::at(&shown, bad.line, "a play is a mapping"));
         }
         let input = play::Input::new(&shown, text);
+        let mut plays = plays.to_vec();
+        let dir = path.parent().unwrap_or(Path::new("."));
+        for play in &mut plays {
+            var_files::resolve(play, dir);
+        }
         Ok(Playbook {
-            dir: path.parent().unwrap_or(Path::new(".")).to_owned(),
+            dir: dir.to_owned(),
             end: input.lines.len() + 1,
-            plays: plays.to_vec(),
+            plays,
             input,
             shown,
         })
