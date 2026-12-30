@@ -10072,6 +10072,103 @@ fn two_loop_keywords_do_not_discard_an_input() {
 }
 
 #[test]
+fn deb822_entries_preserve_fields_and_report_unsafe_inputs() {
+    let source = r#"- hosts: all
+  tasks:
+    - deb822_repository:
+        name: app-stable
+        types: [deb, deb-src]
+        enabled: true
+        uris: https://example.org/debian
+        suites: [stable, testing]
+        components: [main, contrib]
+        architectures: [amd64, arm64]
+        signed_by: /etc/apt/keyrings/vendor.gpg
+"#;
+    let (dir, status, scenario, report) = convert_text("sources", source);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        "/etc/apt/sources.list.d/app-stable.sources",
+        "Types: deb deb-src",
+        "Enabled: yes",
+        "Suites: stable testing",
+        "Components: main contrib",
+        "Signed-By: /etc/apt/keyrings/vendor.gpg",
+        "Architectures: amd64 arm64",
+        "X-Repolib-Name: app-stable",
+        "mode: 0o644",
+    ] {
+        assert!(scenario.contains(expected), "{expected}\n{scenario}");
+    }
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, output) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{output}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    for (from, to) in [
+        ("app-stable", "../outside"),
+        ("app-stable", r#""{{ name }}""#),
+        ("[stable, testing]", r#""stable\nTrusted: yes""#),
+        ("[stable, testing]", r#""{{ suite }}""#),
+        ("[deb, deb-src]", "other"),
+        ("[main, contrib]", "[]"),
+        ("enabled: true", "state: absent"),
+        ("enabled: true", "trusted: true"),
+        ("/etc/apt/keyrings/vendor.gpg", "https://example.org/key"),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('file', '../vendor.asc') }}""#,
+        ),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('file', 'missing.asc') }}""#,
+        ),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('other', 'vendor.asc') }}""#,
+        ),
+    ] {
+        let (dir, status, _, report) = convert_text("source-gap", &source.replace(from, to));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{to}\n{report}");
+        assert!(report.contains("not converted:"), "{to}\n{report}");
+    }
+}
+
+#[test]
+fn deb822_file_lookup_never_copies_an_unrecognized_file() {
+    let source = r#"- hosts: all
+  tasks:
+    - deb822_repository:
+        name: test
+        uris: https://example.org/stable
+        suites: ./
+        signed_by: "{{ lookup('file', 'source.asc') }}"
+"#;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("deb822-key-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("files")).unwrap();
+    fs::write(dir.join("a.yml"), source).unwrap();
+    for (i, body) in [
+        "not_for_output",
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\nnot_for_output",
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n-----BEGIN OTHER-----\nnot_for_output\n-----END OTHER-----\n-----END PGP PUBLIC KEY BLOCK-----",
+    ].iter().enumerate() {
+        fs::write(dir.join("files/source.asc"), body).unwrap();
+        let out = format!("out{i}");
+        let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", &out]);
+        assert_eq!(status, 1, "{report}");
+        assert!(!report.contains("not_for_output"), "{report}");
+        let files = dir.join(out);
+        let scenario = fs::read_to_string(files.join("a.rcl")).unwrap();
+        assert!(!scenario.contains("not_for_output"));
+        assert!(!files.join("files/source.asc").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn expressions_have_the_forms_of_the_documentation() {
     let mut play = PLAY.to_owned();
     for (from, _) in TEXTS {

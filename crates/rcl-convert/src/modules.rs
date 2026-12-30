@@ -96,7 +96,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 43] = [
+const MODULES: [&str; 44] = [
     "apt",
     "dnf",
     "yum",
@@ -124,6 +124,7 @@ const MODULES: [&str; 43] = [
     "set_fact",
     "include_vars",
     "apt_repository",
+    "deb822_repository",
     "apt_key",
     "yum_repository",
     "setup",
@@ -281,6 +282,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             return Ok(Out::File(file));
         }
         "apt_repository" => apt_repository(p, args, line)?,
+        "deb822_repository" => crate::deb822::repository(p, args, line)?,
         "apt_key" => {
             return Err("apt_key is not converted: give the key to apt.repository as key".into());
         }
