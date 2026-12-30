@@ -33,16 +33,20 @@ pub struct Module {
     pub resources: Vec<rcl_plan::Resource>,
     /// External template bodies, keyed by their declaration names.
     pub external: HashMap<String, rcl_syntax::TemplateFile>,
-    /// The standard packages that the module imports, in source order.
+    /// The packages that the module imports, in source order.
     pub packages: Vec<Package>,
     /// Whether the module is a file of `std/` that is compiled into the tool.
     /// Its name does not tell: a project can have a directory `std` too.
     pub standard: bool,
 }
 
-/// A standard package that a module imports, such as `import "std/apt"`
+/// A package that a module imports, such as `import "std/apt"`
 /// (std.md). Its operations stand behind the alias of the import.
 pub struct Package {
+    /// Position of the package path in the importing module.
+    pub at: Span,
+    /// Optional module exporting record types and templates.
+    pub types: Option<usize>,
     /// The alias of the import.
     pub alias: String,
     /// The operations of the manifest, each with the index of its module
@@ -83,13 +87,20 @@ pub(crate) fn is_prelude(import: &Import) -> bool {
     import.path.literal().is_some_and(|path| path == PRELUDE)
 }
 
-/// Whether an import names a standard package or the prelude: its path
-/// starts with `std/`.
+/// Whether an import names a package or the prelude, rather than a relative module.
 pub fn is_package(import: &Import) -> bool {
     import
         .path
         .literal()
-        .is_some_and(|path| path.starts_with("std/"))
+        .is_some_and(|path| !path.starts_with("./") && !path.starts_with("../"))
+}
+
+impl Package {
+    fn dependencies(&self) -> impl Iterator<Item = usize> + '_ {
+        self.types
+            .into_iter()
+            .chain(self.operations.iter().filter_map(|(_, index)| *index))
+    }
 }
 
 impl Module {
@@ -165,6 +176,10 @@ pub fn check_project_with(
     for m in &modules {
         if m.imports.len() != m.declarations().count()
             || m.imports.iter().any(|&i| i >= modules.len())
+            || m.packages
+                .iter()
+                .flat_map(Package::dependencies)
+                .any(|i| i >= modules.len())
         {
             return Err(vec![m.problem(
                 Code::ModuleNotFound,
@@ -182,11 +197,7 @@ pub fn check_project_with(
         .map(|(m, invoked)| {
             let mut reads = m.imports.clone();
             reads.extend(invoked.iter().map(|name| prelude.index[name]));
-            reads.extend(
-                m.packages
-                    .iter()
-                    .flat_map(|p| p.operations.iter().filter_map(|(_, index)| *index)),
-            );
+            reads.extend(m.packages.iter().flat_map(Package::dependencies));
             reads
         })
         .collect();
@@ -203,6 +214,21 @@ pub fn check_project_with(
                 ));
             }
             names.insert(import.alias.name.clone(), target);
+        }
+        for package in &module.packages {
+            if package
+                .dependencies()
+                .any(|target| schedule.component[index] == schedule.component[target])
+            {
+                diags.push(module.problem(
+                    Code::DependencyCycle,
+                    package.at.start,
+                    "the package import is part of a cycle",
+                ));
+            }
+            if let Some(target) = package.types {
+                names.insert(package.alias.clone(), target);
+            }
         }
         // An alias belongs to the value name space. What a file declares
         // comes before the names of the prelude, so only the names of the

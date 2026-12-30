@@ -443,3 +443,32 @@ fn sizes() {
         assert_eq!(parse_size(text), want, "{text:?}");
     }
 }
+
+#[test]
+fn package_ranges_compare_components_without_a_machine_integer_limit() {
+    use rcl_project::version_matches;
+    for (range, version, expected) in [
+        ("^1", "1.9999999999999999999999999.0", true),
+        ("^0.0", "0.0.15", true),
+        ("^0.0.3", "0.0.4", false),
+        ("^0", "0.2.3", true),
+        ("^0.00", "0.0.1", false),
+        ("^1.10", "1.9.9", false),
+        ("^1.10", "1.10.0", true),
+        ("^1", "1.0.0-beta", false),
+        ("1.2.3", "1.2.03", false),
+        (
+            "1.18446744073709551616.0",
+            "1.18446744073709551617.0",
+            false,
+        ),
+        ("^18446744073709551616", "18446744073709551617.0.0", false),
+        ("^1.18446744073709551617", "1.18446744073709551616.0", false),
+    ] {
+        assert_eq!(
+            version_matches(range, version),
+            expected,
+            "{range} {version}"
+        );
+    }
+}

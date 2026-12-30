@@ -125,7 +125,12 @@ impl Manifest {
     }
 }
 
-fn operation(package: &str, name: &str, entry: &Node) -> Result<Operation, Error> {
+/// Read one operation with the same rules for standard and project packages.
+///
+/// # Errors
+///
+/// The entry must name a module and have valid settings for a module operation.
+pub fn operation(package: &str, name: &str, entry: &Node) -> Result<Operation, Error> {
     keys(entry, name, &["module", "timeout", "once", "manages"])?;
     let module = text_of(entry, "module")?;
     let Some(module) = module.strip_prefix("./") else {

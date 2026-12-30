@@ -1,9 +1,10 @@
 //! `runcil.yaml`, the manifest at the root of a project (project.md,
 //! section 2). Its schema is spec/project/runcil.schema.json of the
 //! specification.
-//!
-//! Every key is checked. The packages and `allow.native` have no effect
-//! yet, so the values of these two sections are not kept.
+
+mod packages;
+
+pub use packages::{Dependency, Package, Pin, Pins, parse_lock, valid_range, version_matches};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -27,6 +28,12 @@ const LANGUAGE: i64 = 1;
 /// `runcil.yaml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
+    /// Direct dependencies. Each package supplies its own set for its imports.
+    pub packages: BTreeMap<String, Dependency>,
+    /// Packages for which the project explicitly allows native code.
+    pub native: HashSet<String>,
+    /// Versions and digests in the adjacent lock file, if any.
+    pub pins: Pins,
     /// The sources of the secrets of an entry scenario, by the names of the
     /// secrets (secrets.md, section 8).
     pub secrets: BTreeMap<String, SecretSource>,
@@ -265,8 +272,8 @@ impl Check {
             match key.text.as_str() {
                 "language" => self.language(node),
                 "tool" => self.tool(node),
-                "packages" => self.packages(node),
-                "allow" => self.allow(node),
+                "packages" => self.packages(node, &mut manifest.packages, true),
+                "allow" => self.allow(node, &mut manifest.native),
                 "secrets" => self.secrets(node, manifest),
                 "limits" => self.limits(node, manifest),
                 "lint" => self.lint(node, manifest),
@@ -313,7 +320,7 @@ impl Check {
         }
     }
 
-    fn packages(&mut self, node: &Node) {
+    fn packages(&mut self, node: &Node, into: &mut BTreeMap<String, Dependency>, local: bool) {
         for (key, source) in self.map(node, "packages").unwrap_or_default() {
             self.package_name(key.at, &key.text);
             let what = format!("the source of the package {}", key.text);
@@ -321,20 +328,26 @@ impl Check {
                 continue;
             };
             let mut given = HashSet::new();
+            let (mut git, mut version, mut path) = (None, None, None);
             for (key, value) in entries {
                 let name = key.text.as_str();
                 given.insert(name);
                 match name {
                     "git" => {
-                        self.filled(value, "git");
+                        git = self.filled(value, "git");
                     }
                     "version" => {
                         if let Some(range) = self.string(value, "version") {
                             self.range(value.at, &range);
+                            version = Some(range);
                         }
                     }
                     "path" => {
-                        if let Some(path) = self.string(value, "path")
+                        path = self.string(value, "path");
+                        if !local {
+                            self.error(value.at, "a package dependency needs git and version");
+                        }
+                        if let Some(path) = &path
                             && !path.starts_with("./")
                             && !path.starts_with("../")
                         {
@@ -343,6 +356,11 @@ impl Check {
                     }
                     _ => self.unknown(key, "the source of a package", "git, version and path"),
                 }
+            }
+            if let Some(path) = path {
+                into.insert(key.text.clone(), Dependency::Path(path));
+            } else if let (Some(git), Some(version)) = (git, version) {
+                into.insert(key.text.clone(), Dependency::Git { git, version });
             }
             let git = given.contains("git") && given.contains("version");
             let path = given.contains("path");
@@ -375,13 +393,12 @@ impl Check {
         }
     }
 
-    fn allow(&mut self, node: &Node) {
+    fn allow(&mut self, node: &Node, seen: &mut HashSet<String>) {
         for (key, value) in self.map(node, "allow").unwrap_or_default() {
             if key.text != "native" {
                 self.unknown(key, "allow", "native");
                 continue;
             }
-            let mut seen = HashSet::new();
             for (at, name) in self.strings(value, "native").unwrap_or_default() {
                 self.package_name(at, &name);
                 if !seen.insert(name.clone()) {
@@ -585,19 +602,20 @@ fn not_accepted(root: &Node, tool: &str) -> Option<ManifestError> {
 /// Whether a range has the version, without the text after its three numbers.
 fn in_range(range: &str, version: &str) -> bool {
     let version = version.split(['-', '+']).next().unwrap_or_default();
-    let numbers = |text: &str| -> Vec<u64> {
-        let parts = text.split('.');
-        parts.map(|n| n.parse().unwrap_or(u64::MAX)).collect()
-    };
+    // Components are canonical decimal strings. Order by length, then by
+    // digits, so that distinct large components never round to the same value.
+    fn numbers(text: &str) -> Vec<(usize, &str)> {
+        text.split('.').map(|n| (n.len(), n)).collect()
+    }
     let has = numbers(version);
     let Some(least) = range.strip_prefix('^').map(numbers) else {
         return has == numbers(range);
     };
     // The numbers up to the first that is not 0 stay the same.
-    let first = least.iter().position(|n| *n != 0);
+    let first = least.iter().position(|&(_, digits)| digits != "0");
     let same = first.map_or(least.len(), |first| first + 1);
     let mut lowest = least.clone();
-    lowest.resize(3, 0);
+    lowest.resize(3, (1, "0"));
     has >= lowest && has.get(..same) == least.get(..same)
 }
 

@@ -500,6 +500,7 @@ dependencies = [
  "rcl-syntax",
  "saphyr-parser",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
