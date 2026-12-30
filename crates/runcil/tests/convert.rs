@@ -9922,6 +9922,47 @@ fn yaml_string(text: &str) -> String {
 }
 
 #[test]
+fn setting_only_the_python_interpreter_writes_no_empty_block() {
+    let source = r#"- hosts: all
+  tasks:
+    - name: Choose an interpreter
+      set_fact:
+        ansible_python_interpreter: /usr/bin/python3
+"#;
+    let more = format!("{source}    - command: echo ready\n");
+    let mixed = format!("{source}        label: blue\n    - command: echo {{{{ label }}}}\n");
+    let unsupported = format!("{source}    - unknown_module: x\n");
+    for (i, (play, blocks, expected)) in [
+        (source, 0, 0),
+        (more.as_str(), 0, 0),
+        (mixed.as_str(), 1, 0),
+        (unsupported.as_str(), 0, 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (dir, status, scenario, report) = convert_text(&format!("interpreter-{i}"), play);
+        assert_eq!(status, *expected, "{report}");
+        assert_eq!(scenario.matches("values:\n").count(), *blocks, "{scenario}");
+        assert!(!scenario.contains("/usr/bin/python3"), "{scenario}");
+        if *blocks != 0 {
+            assert!(
+                scenario.contains("blue") && scenario.contains("label"),
+                "{scenario}"
+            );
+        }
+        if *expected == 1 {
+            assert!(report.contains("unknown_module"), "{report}");
+        }
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, if *expected == 0 { 0 } else { 3 }, "{report}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn other_expressions_are_reported() {
     let mut play = PLAY.to_owned();
     let first = play.lines().count() + 1;

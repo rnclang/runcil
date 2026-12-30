@@ -2470,6 +2470,10 @@ impl<'a> Play<'a> {
             };
             converted.push((k.clone(), value, t));
         }
+        // Connection settings can account for the entire task.
+        if converted.is_empty() {
+            return Ok(Vec::new());
+        }
         for (k, value, t) in converted {
             let set = matches!(self.lookup(&k), Some(Found::Bound(b)) if b.fact && !b.partly && !self.st.included.contains(&b.ident));
             let ident = self.fresh(&k, node.line, "variable");
