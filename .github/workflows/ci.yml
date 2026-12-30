@@ -44,6 +44,11 @@ jobs:
       - name: Verify spec.lock against the archive of its commit
         run: cargo xtask spec check
 
+      - name: Test the Linux deployment checks
+        run: |
+          python3 -B tests/deployments/test_check.py
+          python3 -B tests/deployments/check.py
+
       - name: Format
         run: cargo fmt --all --check
 

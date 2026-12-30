@@ -1,0 +1,147 @@
+# Linux deployment acceptance for 0.1
+
+A deployment starts at a playbook and includes its inventory, roles, handlers,
+files, prerequisites and every targeted host. It earns one pass when Ansible,
+the direct Runcil entry and the generated scenario agree through preview,
+apply and a second apply. A converter test or a count of individual modules
+cannot establish that result.
+
+## Selection
+
+[The fixed sample](../tests/deployments/projects.tsv) has 80 public projects,
+one owner and one playbook per project. There are 20 in each group.
+
+| Group | Task | Targets |
+| --- | --- | --- |
+| server | Set up or maintain a Linux server | One |
+| fleet | Set up or maintain Linux servers | Multiple |
+| app | Install or update an application | One |
+| rollout | Deploy an application or service across machines | Multiple |
+
+The sample was frozen on December 30, 2026, before running the converter.
+The project ID is its position in a shuffled list. Each row pins a revision
+and the Git blob of its entry point. The target count is a floor inferred
+from host patterns and topology. The complete inventory for the replay can
+require more hosts.
+
+The source was public GitHub repository search ordered by descending stars,
+100 results per page. Each query used `archived:false fork:false stars:>=5
+pushed:>=2025-01-01 is:public`. The table gives the pages taken from page one.
+
+| Search terms | Pages |
+| --- | ---: |
+| `topic:ansible-playbook` | 3 |
+| `topic:ansible-playbooks` | 1 |
+| `topic:ansible topic:linux` | 2 |
+| `topic:ansible topic:deployment` | 1 |
+| `topic:ansible topic:self-hosted` | 1 |
+| `topic:ansible topic:devops` | 3 |
+| `topic:ansible topic:provisioning` | 1 |
+| `topic:ansible topic:homelab` | 1 |
+| `ansible in:name language:YAML` | 2 |
+| `ansible in:name language:Jinja` | 7 |
+| `topic:ansible topic:docker` | 3 |
+| `topic:ansible topic:ubuntu` | 2 |
+| `topic:ansible topic:debian` | 2 |
+| `topic:ansible topic:hardening` | 1 |
+| `topic:ansible topic:kubernetes` | 3 |
+
+After deduplication by repository ID, excluding the previous role study and
+projects outside system administration left 1,617 projects. Order them by
+SHA-256 of the UTF-8 bytes of `runcil-0.1.0-linux-deployments-2026-12-30`,
+a newline and the lowercase owner and repository separated by a slash.
+Look for conventional YAML entry points in the root and deployment
+directories. Prefer site, playbook, deploy, install and setup files.
+Static inspection found 545 candidates with playbook structure.
+
+[The screening record](../tests/deployments/screen.tsv) records the first
+280 decisions and 265 candidates held in reserve. Its source hash covers the
+case-sensitive project, revision, path and blob separated by tabs, without a
+trailing newline. Classify by purpose and topology. Exclude individual tasks,
+workstations, tutorials, hardware and projects outside the four groups.
+Take at most four deployments with the same goal in one group. Exclude a
+second project from an owner already represented, a repeated blob and an
+entry for a full group. Keep the reserve separate. Do not substitute a
+reserve for an unsupported or hard-to-run entry.
+
+Search results change. Use the committed selection to reproduce this sample.
+The public projects favor popular repositories with conventional layouts.
+The four groups have equal weight by design. A score describes this sample
+and gives no estimate of the prevalence of a feature across all Ansible
+users. A common missing operation blocks acceptance independently of the
+score.
+
+## Evidence
+
+Review every entry and dependency before running it. Use disposable, isolated
+Linux machines with synthetic inventories and test data. Never run downloaded
+tasks on the operator's machine or with real credentials. The checker reads
+local evidence only. CI does not download or execute the public projects.
+
+1. Pin all dependencies, decide on the intended end state and enumerate the
+   actual inventory before measuring a case. Keep the playbook, conditions,
+   host groups and rollout order intact. Record missing prerequisites,
+   unsupported work and differences in scope. Review all conversion notes.
+2. Start the three paths from identical snapshots. Record the preview,
+   apply and repeated apply on each host. Compare files and metadata,
+   packages, service state, notifications, ordering and other observable
+   effects of the deployment. Normalize only irrelevant differences such
+   as sandbox paths. Preserve evidence of changes across hosts.
+3. Save a sanitized observation in `tests/deployments/traces/<id>.json`.
+   Keep the capture method and original logs available for independent
+   review. A digest binds the reviewed observations. It cannot prove
+   that a collector captured every effect or that a gap is rare.
+
+Every observation has the manifest's `id`, `revision` and `blob` and a
+`status`. A successful observation has status `measured`, the complete
+`hosts` list, empty `unresolved` and `omitted` lists and three maps named
+`ansible`, `direct` and `converted`. Each map has exactly those hosts.
+Each host has a `preview`, `apply` and `repeat` array. The four entries are
+the SHA-256 of the state before and after the invocation, the SHA-256 of
+its ordered change log and the integer exit code. Use lowercase hexadecimal
+digests and an empty byte string for an empty change log.
+
+Preview must leave state intact and predict the changes. Apply must make
+a change on at least one host. Repeat must leave the result intact with
+no changes. Every invocation must succeed. All three paths must agree.
+Manual translation, omissions, skips, missing hosts and missing observations
+block release. A failed ordinary deployment cannot be classified as an edge
+case to reach the threshold.
+
+For a reviewed edge case use status `edge`, the observed `failure`, a stable
+`blocker` name, its tracking `issue` number and `priority`. Repeated causes
+or issue numbers block acceptance. The target is at least 95% overall and
+in **each** group, at least 19 of 20 per group and 76 of 80 total. Split
+the residual by largest remainder with ties in this order.
+
+| Priority | Share of gaps |
+| --- | ---: |
+| `plan` (committed work) | 70% |
+| `stretch` | 20% |
+| `nice` (nice to have) | 5% |
+| `ideal` (unattainable ideal) | 5% |
+
+With four gaps this yields three committed and one stretch. With 20 it
+yields 14, four, one and one. Run `python3 -B tests/deployments/check.py
+--allocate 20` to see the allocation for a given count.
+
+## Verification
+
+Stage all source, fixtures and observations before computing `--inputs`.
+This stamp covers the Git index, including file modes, except for the
+report itself. The report is `tests/deployments/evidence.json`. Its two
+fields are `inputs` and `cases`. Each case has an `id` and the SHA-256
+of the corresponding observation file as `log`.
+
+```sh
+python3 -B tests/deployments/test_check.py
+python3 -B tests/deployments/check.py --inputs
+python3 -B tests/deployments/check.py
+python3 -B tests/deployments/check.py --require
+```
+
+The first command tests the decision on temporary data. Those results never
+count toward acceptance. Without a report, the third command reports zero
+verified deployments and the last one fails. A push of the `v0.1.0` tag
+requires a complete passing report before building the release. A rehearsal
+can test packaging independently.

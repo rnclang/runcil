@@ -1,0 +1,196 @@
+"""Verify complete deployments of Linux servers and applications for 0.1."""
+
+import argparse
+from collections import Counter
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+PROJECTS = "projects.tsv"
+PIN = "4acbeffeff8356f7fdbab70a40ac380ebf20d88d3c4149424317525d588a2423"
+GROUPS = ("server", "fleet", "app", "rollout")
+PRIORITIES = ("plan", "stretch", "nice", "ideal")
+WEIGHTS = (70, 20, 5, 5)
+SIDES = ("ansible", "direct", "converted")
+EMPTY = hashlib.sha256(b"").hexdigest()
+EVIDENCE = HERE / "evidence.json"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def inputs():
+    """Bind all tracked files and modes except the observations themselves."""
+    listing = subprocess.check_output(
+        ["git", "ls-files", "-s", "-z", "--", ".", ":(exclude)tests/deployments/evidence.json"],
+        cwd=ROOT,
+    )
+    require(listing, "missing source tree")
+    return hashlib.sha256(listing).hexdigest()
+
+
+def manifest():
+    content = (HERE / PROJECTS).read_bytes()
+    require(hashlib.sha256(content).hexdigest() == PIN, "project selection changed")
+    rows = list(csv.DictReader(io.StringIO(content.decode()), delimiter="\t"))
+    for name in ("id", "project", "blob"):
+        require(len({row[name] for row in rows}) == len(rows), f"duplicate {name}")
+    require(Counter(row["group"] for row in rows) == {k: 20 for k in GROUPS}, "wrong group sizes")
+    for row in rows:
+        minimum = 2 if row["group"] in ("fleet", "rollout") else 1
+        require(int(row["minimum_hosts"]) >= minimum, "missing hosts in the project plan")
+    return {row["id"]: row for row in rows}
+
+
+def allocate(count):
+    """Use largest remainders for whole cases, in priority order for ties."""
+    require(count >= 0, "negative number of cases")
+    sizes = [count * weight // 100 for weight in WEIGHTS]
+    order = sorted(range(4), key=lambda i: count * WEIGHTS[i] % 100, reverse=True)
+    for index in order[:count - sum(sizes)]:
+        sizes[index] += 1
+    return sizes
+
+
+def unique(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, "duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def same_keys(data, keys, message):
+    require(isinstance(data, dict) and set(data) == set(keys), message)
+
+
+def host_run(phases):
+    same_keys(phases, ("preview", "apply", "repeat"), "incomplete run")
+    for observation in phases.values():
+        require(isinstance(observation, list) and len(observation) == 4, "incomplete observation")
+        require(all(digest(s) for s in observation[:3]), "invalid digest")
+        require(type(observation[3]) is int and observation[3] == 0, "failed command")
+    start, preview, plan, _ = phases["preview"]
+    before, end, changes, _ = phases["apply"]
+    again, final, repeated, _ = phases["repeat"]
+    require(start == preview == before, "preview wrote to the host or apply started elsewhere")
+    require(plan == changes, "the plan and the changes differ")
+    require(end == again == final and repeated == EMPTY, "repeat changed the host")
+    require((start == end) == (changes == EMPTY), "state and change log disagree")
+    return start != end
+
+
+def workflow(record, project):
+    same_keys(record, ("id", "revision", "blob", "status", "hosts", "unresolved", "omitted", *SIDES),
+              "incomplete evidence")
+    require(record["unresolved"] == [] and record["omitted"] == [], "manual or omitted work")
+    hosts = record["hosts"]
+    require(isinstance(hosts, list) and all(isinstance(h, str) and h.strip() for h in hosts),
+            "invalid host names")
+    require(len(set(hosts)) == len(hosts) >= int(project["minimum_hosts"]), "missing or duplicate host")
+    if project["group"] in ("server", "app"):
+        require(len(hosts) == 1, "wrong topology")
+    for side in SIDES:
+        same_keys(record[side], hosts, "wrong set of hosts")
+        changed = [host_run(record[side][h]) for h in hosts]
+        require(any(changed), "nothing was deployed")
+        require(record[side] == record["ansible"], "the host observations differ from Ansible")
+
+
+def score(projects, report, traces):
+    same_keys(report, ("inputs", "cases"), "invalid report")
+    require(report["inputs"] == inputs(), "stale evidence")
+    cases = report["cases"]
+    require(isinstance(cases, list) and len(cases) == len(projects), "incomplete coverage")
+    seen, logs, blockers, issues = set(), set(), set(), set()
+    passed, residual = Counter(), Counter()
+    for entry in cases:
+        same_keys(entry, ("id", "log"), "invalid case")
+        item = entry["id"]
+        require(item in projects and item not in seen, "unknown or duplicate project")
+        seen.add(item)
+        project = projects[item]
+        proof = entry["log"]
+        require(digest(proof) and proof not in logs and proof != EMPTY, f"{item} needs a separate log")
+        logs.add(proof)
+        path = traces / (item + ".json")
+        require(path.is_file() and not path.is_symlink() and not traces.is_symlink(),
+                f"{item} needs a regular trace file")
+        raw = path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == proof, f"{item} trace has changed")
+        record = json.loads(raw, object_pairs_hook=unique)
+        require(isinstance(record, dict) and record.get("id") == item, "wrong trace")
+        require(record.get("revision") == project["revision"], f"{item} has a different revision")
+        require(record.get("blob") == project["blob"], f"{item} has a different playbook")
+        status = record.get("status")
+        if status == "measured":
+            try:
+                workflow(record, project)
+            except ValueError as exc:
+                raise ValueError(f"{item} {exc}") from exc
+            passed[project["group"]] += 1
+        elif status == "edge":
+            same_keys(record, ("id", "revision", "blob", "failure", "status", "blocker", "priority", "issue"),
+                      "incomplete failure report")
+            blocker, priority, issue = record["blocker"], record["priority"], record["issue"]
+            require(isinstance(blocker, str) and re.fullmatch("[a-z][a-z0-9-]+", blocker),
+                    "missing cause")
+            require(blocker not in blockers, "a repeated blocker is not an edge case")
+            require(type(issue) is int and issue > 0 and priority in PRIORITIES, "unplanned gap")
+            require(issue not in issues, "a repeated issue is not an edge case")
+            require(isinstance(record["failure"], str) and record["failure"].strip(),
+                    "missing failure observation")
+            issues.add(issue)
+            blockers.add(blocker)
+            residual[priority] += 1
+        else:
+            raise ValueError(f"{item} has a common blocker or unmeasured work")
+    total = sum(passed.values())
+    sizes = Counter(p["group"] for p in projects.values())
+    for group, n in sizes.items():
+        require(100 * passed[group] >= 95 * n, f"{group} has {passed[group]}/{n} below 95%")
+    require(100 * total >= 95 * len(projects), "below 95% overall")
+    require([residual[k] for k in PRIORITIES] == allocate(len(blockers)), "wrong residual priorities")
+    return " ".join([f"{total}/{len(projects)}"] + [f"{k} {passed[k]}/{sizes[k]}" for k in GROUPS])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence", type=Path, default=EVIDENCE)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--inputs", action="store_true")
+    modes.add_argument("--allocate", type=int)
+    modes.add_argument("--require", action="store_true")
+    args = parser.parse_args()
+    if args.inputs:
+        print(inputs())
+    elif args.allocate is not None:
+        print(json.dumps(allocate(args.allocate)))
+    else:
+        projects = manifest()
+        if not args.evidence.is_file():
+            print(f"0/{len(projects)} verified, {len(projects)} unmeasured")
+            return int(args.require)
+        data = json.loads(args.evidence.read_bytes(), object_pairs_hook=unique)
+        print(score(projects, data, args.evidence.parent / "traces"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Linux deployment evidence rejected. {error}")
