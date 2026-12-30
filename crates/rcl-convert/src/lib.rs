@@ -159,6 +159,45 @@ impl Conversion {
     }
 }
 
+/// Convert command-line paths inside a project. Search its roles after
+/// those next to the playbook or role, without reading Ansible settings.
+///
+/// # Errors
+///
+/// An input is outside the root, cannot be read, or cannot be converted.
+pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conversion, Error> {
+    let dir = root
+        .canonicalize()
+        .map_err(|e| Error::new(format!("{}: {e}", root.display())))?;
+    if !dir.is_dir() {
+        return Err(Error::new(format!(
+            "{}: expected a project directory",
+            root.display()
+        )));
+    }
+    let (result, reads) = disk::below(&dir, Some(root), limits, || {
+        for path in paths {
+            if !disk::inside(path) {
+                return Err(Error::new(format!(
+                    "{}: input outside the project",
+                    path.display()
+                )));
+            }
+        }
+        convert(paths)
+    });
+    if let Some(path) = reads.outside.first() {
+        return Err(Error::new(format!(
+            "{}: file outside the project",
+            path.display()
+        )));
+    }
+    if let Some((path, reason)) = reads.failed {
+        return Err(Error::new(format!("{}: {reason}", path.display())));
+    }
+    result
+}
+
 /// Converts the playbooks, the roles, the files of tasks and the inventories
 /// that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
@@ -172,8 +211,7 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         if path.is_dir() {
             continue;
         }
-        let text =
-            std::fs::read_to_string(path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
+        let text = disk::text(path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         if vaults::is_sealed(&text) {
             return Err(Error::new(format!(
                 "{shown}: the file is under a vault, and nothing decrypts it here: convert a copy of it in plain text"
@@ -374,7 +412,7 @@ fn attempt(
     } else {
         None
     };
-    let (out, root) = disk::below(root, limits, || {
+    let (out, root) = disk::below(root, None, limits, || {
         let path = Path::new(path);
         if disk::is_dir(path) {
             let asks = roles::convert_role(&project, path, Path::new(""))?;
@@ -496,7 +534,7 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
 
 /// Whether the file is a list of plays.
 fn is_playbook(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|text| {
+    disk::text(file).is_ok_and(|text| {
         let list = yaml::parse(&text).is_ok_and(|doc| doc.items().is_some());
         list && holds_tasks(file, &text, 0).is_ok_and(|tasks| !tasks)
     })
@@ -564,7 +602,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
         );
     } else if name.contains("{{") {
         line.text = "import_playbook with a computed name is not converted".to_owned();
-    } else if !path.is_file() {
+    } else if !disk::is_file(&path) {
         line.text = format!("the playbook {name} is not next to this one");
     } else {
         line.kind = Kind::Note;
@@ -584,8 +622,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
             }]);
         }
         let shown = path.to_string_lossy().into_owned();
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
+        let text = disk::text(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         return playbook(project, &path, &text, true);
     }
     project.report(&mut vec![line]);

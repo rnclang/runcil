@@ -1133,3 +1133,71 @@ fn become_of_the_tasks_of_an_entry() {
     assert!(!sudo("none.yml").used);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn scoped_conversion_never_drops_a_role_task_above_a_limit() {
+    let task = "- debug: {msg: retained_task}\n";
+    let root = project("scoped-limit", &[("web/tasks/main.yml", task)]);
+    let convert = |file, project| {
+        rcl_convert::convert_in(&root, &[root.join("web")], Limits { file, project })
+    };
+    for (file, project) in [(16, 4096), (4096, 16)] {
+        let Err(error) = convert(file, project) else {
+            panic!("a task was silently dropped at limits {file}, {project}");
+        };
+        let text = error.to_string();
+        assert!(
+            text.contains("main.yml") && text.contains("limit"),
+            "{text}"
+        );
+    }
+    for limit in [task.len() as u64, u64::MAX] {
+        let conversion = convert(limit, limit).expect("a task within the limit");
+        assert!(
+            conversion
+                .files
+                .iter()
+                .any(|(_, text)| { String::from_utf8_lossy(text).contains("retained_task") })
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn scoped_conversion_distinguishes_a_missing_vars_directory_from_an_outside_one() {
+    use std::os::unix::fs::symlink;
+    let dir = project(
+        "scoped-vars",
+        &[
+            ("project/hosts.yml", "all:\n  hosts: {server: {}}\n"),
+            ("external/all.yml", "label: foreign\n"),
+            ("external/server.yml", "label: foreign\n"),
+            ("project/values/all.yml", "label: local_data\n"),
+            ("project/values/server.yml", "label: local_data\n"),
+        ],
+    );
+    let root = dir.join("project");
+    let convert = || rcl_convert::convert_in(&root, &[root.join("hosts.yml")], LIMITS);
+    assert!(convert().is_ok());
+    for name in ["group_vars", "host_vars"] {
+        let path = root.join(name);
+        symlink(dir.join("external"), &path).unwrap();
+        let Err(error) = convert() else {
+            panic!("the converter lost the variables of {name}");
+        };
+        let text = error.to_string();
+        assert!(text.contains(name) && text.contains("outside"), "{text}");
+        fs::remove_file(&path).unwrap();
+        symlink(root.join("values"), &path).unwrap();
+        let conversion = convert().unwrap();
+        assert!(
+            conversion
+                .files
+                .iter()
+                .any(|(_, text)| { String::from_utf8_lossy(text).contains("local_data") })
+        );
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -767,7 +767,12 @@ pub(crate) fn find_role(name: &str, dirs: &[PathBuf], place: &str) -> Result<Pat
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let found = plain.then(|| dirs.iter().map(|d| d.join(rel)).find(|p| disk::is_dir(p)));
+    let found = plain.then(|| {
+        dirs.iter()
+            .map(|dir| dir.join(rel))
+            .chain(disk::project_roles().map(|dir| dir.join(rel)))
+            .find(|path| disk::is_dir(path))
+    });
     found
         .flatten()
         .ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))

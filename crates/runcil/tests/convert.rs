@@ -9233,6 +9233,131 @@ fn a_secret_stands_only_where_a_run_protects_it() {
 }
 
 #[test]
+fn nested_playbooks_find_roles_in_the_selected_project_only() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nested-roles-{}", std::process::id()));
+    fs::create_dir(&dir).expect("new test directory");
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).expect("directories");
+        fs::write(path, data).expect("write fixture");
+    };
+    let run = |args: &[&str], expected: i32| {
+        let (status, text) = runcil(&dir, args);
+        assert_eq!(status, expected, "{args:?} {text}");
+        text
+    };
+    let entry = "project/plays/app/site.yml";
+    let check = ["check", "--os", "linux", "--project-root", "project", entry];
+    let convert = |output: &str| {
+        let text = run(
+            &["convert", "--project-root", "project", entry, "-o", output],
+            0,
+        );
+        assert!(!text.contains("not converted:"), "{text}");
+        let scenario = format!("{output}/site.rcl");
+        run(&["check", "--os", "linux", &scenario], 0);
+        tree(&dir.join(output))
+            .values()
+            .map(|data| String::from_utf8_lossy(data).into_owned())
+            .collect::<String>()
+    };
+    put(
+        entry,
+        "- hosts: localhost\n  gather_facts: false\n  roles: [frontend]\n",
+    );
+    put(
+        "project/ansible.cfg",
+        "[defaults]\nroles_path = ../foreign\n",
+    );
+    put(
+        "foreign/frontend/tasks/main.yml",
+        "- debug: {msg: from-elsewhere}\n",
+    );
+    assert!(run(&check, 3).contains("RCL2110"));
+    put(
+        "project/roles/frontend/tasks/main.yml",
+        "- debug: {msg: project-role}\n",
+    );
+    put(
+        "project/roles/frontend/meta/main.yml",
+        "dependencies: [base]\n",
+    );
+    put(
+        "project/roles/base/tasks/main.yml",
+        "- debug: {msg: project-dependency}\n",
+    );
+    run(&check, 0);
+    let text = convert("out");
+    assert!(
+        text.contains("project-role") && text.contains("project-dependency"),
+        "{text}"
+    );
+    assert!(!text.contains("from-elsewhere"));
+    assert!(run(&["check", "--os", "linux", entry], 3).contains("RCL2110"));
+    let unrooted = run(&["convert", entry, "-o", "local-only"], 1);
+    assert!(unrooted.contains("not converted:"), "{unrooted}");
+
+    put(
+        "project/plays/app/roles/frontend/tasks/main.yml",
+        "- debug: {msg: nearest}\n",
+    );
+    put(
+        "project/plays/app/roles/frontend/meta/main.yml",
+        "dependencies: [base]\n",
+    );
+    run(&check, 0);
+    let nearer = convert("near");
+    assert!(
+        nearer.contains("nearest") && nearer.contains("project-dependency"),
+        "{nearer}"
+    );
+    assert!(!nearer.contains("project-role"));
+    put(
+        "project/plays/app/roles/base/tasks/main.yml",
+        "- debug: {msg: sibling}\n",
+    );
+    let sibling = convert("sibling");
+    assert!(
+        sibling.contains("sibling") && !sibling.contains("project-dependency"),
+        "{sibling}"
+    );
+
+    let bad = |path: &str| {
+        let text = run(
+            &["convert", path, "--project-root=project", "-o", "outside"],
+            2,
+        );
+        assert!(
+            text.contains("outside") && !text.contains("from-elsewhere"),
+            "{text}"
+        );
+        assert!(!dir.join("outside").exists());
+    };
+    bad("foreign/frontend");
+    put("project/read.yml", "- import_playbook: ../away.yml\n");
+    put(
+        "away.yml",
+        "- hosts: localhost\n  tasks:\n    - debug: {msg: from-elsewhere}\n",
+    );
+    bad("project/read.yml");
+    std::os::unix::fs::symlink(
+        dir.join("foreign/frontend"),
+        dir.join("project/roles/linked"),
+    )
+    .expect("symlink");
+    put(
+        entry,
+        "- hosts: localhost\n  gather_facts: false\n  roles: [linked]\n",
+    );
+    bad(entry);
+    let diagnostic = runcil(&dir, &check);
+    assert_ne!(diagnostic.0, 0);
+    assert!(!diagnostic.1.contains("from-elsewhere"));
+    fs::remove_dir_all(&dir).expect("remove test directory");
+}
+
+#[test]
 fn a_link_that_points_nowhere_is_not_replaced() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("convert-link-{}", std::process::id()));

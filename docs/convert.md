@@ -510,6 +510,19 @@ invocation. The role is searched in `roles/` next to the playbook and next to
 the playbook itself, and for a role in its own `roles/` and next to it. A role
 that is not there, such as one of Ansible Galaxy, is reported.
 
+If the project keeps its playbooks in a subdirectory, specify the root.
+Runcil then also looks in `roles/` under that root after checking the
+directories above. It reads no `ansible.cfg` or Ansible environment settings.
+
+```sh
+runcil check --project-root . --os linux playbooks/site.yml
+runcil convert --project-root . playbooks/site.yml -o converted
+```
+
+The paths on the command line still start at the working directory.
+Roles, imports, and input files must stay inside the selected project,
+including the targets of symbolic links. The output may be outside it.
+
 **Parameters.** If the play sets no variable of the role, its scenario takes
 all parameters of the module over with `embed web.Params` and `forward args`.
 Else it gives the module the variables that it has, and a note lists the

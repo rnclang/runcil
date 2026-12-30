@@ -15,11 +15,17 @@ use crate::Limits;
 pub(crate) struct Root {
     /// The directory, without links in its path.
     dir: PathBuf,
+    /// For convert, paths start at the working directory. Keep the spelling
+    /// of the selected root for diagnostics. Imports use project paths.
+    command_root: Option<PathBuf>,
     limits: Limits,
     /// The files that were read, in their order.
     pub read: Vec<(PathBuf, Vec<u8>)>,
     /// The files outside of the root that the input names.
     pub outside: Vec<PathBuf>,
+    /// A role can recover from a failed read by treating the file as
+    /// absent. A scoped conversion must still report the failed read.
+    pub failed: Option<(PathBuf, String)>,
 }
 
 thread_local! {
@@ -27,8 +33,13 @@ thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` with every path relative to `dir`, and gives what was read.
-pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T, Root) {
+/// Limit reads to the canonical directory `dir` and give what was read.
+pub(crate) fn below<T>(
+    dir: &Path,
+    command_root: Option<&Path>,
+    limits: Limits,
+    f: impl FnOnce() -> T,
+) -> (T, Root) {
     /// Ends the scope also when the conversion panics.
     struct Scope;
     impl Drop for Scope {
@@ -38,6 +49,7 @@ pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T,
     }
     ROOT.set(Some(Root {
         dir: dir.to_owned(),
+        command_root: command_root.map(Path::to_owned),
         limits,
         ..Root::default()
     }));
@@ -51,16 +63,16 @@ pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T,
 /// The path for the system.
 fn full(path: &Path) -> PathBuf {
     ROOT.with_borrow(|root| match root {
-        Some(root) => root.dir.join(path),
-        None => path.to_owned(),
+        Some(root) if root.command_root.is_none() => root.dir.join(path),
+        _ => path.to_owned(),
     })
 }
 
 /// Whether the path is below the root, also after its links.
-fn inside(path: &Path) -> bool {
+pub(crate) fn inside(path: &Path) -> bool {
     ROOT.with_borrow(|root| {
         root.as_ref().is_none_or(|root| {
-            let real = root.dir.join(path).canonicalize();
+            let real = canonicalize(path);
             real.is_ok_and(|p| p.starts_with(&root.dir))
         })
     })
@@ -79,9 +91,7 @@ pub(crate) fn canonicalize(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<fs::ReadDir> {
-    if !inside(path.as_ref()) {
-        return Err(io::ErrorKind::NotFound.into());
-    }
+    check_path(path.as_ref())?;
     fs::read_dir(full(path.as_ref()))
 }
 
@@ -93,10 +103,22 @@ pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Search the project's roles last, only when there is a project root.
+pub(crate) fn project_roles() -> Option<PathBuf> {
+    ROOT.with_borrow(|root| {
+        let root = root.as_ref()?;
+        let base = root.command_root.as_deref().unwrap_or(Path::new(""));
+        Some(base.join("roles"))
+    })
+}
+
 /// The path of an import for the one of [`canonicalize`].
 pub(crate) fn relative(path: &Path) -> PathBuf {
     ROOT.with_borrow(|root| {
-        let below = root.as_ref().and_then(|r| path.strip_prefix(&r.dir).ok());
+        let below = root
+            .as_ref()
+            .filter(|r| r.command_root.is_none())
+            .and_then(|r| path.strip_prefix(&r.dir).ok());
         below.unwrap_or(path).to_owned()
     })
 }
@@ -120,30 +142,41 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     };
     let mut bytes = Vec::new();
     let file = fs::File::open(full(path))?;
-    file.take(limit + 1).read_to_end(&mut bytes)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("the file is larger than the limit"));
     }
     Ok(bytes)
 }
 
+/// Missing optional directories and files are distinct from inputs that
+/// resolve outside the project. Remember the latter even if the caller
+/// ignores the error while searching for role files.
+fn check_path(path: &Path) -> io::Result<()> {
+    if inside(path) {
+        return Ok(());
+    }
+    canonicalize(path)?;
+    ROOT.with_borrow_mut(|root| {
+        if let Some(root) = root {
+            root.outside.push(path.to_owned());
+        }
+    });
+    Err(io::Error::other("the input is outside of the project"))
+}
+
 /// The bytes of a file that the result depends on.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
-    if !inside(path) {
-        canonicalize(path)?;
-        ROOT.with_borrow_mut(|root| {
-            if let Some(root) = root {
-                root.outside.push(path.to_owned());
-            }
-        });
-        return Err(io::Error::other("the file is outside of the project"));
-    }
+    check_path(path)?;
     // Who asked for the module reports a file that is too large.
     let bytes = bytes(path);
     ROOT.with_borrow_mut(|root| {
-        if let Some(root) = root
-            && !root.read.iter().any(|(p, _)| p == path)
-        {
+        let Some(root) = root else { return };
+        if let Err(e) = &bytes {
+            root.failed
+                .get_or_insert_with(|| (path.to_owned(), e.to_string()));
+        }
+        if !root.read.iter().any(|(p, _)| p == path) {
             let bytes = bytes.as_deref().unwrap_or_default();
             root.read.push((path.to_owned(), bytes.to_owned()));
         }
