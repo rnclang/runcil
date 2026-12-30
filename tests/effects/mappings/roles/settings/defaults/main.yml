@@ -7,3 +7,5 @@ settings_environment: {}
 settings_labels: {}
 settings_data: {}
 settings_document: "{{ {'debug': false, 'names': ['a', 'b'], 'workers': 4} | combine(settings_data) }}"
+settings_apps: {}
+settings_unused: {}

@@ -9692,6 +9692,63 @@ fn many_path_choices_still_expose_relative_names() {
 }
 
 #[test]
+fn the_values_of_a_role_map_can_be_records() {
+    for (i, keyword) in ["loop: '{{ apps | dict2items }}'", "with_dict: '{{ apps }}'"]
+        .iter()
+        .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("record-items-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("app/tasks")).unwrap();
+        fs::create_dir_all(dir.join("app/defaults")).unwrap();
+        fs::write(dir.join("app/defaults/main.yml"), "apps: {}\n").unwrap();
+        fs::write(
+            dir.join("app/tasks/main.yml"),
+            format!(
+                "- copy:\n    dest: '/srv/{{{{ item.key }}}}'\n    content: '{{{{ item.value.color }}}} {{{{ item.value.region }}}}'\n  {keyword}\n"
+            ),
+        )
+        .unwrap();
+        let (status, report) = runcil(&dir, &["convert", "app", "-o", "out"]);
+        assert_eq!(status, 0, "{report}");
+        assert!(report.contains("order of their keys"), "{report}");
+        let scenario = fs::read_to_string(dir.join("out/app.rcl")).unwrap();
+        for part in [
+            "param apps: map[",
+            "item.key",
+            "item.value.color",
+            "item.value.region",
+        ] {
+            assert!(scenario.contains(part), "{scenario}");
+        }
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/app.rcl"]);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        for (apps, valid) in [
+            ("{}", true),
+            (
+                "{web: {color: blue, region: west}, api: {color: green, region: east}}",
+                true,
+            ),
+            ("{web: {color: blue}}", false),
+            ("{web: {color: blue, region: west}, api: false}", false),
+        ] {
+            fs::write(
+                dir.join("site.yml"),
+                format!("- hosts: all\n  roles:\n    - role: app\n      apps: {apps}\n"),
+            )
+            .unwrap();
+            let (status, report) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+            assert_eq!(status == 0, valid, "{apps}\n{report}");
+            if !valid {
+                assert!(report.contains("RCL2110"), "{report}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn with_dict_binds_the_same_pairs_as_dict2items() {
     let play = r#"- hosts: all
   gather_facts: false

@@ -15,3 +15,13 @@
 - name: Say that there are no labels
   command: note no-labels
   when: settings_labels == {}
+- name: Write each application's settings
+  copy:
+    dest: "/srv/mappings/{{ item.key }}.conf"
+    content: "{{ item.value.color }} {{ item.value.region }}\n"
+  loop: "{{ settings_apps | dict2items }}"
+- name: Skip an empty mapping
+  copy:
+    dest: "/srv/mappings/unused-{{ item.key }}"
+    content: "{{ item.value.color }}"
+  with_dict: "{{ settings_unused }}"

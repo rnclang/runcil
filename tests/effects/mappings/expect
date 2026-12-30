@@ -1,7 +1,11 @@
 1 succeeds
 1 writes /srv/mappings/settings
 1 writes /srv/mappings/document.json
+1 writes /srv/mappings/api.conf
+1 writes /srv/mappings/worker.conf
 1 calls note 4
 2 succeeds
 2 keeps /srv/mappings/settings
+2 keeps /srv/mappings/api.conf
+2 keeps /srv/mappings/worker.conf
 2 calls note 4

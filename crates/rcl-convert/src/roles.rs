@@ -2592,8 +2592,11 @@ impl Play<'_> {
                         Some(Found::Hidden(reason)) => return Err(reason),
                         Some(Found::Value(v)) => {
                             self.typed = true;
-                            // The parameter has its type already.
-                            let texts = std::mem::replace(&mut self.texts, true);
+                            // Keep records intact when the role reads fields of each map
+                            // value. Only a flat mapping can turn scalar values into text.
+                            let records =
+                                matches!(&take.ty, Ty::Map(t) if matches!(**t, Ty::Record(_)));
+                            let texts = std::mem::replace(&mut self.texts, !records);
                             let t = self.arg(&v, Some(&take.ty), line);
                             self.texts = texts;
                             self.typed = false;

@@ -9,3 +9,6 @@
     - role: settings
       settings_custom: {Port: 2222, UseDNS: "no"}
       settings_environment: "{{ more_environment }}"
+      settings_apps:
+        api: {color: blue, region: west}
+        worker: {color: green, region: east}
