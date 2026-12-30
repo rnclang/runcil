@@ -7492,6 +7492,59 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "regex_replace checks the replacement type at every role call",
+        files: &[
+            ("roles/show/defaults/main.yml", "replacement_text: text\n"),
+            (
+                "roles/show/tasks/main.yml",
+                "- debug: {msg: \"{{ 'old' | regex_replace('old', replacement_text) }}\"}\n",
+            ),
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: show, replacement_text: new}\n    - {role: show, replacement_text: 42}\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:4: not converted: the module show takes replacement_text with another type",
+        ],
+        lacks: &["play.yml:3: not converted:", "replacement_text: \"42\""],
+    },
+    Row {
+        name: "regex_replace reads the whole group number and refuses malformed references",
+        files: &[(
+            "play.yml",
+            r#"- hosts: all
+  vars:
+    ten: '\10'
+    one_zero: '\g<1>0'
+    unfinished: '\g<1'
+    octal: '\123'
+    dollar: '${1}'
+  tasks:
+    - debug: {msg: "{{ 'abcdefghij' | regex_replace('(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)', ten) }}"}
+    - debug: {msg: "{{ 'a' | regex_replace('(a)', one_zero) }}"}
+    - debug: {msg: "{{ 'a' | regex_replace('(a)', dollar) }}"}
+    - debug: {msg: "{{ 'a' | regex_replace('(a)', ten) }}"}
+    - debug: {msg: "{{ 'a' | regex_replace('(a)', unfinished) }}"}
+    - debug: {msg: "{{ 'a' | regex_replace('(a)', octal) }}"}
+"#,
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:12: not converted:",
+            "play.yml:13: not converted:",
+            "play.yml:14: not converted:",
+        ],
+        lacks: &[
+            "play.yml:9: not converted:",
+            "play.yml:10: not converted:",
+            "play.yml:11: not converted:",
+        ],
+    },
+    Row {
         name: "regex_replace accepts computed text but not a computed pattern or a hidden result",
         files: &[(
             "a.yml",

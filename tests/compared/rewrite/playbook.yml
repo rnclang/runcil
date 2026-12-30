@@ -3,6 +3,7 @@
   connection: local
   gather_facts: false
   vars:
+    refs: '\10,\g<1>0,${1}'
     original: "one=service://localhost:9000\ntwo=service://localhost:9000\nkeep=none\n"
   tasks:
     - name: Point both clients at this node
@@ -16,4 +17,10 @@
       copy:
         dest: "{{ out }}/other"
         content: "{{ original | regex_replace('absent', endpoint) }}"
+        mode: '0640'
+    - name: Keep the tenth group, a digit after a reference and literal dollar text
+      when: not (bypass | default(false))
+      copy:
+        dest: "{{ out }}/groups"
+        content: "{{ 'abcdefghij' | regex_replace('(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)', refs) }}"
         mode: '0640'

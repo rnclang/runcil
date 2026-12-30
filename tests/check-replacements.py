@@ -37,6 +37,8 @@ def check(runcil, work):
         expected = original.replace("localhost:9000", value + ":8443")
         if clients.read_text() != expected or (out / "other").read_text() != original:
             raise AssertionError("replacement data was expanded or an unrelated line changed")
+        if (out / "groups").read_text() != "j,a0,${1}":
+            raise AssertionError("an indexed group or a literal dollar changed")
         if " 0 changed," not in run(*args):
             raise AssertionError("repeat application changed a file")
         clients.write_text("unchanged\n")

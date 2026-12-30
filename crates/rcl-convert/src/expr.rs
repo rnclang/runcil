@@ -2755,10 +2755,11 @@ impl Play<'_> {
                 let new = match args.list.get(1) {
                     Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
                     Some(expr) => {
-                        let value = self.expr(expr, text, line)?.present()?;
-                        if value.ty != Ty::Str {
-                            return Err("regex_replace needs a string replacement".into());
-                        }
+                        let value = self.required_string(
+                            expr,
+                            line,
+                            "regex_replace needs a string replacement",
+                        )?;
                         if value.secret {
                             return Err(
                                 "a secret in a computed replacement is not converted".into()
@@ -3676,15 +3677,39 @@ fn replacement(s: &str, groups: usize) -> Result<String, Reason> {
                         out.push('\n');
                         continue;
                     }
-                    Some(d) if d.is_ascii_digit() && d != '0' => d.to_string(),
-                    Some('g') => {
-                        let rest: String = chars.by_ref().take_while(|c| *c != '>').collect();
-                        rest.trim_start_matches('<').to_owned()
+                    Some(d @ '1'..='9') => {
+                        let mut digits = d.to_string();
+                        if let Some(next) = chars.next_if(char::is_ascii_digit) {
+                            // Python reads three octal digits as a character, not a group.
+                            if d <= '7' && next <= '7' && matches!(chars.peek(), Some('0'..='7')) {
+                                return Err(format!("the replacement {s:?} is not converted"));
+                            }
+                            digits.push(next);
+                        }
+                        digits
+                    }
+                    Some('g') if chars.next() == Some('<') => {
+                        let mut digits = String::new();
+                        while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                            digits.push(d);
+                        }
+                        if digits.is_empty() || chars.next() != Some('>') {
+                            return Err(format!("the replacement {s:?} is not converted"));
+                        }
+                        digits
                     }
                     _ => return Err(format!("the replacement {s:?} is not converted")),
                 };
                 match number.parse::<usize>() {
-                    Ok(n) if n <= groups => out.push_str(&format!("${{{n}}}")),
+                    Ok(n) if n <= groups => {
+                        // Choose the spelling here. A later pass over the result
+                        // would also shorten literal dollar text such as ${1}.
+                        if n < 10 && !chars.peek().is_some_and(char::is_ascii_digit) {
+                            out.push_str(&format!("${n}"));
+                        } else {
+                            out.push_str(&format!("${{{n}}}"));
+                        }
+                    }
                     _ => {
                         return Err(format!(
                             "the replacement {s:?} names a group that the pattern does not have"
@@ -3693,20 +3718,6 @@ fn replacement(s: &str, groups: usize) -> Result<String, Reason> {
                 }
             }
             c => out.push(c),
-        }
-    }
-    // The short form where nothing after it could belong to the number.
-    for n in 0..=groups.min(9) {
-        let long = format!("${{{n}}}");
-        let mut at = 0;
-        while let Some(i) = out[at..].find(&long).map(|i| i + at) {
-            let end = i + long.len();
-            if out[end..].starts_with(|c: char| c.is_ascii_digit()) {
-                at = end;
-            } else {
-                out.replace_range(i..end, &format!("${n}"));
-                at = i + 2;
-            }
         }
     }
     Ok(out)
