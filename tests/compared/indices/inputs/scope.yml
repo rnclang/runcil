@@ -1,0 +1,15 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  vars:
+    servers: [red, blue, red]
+    pos: outside
+    element: preserved
+  tasks:
+    - debug:
+        msg: "inside-{{ pos }}-{{ servers[pos] }}-{{ element }}"
+      loop: "{{ range(servers | length) | list }}"
+      loop_control:
+        loop_var: pos
+    - debug:
+        msg: "after-{{ pos }}-{{ element }}"

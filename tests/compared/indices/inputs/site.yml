@@ -1,0 +1,21 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  vars:
+    servers: [red, blue, red]
+  tasks:
+    - name: Record each selected position
+      copy:
+        content: "{{ servers[pos] }}"
+        dest: "{{ out }}/app-{{ pos }}"
+        mode: "0600"
+      loop: "{{ range(0, servers | length) | list }}"
+      loop_control:
+        loop_var: pos
+      when: pos != 1
+    - name: Select a whole list
+      copy:
+        content: "{{ servers[item] }}"
+        dest: "{{ out }}/all-{{ item }}"
+        mode: "0600"
+      loop: "{{ range(servers | length) | list }}"
