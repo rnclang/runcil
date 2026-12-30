@@ -20,6 +20,10 @@ repeating the opening, and distinguish facts from assumptions. -->
 
 ## Expected outcome
 
+<!-- If this change introduces or extends a public API, answer all six
+questions in [Design review requirements](../API_DESIGN.md#design-review-requirements)
+in this section. Resolve design violations before merging. -->
+
 <!-- Explain what should be possible or different when this work is
 complete. Give observable conditions that a reviewer can check. Include
 scope and meaningful limitations.

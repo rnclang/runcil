@@ -12,6 +12,10 @@ several changes are in progress. Do not touch changes that are not yours.
 
 ## Before the change
 
+Read and apply [Runcil design principles](API_DESIGN.md) before planning,
+implementing, or reviewing any change. That document is part of these
+instructions. Treat violations as blocking review findings.
+
 1. Find the nearest implementation, its caller, and its tests.
 2. Every pull request closes at least one existing issue. Open an issue before
    a change that alters behavior.
