@@ -1,0 +1,2 @@
+selected: "{{ probe.stdout if probe.rc == 0 else 'unknown' }}"
+display: "status={{ selected }}"

@@ -1,0 +1,21 @@
+- name: Read the old value
+  command:
+    argv: [printf, blue]
+  register: probe
+  changed_when: false
+
+- name: Take the first reading
+  copy:
+    dest: "{{ out }}/first"
+    content: "{{ display }}"
+
+- name: Read the new value
+  command:
+    argv: [printf, green]
+  register: probe
+  changed_when: false
+
+- name: Take the second reading
+  copy:
+    dest: "{{ out }}/second"
+    content: "{{ display }}"

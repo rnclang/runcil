@@ -460,6 +460,15 @@ fn assertions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
     }
 }
 
+/// Collect the variables a template reads. Literal text, field names and
+/// strings in expressions are not references to task results.
+pub(crate) fn inputs(template: &str, names: &mut Vec<String>) {
+    let mut used = HashMap::new();
+    text(template, None, &Known::new(), &mut used);
+    // A field read records its base as well as the dotted path.
+    names.extend(used.into_keys().filter(|name| !name.contains('.')));
+}
+
 /// The uses in a string of a playbook.
 fn text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     if let Ok(pieces) = jinja::pieces(text) {

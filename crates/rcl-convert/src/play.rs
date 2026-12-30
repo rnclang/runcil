@@ -215,6 +215,10 @@ pub struct State {
     /// The file has `flush_handlers`, also as its last task.
     pub(crate) flushes: bool,
     pub(crate) flushed_last: bool,
+    /// Names that tasks in this role supply.
+    pub(crate) task_names: HashSet<String>,
+    /// Variables to expand at each use, by their unique identifiers.
+    deferred: HashMap<String, Arg>,
     /// The tasks behind the results, by the names of the scenario.
     pub(crate) registered: HashMap<String, Registered>,
     /// The name of an iteration in an expression about a loop.
@@ -1057,6 +1061,9 @@ impl<'a> Play<'a> {
             return Some(Found::Value(v.clone()));
         }
         let b = bound?;
+        if let Some(value) = self.st.deferred.get(&b.ident) {
+            return Some(Found::Value(value.clone()));
+        }
         Some(match self.st.lazy.get(&b.ident) {
             Some(lazy) if self.moved(&b.ident) && lazy.default => Found::Hidden(format!(
                 "the default of {name} reads a variable that a task sets again: give the variable of the task another name"
@@ -3173,6 +3180,41 @@ impl<'a> Play<'a> {
         out
     }
 
+    /// A declaration that reads a task output is an expression to evaluate at
+    /// its uses. Speculating about its value here would require the caller to
+    /// supply the result of a command that the role has yet to run.
+    fn defer_results(&mut self, waiting: &mut Vec<crate::local::Var>) {
+        if self.defaults || self.st.task_names.is_empty() {
+            return;
+        }
+        let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, (_, _, _, arg)) in waiting.iter().enumerate() {
+            for name in template_names(arg, uses::inputs) {
+                readers.entry(name).or_default().push(i);
+            }
+        }
+        // Follow references through other declarations in either order.
+        let mut deferred = HashSet::new();
+        let mut next: Vec<_> = self.st.task_names.iter().collect();
+        while let Some(input) = next.pop() {
+            for i in readers.remove(input).unwrap_or_default() {
+                let name = &waiting[i].2;
+                if deferred.insert(name.clone()) {
+                    next.push(name);
+                }
+            }
+        }
+        waiting.retain(|(_, _, name, arg)| {
+            if !deferred.contains(name) {
+                return true;
+            }
+            let ident = self.free_ident(name);
+            self.st.deferred.insert(ident.clone(), arg.clone());
+            self.bind(name, Binding::new(ident, shown_type(arg)));
+            false
+        });
+    }
+
     fn converted_vars(&mut self, vars: Vec<crate::local::Var>) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         let mut waiting = Vec::new();
@@ -3195,6 +3237,7 @@ impl<'a> Play<'a> {
             }
             waiting.push((input, line, name, arg));
         }
+        self.defer_results(&mut waiting);
         // A value can read a variable that the play declares later: it waits
         // until that one is converted. What still waits at the end reads in a
         // cycle and is converted as it is.
@@ -3878,6 +3921,10 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
 
 /// The names that the templates in `a` read, and other words in them.
 pub(crate) fn names_read(a: &Arg) -> Vec<String> {
+    template_names(a, names_in)
+}
+
+fn template_names(a: &Arg, collect: fn(&str, &mut Vec<String>)) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![a];
     while let Some(a) = todo.pop() {
@@ -3885,7 +3932,7 @@ pub(crate) fn names_read(a: &Arg) -> Vec<String> {
             Arg::Scalar {
                 value: Scalar::Template(t),
                 ..
-            } => names_in(t, &mut out),
+            } => collect(t, &mut out),
             Arg::Scalar { .. } => {}
             Arg::List(items) => todo.extend(items),
             Arg::Map(entries) => todo.extend(entries.iter().map(|(_, v)| v)),
