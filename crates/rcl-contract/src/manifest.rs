@@ -2,6 +2,8 @@
 //! (language.md, section 13.16; `rnclang/std/README.md`, "The keys of a
 //! manifest"), and the prelude of the pinned specification.
 
+use std::collections::BTreeMap;
+
 use crate::yaml::{self, Node};
 use crate::{Error, duration, flag, keys, map, text_of};
 
@@ -10,6 +12,8 @@ use crate::{Error, duration, flag, keys, map, text_of};
 pub struct Manifest {
     /// The name, such as `std/prelude`.
     pub package: String,
+    /// Named public strings that need no operation module.
+    pub constants: BTreeMap<String, String>,
     /// The operations, in the order of the manifest.
     pub operations: Vec<Operation>,
 }
@@ -102,6 +106,7 @@ impl Manifest {
                 "description",
                 "license",
                 "operations",
+                "constants",
                 "types",
             ],
         )?;
@@ -113,9 +118,23 @@ impl Manifest {
         for (name, entry) in map(&node, "operations")? {
             operations.push(operation(&package, name, entry)?);
         }
+        let mut constants = BTreeMap::new();
+        if let Some(node) = node.get("constants") {
+            let entries = node
+                .entries()
+                .ok_or_else(|| Error("constants must be a mapping".to_owned()))?;
+            for (name, value) in entries {
+                check_constant_name(name, &operations)?;
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| Error(format!("{name}: expected a string constant")))?;
+                constants.insert(name.clone(), text.to_owned());
+            }
+        }
         Ok(Manifest {
             package,
             operations,
+            constants,
         })
     }
 
@@ -123,6 +142,29 @@ impl Manifest {
     pub fn operation(&self, name: &str) -> Option<&Operation> {
         self.operations.iter().find(|o| o.name == name)
     }
+}
+
+/// Check a constant name against the operations of the same package.
+///
+/// # Errors
+///
+/// A constant has one name and cannot hide an operation or a group of
+/// operations (project.md, section 3).
+pub fn check_constant_name(name: &str, operations: &[Operation]) -> Result<(), Error> {
+    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(Error(format!("{name:?} is not a constant name")));
+    }
+    if operations
+        .iter()
+        .any(|op| op.name.split('.').next() == Some(name))
+    {
+        return Err(Error(format!(
+            "{name}: a constant cannot hide a package operation"
+        )));
+    }
+    Ok(())
 }
 
 /// Read one operation with the same rules for standard and project packages.

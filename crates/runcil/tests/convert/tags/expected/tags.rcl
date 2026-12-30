@@ -4,6 +4,8 @@
 
 @unit.tags(shop)
 
+import "std/apt" as apt
+
 handler restart_shop:
     sudo.service.restart "shop":
         title: "restart shop"
@@ -12,6 +14,7 @@ handler restart_shop:
 sudo.package "openssl":
     title: "Patch the system"
     state: "latest"
+    manager: apt.manager
 
 @tags(always)
 sudo.exec "shop --version" as version_var:

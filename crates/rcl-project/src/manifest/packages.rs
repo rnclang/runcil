@@ -53,6 +53,8 @@ pub struct Package {
     pub version: Option<String>,
     /// The package's own set of permitted imports.
     pub packages: BTreeMap<String, Dependency>,
+    /// Named public strings, resolved when checking an import.
+    pub constants: BTreeMap<String, String>,
     /// Operations in declaration order.
     pub operations: Vec<Operation>,
     /// The relative module exporting types and templates, when present.
@@ -184,6 +186,7 @@ impl Package {
                 version: None,
                 packages: BTreeMap::new(),
                 operations: vec![],
+                constants: BTreeMap::new(),
                 types: None,
                 native: false,
             };
@@ -199,6 +202,7 @@ impl Package {
                         check.module_path(node.at,&path);
                         out.types=Some(path);
                     },
+                    "constants"=>{},
                     "operations"=>for (key,entry) in check.map(node,"operations").unwrap_or_default(){
                         if !key.text.split('.').all(operation_name){
                             check.misfit(key.at,"invalid operation name");
@@ -207,7 +211,20 @@ impl Package {
                             out.operations.push(op);
                         }
                     },
-                    _=>check.unknown(key,"a package","package, language, version, description, license, operations, types, packages and native"),
+                    _=>check.unknown(key,"a package","package, language, version, description, license, operations, constants, types, packages and native"),
+                }
+            }
+            // A constant and an operation cannot share a name, regardless of
+            // which mapping comes first in the document.
+            if let Some((_, node)) = fields.iter().find(|(k, _)| k.text == "constants") {
+                for (key, value) in check.map(node, "constants").unwrap_or_default() {
+                    if let Err(error) =
+                        rcl_contract::manifest::check_constant_name(&key.text, &out.operations)
+                    {
+                        check.misfit(key.at, error.0);
+                    } else if let Some(text) = check.string(value, &key.text) {
+                        out.constants.insert(key.text.clone(), text);
+                    }
                 }
             }
             out

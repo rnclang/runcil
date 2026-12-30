@@ -172,8 +172,8 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_69fc2a123a130da07413defbce53a8aa2d4b504e76f216cecabcfc1e49540030 = external hidden constant i8
-@rcl_layout = internal constant ptr @rcl_layout_69fc2a123a130da07413defbce53a8aa2d4b504e76f216cecabcfc1e49540030
+@rcl_layout_53c765ed152513953c51624399d4b606a5af7cc7038e0cb8726cd12592be7df6 = external hidden constant i8
+@rcl_layout = internal constant ptr @rcl_layout_53c765ed152513953c51624399d4b606a5af7cc7038e0cb8726cd12592be7df6
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"
 
 @s.0 = private unnamed_addr constant [2 x i8] c"xs"

@@ -10,6 +10,7 @@
         name: "handbook={{ desired.release }}"
         state: present
         allow_change_held_packages: true
+        force_apt_get: true
 
     - name: Restore the hold
       ansible.builtin.dpkg_selections:
@@ -21,3 +22,20 @@
       register: current
       changed_when: false
       failed_when: current.stdout is not search('hold$')
+
+    - name: Allow future upgrades of the index
+      ansible.builtin.dpkg_selections:
+        name: handbook-index
+        selection: install
+
+    - name: Keep the installed version of the index
+      ansible.builtin.apt:
+        name: handbook-index
+        state: present
+        force_apt_get: true
+
+    - name: Check that the index is free to upgrade
+      command: dpkg --get-selections handbook-index
+      register: index_state
+      changed_when: false
+      failed_when: index_state.stdout is not search('install$')

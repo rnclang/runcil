@@ -73,6 +73,97 @@ const ENTRY: &str = "import \"tools/hello\"\n\nhello.greet \"Ada\"\n";
 const GREET: &str = "primary param name: string\n\nmessage \"Hello, $name\"\n";
 
 #[test]
+fn a_package_alias_only_exposes_named_exports() {
+    let dir = Tree::new("exports");
+    dir.put("runcil.yaml", PROJECT);
+    dir.put(
+        "lib/package.yaml",
+        &format!("{HELLO}constants: {{label: 'hello'}}\n"),
+    );
+    dir.put(
+        "lib/greet.rcl",
+        "import \"./helper.rcl\" as helper\n\nprimary param name: string\n\nvalues:\n    scratch: name\n\nhelper scratch\n\noutput: scratch\n",
+    );
+    dir.put("lib/helper.rcl", GREET);
+    let source = |body: &str| {
+        dir.put(
+            "main.rcl",
+            &format!("import \"tools/hello\" as app\n\n{body}\n"),
+        );
+    };
+    source("app.greet app.label as greeting\n\noutput: greeting.output");
+    dir.expect(&["check", "main.rcl"], 0, "");
+    dir.expect(&["fmt", "--check", "main.rcl"], 0, "");
+    for (body, code) in [
+        ("output: app.scratch", "RCL2001"),
+        ("output: app.name", "RCL2001"),
+        ("output: label", "RCL2001"),
+        ("app.helper \"Ada\"", "RCL2004"),
+        ("output: app.greet", "RCL2009"),
+    ] {
+        source(body);
+        dir.expect(&["check", "main.rcl"], 3, code);
+    }
+
+    dir.put(
+        "main.rcl",
+        "import \"std/apt\" as deb\n\ndeb.setHold \"worker\":\n    held: true\n",
+    );
+    dir.expect(&["check", "main.rcl"], 3, "RCL2004");
+    dir.put(
+        "main.rcl",
+        "import \"std/apt/hold-state.rcl\" as helper\n\nhelper \"worker\":\n    held: true\n",
+    );
+    dir.expect(&["check", "main.rcl"], 3, "RCL2102");
+}
+
+#[test]
+fn package_constants_are_checked_through_the_local_alias() {
+    let dir = Tree::new("constants");
+    dir.put("runcil.yaml", PROJECT);
+    dir.put(
+        "lib/package.yaml",
+        &format!("{HELLO}constants: {{label: 'yes'}}\n"),
+    );
+    dir.put(
+        "main.rcl",
+        "import \"tools/hello\" as app\n\noutput: app.label\n",
+    );
+    // A reference to a constant never loads a module for an unused operation.
+    dir.expect(&["check", "main.rcl"], 0, "");
+    dir.put(
+        "main.rcl",
+        "import \"tools/hello\" as app\n\noutput: app.lable\n",
+    );
+    dir.expect(&["check", "main.rcl"], 3, "main.rcl:3:13: error RCL2001");
+    dir.put(
+        "main.rcl",
+        "import \"tools/hello\" as app\n\noutput: app.label\n",
+    );
+    for invalid in [
+        "constants: 4",
+        "constants: {label: [one, two]}",
+        "constants: {label: {name: one}}",
+        "constants: {label: true}",
+        "constants: {label: 1}",
+        "constants: {label: null}",
+        "constants: {label: x, label: y}",
+        "constants: {bad.name: x}",
+        "constants: {greet: ambiguous}",
+    ] {
+        dir.put("lib/package.yaml", &format!("{HELLO}{invalid}\n"));
+        dir.expect(&["check", "main.rcl"], 3, "RCL2102");
+    }
+    dir.put("lib/package.yaml", "package: tools/hello\nlanguage: 1\nconstants: {greet: ambiguous}\noperations: {greet.person: {module: ./greet.rcl}}\n");
+    dir.expect(&["check", "main.rcl"], 3, "RCL2102");
+    dir.put(
+        "lib/package.yaml",
+        "package: tools/hello\nlanguage: 1\nconstants: {label: '1'}\noperations: {}\n",
+    );
+    dir.expect(&["check", "main.rcl"], 0, "");
+}
+
+#[test]
 fn an_import_uses_only_the_packages_declared_by_its_own_manifest() {
     let dir = Tree::new("imports");
     dir.put("main.rcl", ENTRY);

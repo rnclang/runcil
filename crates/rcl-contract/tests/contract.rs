@@ -255,6 +255,34 @@ fn the_prelude_lists_modules_that_exist() {
 }
 
 #[test]
+fn a_manifest_exports_only_unambiguous_named_strings() {
+    use rcl_contract::manifest::Manifest;
+    let base = "package: acme/tools\nlanguage: 1\noperations:\n  file.read: {module: ./read.rcl}\n";
+    assert!(Manifest::parse(base).unwrap().constants.is_empty());
+    let read = |s: &str| Manifest::parse(&format!("{base}constants: {s}\n"));
+    let manifest = read("{manager: 'apt', name2: '$name', empty: ''}").unwrap();
+    assert_eq!(manifest.constants["manager"], "apt");
+    assert_eq!(manifest.constants["name2"], "$name");
+    assert_eq!(manifest.constants["empty"], "");
+    assert!(manifest.operation("file.read").is_some());
+    for bad in [
+        "scalar",
+        "[]",
+        "{x: []}",
+        "{x: {}}",
+        "{x: a, x: b}",
+        "{file: shadow}",
+        "{file.read: dotted}",
+        "{_x: hidden}",
+        "{X: capital}",
+        "{x-y: dash}",
+        "{1x: digit}",
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_manifest_takes_the_keys_of_std_readme() {
     use rcl_contract::manifest::Manifest;
     let text = "package: acme/tools\nlanguage: 1\noperations:\n  facts:\n    module: ./facts.rcl\n    once: session\n  package:\n    module: ./package.rcl\n    timeout: 30m\n    manages: {kind: acme/tools/tool, key: [user, name], part: true}\n";

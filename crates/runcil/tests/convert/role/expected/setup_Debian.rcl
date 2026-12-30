@@ -2,8 +2,11 @@
 ##
 ## Converted from webserver/tasks/setup-Debian.yml.
 
+import "std/apt" as apt
+
 param apache_package: string
 
 package apache_package:
     title: "Install Apache"
+    manager: apt.manager
     refresh: true

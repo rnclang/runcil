@@ -283,7 +283,9 @@ pub(crate) struct Inherit {
     /// each task, with the variables of the task.
     pub reads: Vec<String>,
     pub elevation: Elevation,
-    pub ignore_errors: bool,
+    /// The condition for allowFail. Only literals and the run mode can
+    /// be decided independently of the values of a task.
+    pub ignore_errors: Option<&'static str>,
     /// A block around the task has `delegate_to: localhost`.
     pub local: bool,
     /// The tags that Ansible gives the task: its own and those of the blocks
@@ -513,7 +515,7 @@ pub(crate) fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-pub(crate) const RESERVED: [&str; 76] = [
+pub(crate) const RESERVED: [&str; 77] = [
     "true",
     "false",
     "null",
@@ -558,6 +560,7 @@ pub(crate) const RESERVED: [&str; 76] = [
     "trait",
     "use",
     "args",
+    "run",
     "target",
     "local",
     "sudo",
@@ -1715,7 +1718,7 @@ impl<'a> Play<'a> {
         self.keywords(node, &mut inh)?;
         self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
-            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors)?
+            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
             let register = node.get("register").and_then(Node::text).filter(|_| {
                 binding.is_some()
@@ -1784,7 +1787,7 @@ impl<'a> Play<'a> {
             if selected
                 || inh.hook
                 || inh.handler
-                || inh.ignore_errors
+                || inh.ignore_errors.is_some()
                 || inh.hidden
                 || delegate
                 || inh.conditional
@@ -1857,11 +1860,13 @@ impl<'a> Play<'a> {
             }
         }
         if let Some(i) = node.get("ignore_errors").map(Arg::of) {
-            match self.boolean(&i, node.line)?.as_str() {
-                "true" => inh.ignore_errors = true,
-                "false" => inh.ignore_errors = false,
+            inh.ignore_errors = match self.boolean(&i, node.line)?.as_str() {
+                "true" => Some("true"),
+                "false" => None,
+                "run.dryRun" => Some("run.dryRun"),
+                "not run.dryRun" => Some("not run.dryRun"),
                 _ => return Err("an ignore_errors that a variable decides is not converted".into()),
-            }
+            };
         }
         if let Some(n) = node.get("no_log").map(Arg::of) {
             // Only what the run shows depends on it, so a variable is no
@@ -2084,9 +2089,10 @@ impl<'a> Play<'a> {
         // failedWhen judges only what the operation did, and Ansible goes on
         // after every failure then, such as a program that is not installed.
         let never_fails = never_fails(node);
-        let tolerated = inh.ignore_errors || never_fails;
-        if tolerated {
-            policy.push(Prop::expr("allowFail", "true"));
+        let allow = never_fails.then_some("true").or(inh.ignore_errors);
+        let tolerated = allow.is_some();
+        if let Some(condition) = allow {
+            policy.push(Prop::expr("allowFail", condition));
         }
         let until = node.get("until").map(Arg::of);
         let retries = node.get("retries").map(Arg::of);
@@ -2200,7 +2206,7 @@ impl<'a> Play<'a> {
         if each.is_some() && !tolerated && ops.iter().any(|op| op.host || op.process) {
             self.note(line, crate::modules::ENDS_EARLY.to_owned());
         }
-        if !notify.is_empty() && each.is_some() && inh.ignore_errors {
+        if !notify.is_empty() && each.is_some() && inh.ignore_errors.is_some() {
             self.note(
                 line,
                 "a changed item notifies the handlers here even if another item fails, and in Ansible only a loop without a failed item does".to_owned(),
@@ -2966,7 +2972,7 @@ impl<'a> Play<'a> {
         if let Some(v) = node.get("ignore_errors").map(Arg::of)
             && v.scalar() == Some(&Scalar::Bool(true))
         {
-            inh.ignore_errors = true;
+            inh.ignore_errors = Some("true");
         }
         let own = node.get("vars").and_then(Node::entries).unwrap_or_default();
         let own: Vec<String> = own
@@ -3948,7 +3954,7 @@ fn not_asserted(node: &Node, inh: &Inherit) -> Result<(), Reason> {
     {
         return Err("changed_when of an assertion is not converted".into());
     }
-    if inh.ignore_errors {
+    if inh.ignore_errors.is_some() {
         return Err(
             "an assertion with ignore_errors is not converted: write its text with message and the opposite condition"
                 .into(),

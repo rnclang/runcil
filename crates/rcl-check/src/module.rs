@@ -3,7 +3,7 @@
 //! stands for, and the module that the head of an invocation names
 //! (sections 13.3 and 13.10).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use rcl_contract::{Argument, Change, Literal, Operation as Contracted, Sink};
@@ -101,9 +101,16 @@ pub(crate) struct PreludeOperation<'a> {
     pub prelude: bool,
 }
 
-/// The operations of the imported packages, by the alias of the import and
-/// the name. An operation without a value has an error.
-pub(crate) type Packages<'a> = HashMap<String, HashMap<String, Option<PreludeOperation<'a>>>>;
+/// The members of the packages in this file, by import alias.
+pub(crate) type Packages<'a> = HashMap<String, PackageExports<'a>>;
+
+#[derive(Clone)]
+pub(crate) struct PackageExports<'a> {
+    /// An operation without a value has no loaded module.
+    pub operations: HashMap<String, Option<PreludeOperation<'a>>>,
+    /// Values kept at the import, even if no operation is invoked.
+    pub constants: BTreeMap<String, String>,
+}
 
 /// The module that the head of an invocation names.
 pub(crate) enum Head<'a, 'h> {
@@ -273,7 +280,7 @@ impl<'a> Checker<'a> {
             };
         }
         // Package operation names can have multiple components.
-        if let Some(operations) = self.packages.get(&head[0].name) {
+        if let Some(package) = self.packages.get(&head[0].name) {
             let Some(part) = head.get(1) else {
                 self.error(
                     Code::UnknownCommand,
@@ -290,7 +297,7 @@ impl<'a> Checker<'a> {
                 .map(|part| part.name.as_str())
                 .collect::<Vec<_>>()
                 .join(".");
-            let found = operations.get(&name).cloned();
+            let found = package.operations.get(&name).cloned();
             return match found {
                 None => {
                     self.error(

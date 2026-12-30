@@ -2119,7 +2119,7 @@ impl Play<'_> {
                 "the environment does not reach the steps of the module {name}: write it into the role"
             ));
         }
-        if inh.ignore_errors {
+        if inh.ignore_errors.is_some() {
             return Err(format!(
                 "ignore_errors on a role is not converted: Ansible goes on after each task that fails, and the module {name} stops at the first"
             ));
@@ -2431,7 +2431,7 @@ impl Play<'_> {
         {
             return Some("a task runs the handlers, which a module does not see".into());
         }
-        if !inh.env.is_empty() || inh.ignore_errors {
+        if !inh.env.is_empty() || inh.ignore_errors.is_some() {
             return Some("its tasks take the environment or ignore_errors of the include".into());
         }
         let run = inh.elevation.within(&self.outer.run);

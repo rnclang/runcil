@@ -5451,7 +5451,7 @@ fn defaults_give_policies_entry_by_entry() {
 /// The record `run` is predeclared (language.md, sections 6.4 and 28.8).
 #[test]
 fn the_record_run_belongs_to_every_scenario() {
-    let source = "defaults for exec:\n    env: \"RUN\": run.id\n\nexec [\"a\"]\n\noutput: {id: run[\"id\"], at: run.started + 1h, all: run}\n";
+    let source = "defaults for exec:\n    env: \"RUN\": run.id\n\nexec [\"a\"]\n\noutput: {id: run[\"id\"], at: run.started + 1h, preview: not run.dryRun, all: run}\n";
     let plan = check_all(source).unwrap();
     round_trip("the record run", &plan);
     assert_eq!(plan.variables.iter().filter(|v| v.name == "run").count(), 1);
@@ -5463,6 +5463,8 @@ fn the_record_run_belongs_to_every_scenario() {
         ("output: [run for run in [1]]\n", "RCL2007", (1, 18)),
         ("message run.name\n", "RCL2002", (1, 13)),
         ("param a: string = run.id\n", "RCL2009", (1, 19)),
+        ("param a: bool = run.dryRun\n", "RCL2009", (1, 17)),
+        ("output: run.dryrun\n", "RCL2002", (1, 13)),
         ("template t:\n    text: run.id\n", "RCL2009", (2, 11)),
         ("type T:\n    a: string = run.id\n", "RCL2208", (2, 17)),
     ] {

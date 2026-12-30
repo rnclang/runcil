@@ -2,8 +2,11 @@
 ##
 ## Converted from multi.yml:11. Ansible ran the play on the hosts queue.
 
+import "std/apt" as apt
+
 sudo.package "rabbitmq-server":
     title: "Install rabbitmq"
+    manager: apt.manager
 
 sudo.service "rabbitmq-server":
     title: "Start rabbitmq"

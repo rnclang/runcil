@@ -95,8 +95,16 @@ fn every_example_of_the_documentation_is_valid() {
             prepare_package(&dir, &text);
         }
         for (line, example) in examples(&text) {
+            // Select a target only when the example shows this exact
+            // invocation. Never execute commands taken from a page.
+            let check: &[&str] =
+                if example.lines().next() == Some("# runcil check --os linux example.rcl") {
+                    &["check", "--os", "linux"]
+                } else {
+                    &["check"]
+                };
             fs::write(dir.join("example.rcl"), example).expect("write");
-            for command in [&["check"][..], &["fmt", "--diff"]] {
+            for command in [check, &["fmt", "--diff"]] {
                 let out = Command::new(env!("CARGO_BIN_EXE_runcil"))
                     .args(command)
                     .arg("example.rcl")

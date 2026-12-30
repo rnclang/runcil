@@ -1,0 +1,16 @@
+- name: Set up a service
+  ansible.builtin.copy:
+    dest: "{{ out }}/state"
+    content: ready
+    mode: "0600"
+
+- name: Check the service after installation
+  ansible.builtin.command: "cat {{ out }}/state"
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Report an application only
+  ansible.builtin.debug:
+    msg: apply-only
+  when: not ansible_check_mode

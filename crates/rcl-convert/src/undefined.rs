@@ -338,7 +338,7 @@ fn can_fail(node: &Node, inh: &Inherit) -> bool {
         k.text().and_then(modules::short_name) == Some("debug") && v.get("var").is_some()
     });
     !shows
-        && !inh.ignore_errors
+        && inh.ignore_errors.is_none()
         && node.get("ignore_errors").is_none()
         && node.get("block").is_none()
         && !entries.iter().any(module)
