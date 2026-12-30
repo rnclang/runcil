@@ -650,6 +650,19 @@ impl Play<'_> {
             )),
             "omit" => Err("omit is converted only as default(omit)".into()),
             "loop" => Err("the variable loop of Jinja2 is not converted".into()),
+            "playbook_dir" => {
+                // A scenario can move after conversion. Only its caller knows
+                // which controller tree contains the original entry.
+                let b = self.parameter(name, Ty::Str, None, false, line)?;
+                self.note(
+                    line,
+                    format!(
+                        "give {} the absolute directory of the entry playbook on the controller",
+                        b.ident
+                    ),
+                );
+                Ok(self.bound(&b))
+            }
             n if crate::play::magic(n) => {
                 Err(format!("the variable {name} of Ansible is not converted"))
             }

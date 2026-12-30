@@ -1,0 +1,16 @@
+- name: Keep the directory as one argument
+  command:
+    argv:
+      - printf
+      - "%s"
+      - "{{ shared_dir }}/release notes"
+  changed_when: false
+  register: location
+
+- name: Save the three views
+  copy:
+    dest: "{{ out }}/layout"
+    content: |
+      {{ playbook_dir }}
+      {{ project_dir }}
+      {{ location.stdout }}

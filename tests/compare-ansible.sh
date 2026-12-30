@@ -8,6 +8,7 @@
 # playbook, unless another one imports it, and gets the directory for its files
 # in the variable out.
 #   runs     one variable for each run, such as flag=true
+#   playbook-dir  pass the absolute directory of the entry to Runcil
 #   systems  if it exists, a run for each system of the list below, whose names
 #            both tools get in place of the facts of this machine
 #   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
@@ -88,6 +89,14 @@ with_ansible() {
 compare() {
     run=$1 scenario=$2
     shift 2
+    if [ -e "$case/playbook-dir" ]; then
+        if "$runcil" run "$scenario" --dry-run --out "$work/b" "$@" >"$work/missing" 2>&1 ||
+            ! grep -Fq 'the parameter playbook_dir is required' "$work/missing"; then
+            cat "$work/missing" >&2
+            fail "$run: expected a required directory of the entry playbook"
+        fi
+        set -- "$@" --playbook-dir "$case"
+    fi
     rm -rf "$work/b"
     mkdir "$work/b"
     converted=0
