@@ -26,6 +26,13 @@ The command reads the input as data. It evaluates no expression, runs no
 program, connects to no machine and needs neither Ansible nor Python. It
 writes below the output directory and replaces no file there.
 
+When a path refers to `playbook_dir`, pass the absolute directory of the
+entry playbook on the controller. For example, for `deploy/site.yml`, use
+`runcil run out/site.rcl --playbook-dir "$PWD/deploy"`. Roles use that same
+directory. The path stays out of the generated files, so a different checkout
+can supply its own location. This parameter supplies text to a step. File
+lookups and imports still need paths the converter can resolve at conversion.
+
 ## The result
 
 - A play becomes a scenario file. `site.yml` with one play gives

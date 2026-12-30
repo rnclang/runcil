@@ -10101,6 +10101,39 @@ fn guarded_dictionary_loops_skip_only_the_missing_input() {
 }
 
 #[test]
+fn the_controller_directory_is_a_portable_input() {
+    let source = r#"- hosts: all
+  vars:
+    parent_path: "{{ playbook_dir | dirname }}"
+  tasks:
+    - copy:
+        dest: "{{ playbook_dir }}/state"
+        content: "{{ parent_path }}"
+      delegate_to: localhost
+"#;
+    let mut previous = None;
+    for name in ["entry", "some other entry"] {
+        let (dir, status, scenario, report) = convert_text(name, source);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        assert_eq!(
+            scenario.matches("param playbook_dir: string\n").count(),
+            1,
+            "{scenario}"
+        );
+        assert!(report.contains("absolute directory"), "{report}");
+        assert!(!scenario.contains(dir.to_str().unwrap()), "{scenario}");
+        if let Some(first) = previous {
+            assert_eq!(scenario, first);
+        }
+        previous = Some(scenario);
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (exit, output) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(exit, 0, "{output}");
+        }
+    }
+}
+
+#[test]
 fn two_loop_keywords_do_not_discard_an_input() {
     let loops = [
         "loop: [a]",

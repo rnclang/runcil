@@ -1,0 +1,6 @@
+# A role uses the directory of the entry, even after conversion elsewhere.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - layout
