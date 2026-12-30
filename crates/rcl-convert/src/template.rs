@@ -499,14 +499,14 @@ impl Play<'_> {
     }
 
     /// Runs `f` where the name of a loop is bound, and gives the name that it
-    /// has in the converted template.
+    /// has in the converted template or string.
     pub(crate) fn with_local<T>(
         &mut self,
         name: &str,
         (ty, given): (Ty, Given),
         f: impl FnOnce(&mut Self, &str) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
-        let own = self.loop_name(name)?;
+        let own = self.loop_name(name);
         self.push_local(name, &own, ty, given);
         if let Some(render) = self.st.render.as_mut() {
             render.locals.push(name.to_owned());
@@ -516,19 +516,23 @@ impl Play<'_> {
         if let Some(render) = self.st.render.as_mut() {
             render.locals.pop();
             render.names.remove(&own);
+        } else {
+            self.st.used.remove(&own);
         }
         out
     }
 
-    /// Takes the name that a loop of the converted template has for `name`.
-    fn loop_name(&mut self, name: &str) -> Result<String, Reason> {
-        let render = self.st.render.as_mut().ok_or("no template")?;
+    /// Reserve a loop variable in the template or in the surrounding scenario.
+    fn loop_name(&mut self, name: &str) -> String {
         let base = if name == crate::lists::ELEMENT {
             "x".to_owned()
         } else {
             ident(name)
         };
-        Ok(take_name(&mut render.names, base))
+        match self.st.render.as_mut() {
+            Some(render) => take_name(&mut render.names, base),
+            None => self.free_ident(&base),
+        }
     }
 
     /// Runs `f` where the names of a loop are bound. It gets what stands
@@ -568,7 +572,7 @@ impl Play<'_> {
             Order::Folded => self.note(line, "the keys with capital letters come before the others, and dictsort ignores the case".into()),
             Order::Sorted => {}
         }
-        let own_key = self.loop_name(key)?;
+        let own_key = self.loop_name(key);
         let (own, value) = if inline {
             let other = value.stand_in().ok_or(
                 "a loop over a mapping of mappings is converted only for whole lines that stand in no other loop",
@@ -579,7 +583,7 @@ impl Play<'_> {
             };
             (None, binding)
         } else {
-            let own = self.loop_name(name)?;
+            let own = self.loop_name(name);
             (Some(own.clone()), Binding::new(own, *value))
         };
         let each = match &own {
@@ -625,7 +629,7 @@ impl Play<'_> {
         let Ty::Record(fields) = ty else {
             return Err("the entries of the mapping are not converted".into());
         };
-        let own = self.loop_name("item")?;
+        let own = self.loop_name("item");
         let field = |of: &str| {
             let ty = fields.iter().find(|f| f.name == of).map(|f| f.ty.clone());
             Binding::new(format!("{own}.{of}"), ty.unwrap_or(Ty::Str))
@@ -673,7 +677,7 @@ impl Play<'_> {
     }
 
     /// The text of the nodes as parts of one line.
-    fn inline(&mut self, nodes: &[Node], line: usize) -> Result<Vec<Part>, Reason> {
+    pub(crate) fn inline(&mut self, nodes: &[Node], line: usize) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
         for node in nodes {
             match node {

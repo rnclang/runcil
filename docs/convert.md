@@ -917,7 +917,13 @@ file "/etc/app.conf":
   different types, it is reported.
 - Without `{% else %}`, such a string is `None` in Ansible where the condition is
   false, and an empty text in the scenario. A note says so.
-- `{% for %}` and the other tags are reported in a string.
+- A one-line string with literal text outside a loop can repeat text and
+  insertions over a list. For example, `options:{% for n in names %} --name={{ n }}{% endfor %}`
+  uses a list comprehension and `join`. A filter after the list can select
+  items. The loop variable is local to its loop.
+- A bare loop, a loop over pairs, nested blocks inside the loop, a loop that
+  reads `loop.index` and loops in multiline strings are reported. For these
+  layouts, see the rules for template files below.
 
 ## Templates
 

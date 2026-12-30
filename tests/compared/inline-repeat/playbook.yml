@@ -1,0 +1,28 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    colors: [blue, red, blue, 'warm gold', 'ß$1']
+    shapes: [round, triangle]
+    style: plain
+    width: "42"
+    token: outside
+  tasks:
+    - name: Assemble labels
+      ansible.builtin.set_fact:
+        labels: >-
+          style={{ style }} size={{ width }}
+          {% for token in colors %} --color={{ token }} {% endfor %}
+          {% for token in shapes %} --shape={{ token }} {% endfor %}
+      no_log: true
+    - name: Write the selected labels
+      ansible.builtin.copy:
+        dest: "{{ out }}/labels"
+        content: "{{ labels }}"
+        mode: "0600"
+      no_log: true
+    - name: Keep the outer name and empty list
+      ansible.builtin.copy:
+        dest: "{{ out }}/outside"
+        content: "start:{{ token }}[{% for token in colors if token == 'absent' %}{{ token }}{% endfor %}]{{ token }}:end"
+        mode: "0600"

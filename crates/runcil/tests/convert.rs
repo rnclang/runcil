@@ -9335,6 +9335,69 @@ fn command_arguments_can_come_from_a_list_expression() {
 }
 
 #[test]
+fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
+    for (i, (text, accepted)) in [
+        (
+            "--{% for item in names %}{{ item }}+{% endfor %}{{ item }}",
+            true,
+        ),
+        (
+            "labels: {% for n in names if n != 'bad' %}{{ n }}{% endfor %}",
+            true,
+        ),
+        ("[{% for n in ['a', 'b'] %}x{% endfor %}]", true),
+        ("[{% for n in names %}{{ loop.index }}{% endfor %}]", false),
+        ("[{% for n in item %}{{ n }}{% endfor %}]", false),
+        ("[{% for n in names %}{{ n }}", false),
+        (
+            "[{% for n in names %}{% for k in names %}{{ k }}{% endfor %}{% endfor %}]",
+            false,
+        ),
+        ("{% for n in names %}{{ n }}{% endfor %}", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    names: [first, last]\n    item: outside\n  tasks:\n    - set_fact:\n        value: \"{text}\"\n      no_log: true\n    - copy:\n        dest: /tmp/labels\n        content: \"{{{{ value }}}}\"\n      no_log: true\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("inline-loop-{i}"), &play);
+        assert_eq!(status, i32::from(!accepted), "{text}: {report}\n{scenario}");
+        if *accepted {
+            assert!(scenario.contains("join(["), "{scenario}");
+            assert!(scenario.contains("sensitive: true"), "{scenario}");
+            assert!(!scenario.contains("param "), "{scenario}");
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        } else {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!report.contains(text), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    for (i, text) in [
+        "labels: {% for n in names %}{{ secret_result.stdout }}{% endfor %}",
+        "labels: {% for n in secret_result.stdout_lines %}{{ n }}{% endfor %}",
+        "labels: {% for n in names if n in secret_result.stdout %}{{ n }}{% endfor %}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    names: [first, last]\n  tasks:\n    - command: echo marker-sensitive\n      register: secret_result\n      no_log: true\n    - debug:\n        msg: \"{text}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("hidden-loop-{i}"), &play);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(status, 1, "{text}: {report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!report.contains("marker-sensitive"));
+        assert!(!scenario.contains("message \"labels:"), "{scenario}");
+    }
+}
+
+#[test]
 fn computed_argv_keeps_known_expansions_through_list_expressions() {
     for (i, (value, extra)) in [
         ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),
