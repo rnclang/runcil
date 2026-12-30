@@ -13266,3 +13266,76 @@ fn a_range_or_split_must_have_the_expected_arguments_and_result() {
     assert_eq!(status, 1, "{report}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn path_parts_honor_inventory_shadowing_of_range() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-sequence-shadow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("hosts.yml"),
+        "all:\n  vars: { range: 2 }\n  hosts: { web: {} }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        r#"- hosts: all
+  vars: { names: [red, blue] }
+  tasks:
+    - debug: {msg: "{{ item }}"}
+      loop: "{{ range(2) | list }}"
+"#,
+    )
+    .unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "hosts.yml", "-o", "out"]);
+    assert_eq!(status, 1, "{report}");
+    assert!(
+        report.contains("hides") && report.contains("range"),
+        "{report}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn path_parts_check_only_the_selected_text_for_expansion_and_relative_paths() {
+    for (i, (expr, why)) in [
+        ("('/tmp/$USER.conf' | splitext)[0]", "variable USER"),
+        ("('~/a.conf' | splitext) | first", "home directory"),
+        ("('a.conf' | splitext)[-2]", "relative path"),
+        ("('/tmp/dir.$ENV' | splitext)[1]", "variable ENV"),
+        ("('/tmp/dir.$ENV' | splitext) | first", ""),
+        ("('/tmp/.good' | splitext)[0]", ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - copy:\n        content: ok\n        dest: \"{{{{ {expr} }}}}\"\n"
+        );
+        let (dir, status, _, report) = convert_text(&format!("part-path-{i}"), &play);
+        assert_eq!(status, i32::from(!why.is_empty()), "{i} {report}");
+        assert!(report.contains(why), "{i} {report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if why.is_empty() { 0 } else { 3 }, "{i} {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    for (i, (dest, items)) in [
+        ("(item | splitext)[0]", "['/tmp/a.txt', '/tmp/$ZIP.txt']"),
+        (
+            "'/tmp/' ~ item",
+            "\"{{ ('name.$ZIP' | splitext) | list }}\"",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - copy:\n        content: ok\n        dest: \"{{{{ {dest} }}}}\"\n      loop: {items}\n"
+        );
+        let (dir, status, _, report) = convert_text(&format!("part-loop-{i}"), &play);
+        assert_eq!(status, 1, "{i} {report}");
+        assert!(report.contains("variable ZIP"), "{i} {report}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

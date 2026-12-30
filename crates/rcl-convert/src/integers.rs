@@ -20,7 +20,7 @@ impl Play<'_> {
         if !matches!(f.as_ref(), Expr::Name(name) if name == "range") {
             return Ok(None);
         }
-        if self.lookup("range").is_some() {
+        if self.lookup("range").is_some() || self.project.in_inventory("range") {
             return Err("a variable hides the function range".into());
         }
         if !args.named.is_empty() {

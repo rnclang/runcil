@@ -18,6 +18,17 @@ use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
 use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
 
+/// POSIX splitext ignores leading dots and dots in parent directories.
+/// Check just the part that the input uses, as the generated regex does.
+fn path_piece(path: &str, extension: bool) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let at = match name.rsplit_once('.') {
+        Some((stem, ext)) if stem.bytes().any(|b| b != b'.') => path.len() - ext.len() - 1,
+        _ => path.len(),
+    };
+    if extension { &path[at..] } else { &path[..at] }
+}
+
 /// Only consume the pair where the source asks for the parts as strings.
 fn split_path(e: &Expr) -> Option<&Expr> {
     if let Expr::Filter(path, filter, args) = e
@@ -1679,13 +1690,41 @@ impl Play<'_> {
         let text = &path.code;
         let root = || format!(r"regex.replace({text}, '([^./][^/]*)(\.[^./]*)$', '$1')");
         let ext = || format!(r#"(regex.find({text}, '[^./][^/]*(\.[^./]*)$') ?? ["", ""])[1]"#);
-        let (code, ty) = match field {
-            "first" => (root(), Ty::Str),
-            "last" => (ext(), Ty::Str),
-            _ => (format!("[{}, {}]", root(), ext()), Ty::strings()),
+        let texts = crate::options::shown_texts(&path);
+        let project = |extension| {
+            let mut given = Given::default();
+            given.all = path.given.all;
+            given.texts = texts
+                .iter()
+                .map(|s| path_piece(s, extension).to_owned())
+                .collect();
+            given
+        };
+        let (code, ty, given, known) = match field {
+            "first" | "last" => {
+                let extension = field == "last";
+                let known = path
+                    .known
+                    .as_ref()
+                    .map(|s| path_piece(s, extension).to_owned());
+                (
+                    if extension { ext() } else { root() },
+                    Ty::Str,
+                    project(extension),
+                    known,
+                )
+            }
+            _ => (
+                format!("[{}, {}]", root(), ext()),
+                Ty::strings(),
+                Given::list([&project(false), &project(true)]),
+                None,
+            ),
         };
         Ok(Typed {
             secret: path.secret,
+            given,
+            known,
             ..Typed::new(code, ty, level::ATOM)
         })
     }
