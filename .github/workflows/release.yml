@@ -180,14 +180,13 @@ jobs:
     timeout-minutes: 60
     env:
       TARGET: ${{ matrix.target }}
+      RUST_TARGET: ${{ matrix.rust }}
       TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the pinned toolchain
-        env:
-          RUST_TARGET: ${{ matrix.rust }}
         run: |
           rustup toolchain install
           rustup target add "$RUST_TARGET"
@@ -281,7 +280,7 @@ jobs:
         run: |
           rustup toolchain install
           cargo xtask spec
-          cargo xtask pack --target "$TARGET" --variant test
+          cargo xtask pack --target "$RUST_TARGET" --variant test
 
       - name: Check the pinned cases with the bundled pack and kit
         env:
