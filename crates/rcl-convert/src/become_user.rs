@@ -4,8 +4,12 @@
 //! it needs depends on where the module is invoked.
 
 use crate::args::Arg;
+use crate::jinja::{self, Expr, Piece};
 use crate::play::{Inherit, Play, Reason};
 use crate::roles::Module;
+use crate::source::string;
+use crate::typed::Ty;
+use crate::value::Scalar;
 use crate::{Sudo, Why, Without};
 
 /// The keywords `become` and `become_user` of a place of the input.
@@ -65,6 +69,8 @@ enum Seat {
     Root,
     /// A declared session for this user.
     User(String),
+    /// The name of a parameter in this file, before renaming.
+    Parameter(String),
 }
 
 /// The session for the keywords `own` in a file around which `outer` holds.
@@ -75,6 +81,16 @@ fn seat(own: &Elevation, outer: &Elevation) -> Result<Seat, Reason> {
     let here = own.within(outer);
     // The invocation of a file for a user without a literal name is reported.
     let file = outer.target().unwrap_or_default();
+    // A reference belongs to this task's file. Never apply the caller's
+    // expression in a module, or change between two unprivileged users.
+    if own.on.or(outer.on) == Some(true)
+        && matches!(outer.target(), Ok(None | Some("root")))
+        && let Some(Scalar::Template(text)) = own.user.as_ref().and_then(Arg::scalar)
+        && let Ok(parts) = jinja::pieces(text)
+        && let [Piece::Insert(Expr::Name(name))] = parts.as_slice()
+    {
+        return Ok(Seat::Parameter(name.clone()));
+    }
     let Some(user) = here.target()? else {
         return Ok(if file.is_none() {
             Seat::Own
@@ -222,6 +238,21 @@ impl Play<'_> {
             Seat::Own | Seat::Login => return Ok(None),
             Seat::Root => "root".to_owned(),
             Seat::User(user) => user,
+            Seat::Parameter(name) => {
+                let t = self.named(&name, Some(&Ty::Str), line)?.present()?;
+                if t.ty != Ty::Str
+                    || t.secret
+                    || !self
+                        .st
+                        .file
+                        .params
+                        .iter()
+                        .any(|p| p.name == t.code && p.default.is_some() && !p.secret)
+                {
+                    return Err("become_user needs a text parameter with a default".into());
+                }
+                return Ok(Some(self.user_session(&name, t.code, line)));
+            }
         };
         if own.on.is_none() && outer.on.is_none() {
             self.note(
@@ -234,12 +265,16 @@ impl Play<'_> {
         if user == "root" {
             return Ok(Some("sudo".into()));
         }
+        Ok(Some(self.user_session(&user, string(&user), line)))
+    }
+
+    fn user_session(&mut self, hint: &str, user: String, line: usize) -> String {
         if let Some((name, _)) = self.st.file.sessions.iter().find(|(_, u)| *u == user) {
-            return Ok(Some(name.clone()));
+            return name.clone();
         }
-        let name = self.fresh(&format!("become_{user}"), line, "session");
+        let name = self.fresh(&format!("become_{hint}"), line, "session");
         self.st.file.sessions.push((name.clone(), user));
-        Ok(Some(name))
+        name
     }
 
     /// The session of the steps of `inh` with `delegate_to: localhost`.
