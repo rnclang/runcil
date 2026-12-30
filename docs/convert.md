@@ -973,10 +973,24 @@ reads literals. A comment after a literal is no part of it. What
 Python reads as a value without a form in YAML, such as the tuple `80,443`, is
 reported.
 
+**References.** The converter reads simple names such as `"{{ port }}"`
+after it has merged the variables of each host. A complete reference keeps
+the type of its value, including lists and mappings. A reference inside
+text, such as `"http://{{ domain }}:{{ port }}/"`, inserts a scalar as text.
+A group that sets such a value can give each host a different result.
+The result goes in the variables of the host. A computed `ansible_host`
+or `ansible_ssh_host` must give a single literal name or IP address.
+
+The output stores the values at conversion time. Regenerate it when the
+inputs change. A variable set later by a play or a command line cannot
+recompute a stored value. The converter does not run Jinja, look up
+environment variables or read the connection settings to expand a name.
+
 These places are reported:
 
-- a value with an expression, such as `"{{ base }}/shop"`: an inventory holds
-  only data;
+- an expression that does not resolve to data, including a missing name,
+  a cycle, a filter, a reference to a magic variable or an expansion
+  that exceeds the depth or size limit;
 - a value under a vault. The variable becomes a `secret` of the scenario, and of
   each role that reads it, and no host has a value for it in the inventory. So
   does a variable whose value reads such a variable. The names in a file that is

@@ -10,7 +10,13 @@ hosts:
     vars:
       db_port: 5433
       db_role: primary
-  db02: {address: "10.0.0.22", groups: [all, db, shop], vars: {db_role: replica}}
+      db_url: "postgres://shop.example.com:5433/shop"
+  db02:
+    address: "10.0.0.22"
+    groups: [all, db, shop]
+    vars:
+      db_role: replica
+      db_url: "postgres://shop.example.com:5432/shop"
   web01.example.com: {groups: [all, shop, web]}
   web02.example.com: {groups: [all, shop, web]}
   web03.example.com: {port: 2222, groups: [all, shop, web], vars: {http_workers: 8}}
