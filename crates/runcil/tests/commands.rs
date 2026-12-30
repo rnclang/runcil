@@ -676,7 +676,8 @@ fn build_preserves_the_manifest_and_the_lock_file() {
     fs::remove_file(path("dir/runcil.yaml")).expect("remove");
 
     fs::write(path("runcil.yaml"), manifest).expect("write");
-    fs::write(path("runcil.lock"), "").expect("write");
+    let lock = b"packages: {}\n";
+    fs::write(path("runcil.lock"), lock).expect("write");
     std::os::unix::fs::symlink("runcil.yaml", path("link")).expect("link");
     fs::hard_link(path("runcil.lock"), path("other-name")).expect("link");
     for entry in ["good.rcl", "dir/inner.rcl"] {
@@ -697,7 +698,7 @@ fn build_preserves_the_manifest_and_the_lock_file() {
         fs::read_to_string(path("runcil.yaml")).expect("read"),
         manifest
     );
-    assert_eq!(fs::read(path("runcil.lock")).expect("read"), b"");
+    assert_eq!(fs::read(path("runcil.lock")).expect("read"), lock);
 }
 
 #[test]

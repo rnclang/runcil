@@ -261,6 +261,7 @@ describes the file and the options.
 |---|---|
 | [Tour](https://github.com/rnclang/rnclang#the-language-in-short) | Steps, parameters, groups, types, modules, secrets and sessions, each with an example |
 | [Language](https://github.com/rnclang/rnclang/blob/master/spec/language.md) | The full description |
+| [Project packages](docs/packages.md) | Share modules from a directory or a Git repository and verify their files offline |
 | [Operations](https://github.com/rnclang/rnclang/blob/master/spec/operations.md) | Files, packages, services, processes and users |
 | [Standard packages](https://github.com/rnclang/rnclang/blob/master/spec/std.md) | APT and YUM repositories, systemd units, SSH keys |
 | [The command](https://github.com/rnclang/rnclang/blob/master/spec/tool.md) | Options, exit statuses, dry runs, tags and the record of a run |

@@ -260,6 +260,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
 
+      - name: Check, run and build with a transitive package offline
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/packages.sh "$PWD/target/debug/runcil"
+
       - name: Run a program that was built before
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"

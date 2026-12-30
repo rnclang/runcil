@@ -20,6 +20,7 @@ mod library;
 mod licenses;
 mod lint;
 mod output;
+mod pkg;
 mod print;
 mod prompt;
 mod provenance;
@@ -65,6 +66,8 @@ Commands:
                         another target
   inventory args --inventory file --host name scenario.rcl
                         Print the arguments that an inventory gives one host
+  pkg add|fetch|update|verify
+                        Manage project packages and their pinned files
   convert path... -o dir
                         Convert Ansible playbooks into Runcil source
   history [--history dir] [--last | id]
@@ -119,7 +122,23 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 16] = [
+const HELP: [(&str, &str); 17] = [
+    (
+        "pkg",
+        "usage: runcil pkg add publisher/name --path ./directory
+       runcil pkg add publisher/name --git repository --version range
+       runcil pkg fetch
+       runcil pkg update
+       runcil pkg verify
+
+Run in the project root. Add records a dependency in runcil.yaml and
+fetches the packages it needs. Fetch restores the versions of runcil.lock.
+Update selects the highest compatible release tags. Verify checks the
+installed packages without contacting a repository. Only the package
+commands that fetch from repositories need git.
+
+  --project-root dir       Use this directory as the project root",
+    ),
     (
         "check",
         "usage: runcil check [options] path...
@@ -559,6 +578,7 @@ fn start(args: &[&str]) -> Result<u8, Failure> {
                 "history" => history::history(rest),
                 "inventory" => arguments::inventory(rest),
                 "convert" => convert::convert(rest),
+                "pkg" => pkg::run(rest),
                 "cache" => cache::cache(rest),
                 "version" => version(rest),
                 "licenses" => licenses::licenses(rest),

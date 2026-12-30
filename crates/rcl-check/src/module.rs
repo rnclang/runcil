@@ -272,10 +272,9 @@ impl<'a> Checker<'a> {
                 Found::Failed | Found::Early => None,
             };
         }
-        // The alias of a standard package and the name of one of its
-        // operations (std.md).
+        // Package operation names can have multiple components.
         if let Some(operations) = self.packages.get(&head[0].name) {
-            let Some(part) = head.get(1).filter(|_| head.len() == 2) else {
+            let Some(part) = head.get(1) else {
                 self.error(
                     Code::UnknownCommand,
                     head[0].span,
@@ -286,21 +285,23 @@ impl<'a> Checker<'a> {
                 );
                 return None;
             };
-            let found = operations.get(&part.name).cloned();
+            let name = head[1..]
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let found = operations.get(&name).cloned();
             return match found {
                 None => {
                     self.error(
                         Code::UnknownCommand,
                         part.span,
-                        format!(
-                            "the package {} has no operation {}",
-                            head[0].name, part.name
-                        ),
+                        format!("the package {} has no operation {}", head[0].name, name),
                     );
                     None
                 }
                 Some(Some(op)) if !op.interface.failed => {
-                    Some(Head::Prelude(format!("{}.{}", head[0].name, part.name), op))
+                    Some(Head::Prelude(format!("{}.{}", head[0].name, name), op))
                 }
                 // The module has an error of its own, or the loader did not
                 // load it.

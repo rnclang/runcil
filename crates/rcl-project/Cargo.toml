@@ -20,6 +20,7 @@ rcl-lint.workspace = true
 rcl-plan.workspace = true
 rcl-syntax.workspace = true
 saphyr-parser = "0.5.0"
+sha2 = { version = "0.11.3", default-features = false }
 
 [dev-dependencies]
 serde_json = "1.0.157"

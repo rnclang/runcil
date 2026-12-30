@@ -8,6 +8,7 @@
 mod ansible;
 mod manifest;
 mod owner;
+mod package;
 mod path;
 mod wrapper;
 mod yaml;
@@ -29,8 +30,10 @@ use rcl_syntax::ast::{Decl, EmbeddedFile, Str};
 
 pub use ansible::{Play, Remark, is_ansible, is_role};
 pub use manifest::{
-    Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, VaultField, parse_size,
+    Accepted, Dependency, LOCK, MANIFEST, Manifest, ManifestError, Package, Pin, Pins,
+    SecretSource, VaultField, parse_lock, parse_size, valid_range, version_matches,
 };
+pub use package::{digest_directory, local_directory};
 pub use rcl_convert::{Given, Hosts, Inventory, Line, Sudo, Why};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
@@ -135,8 +138,30 @@ fn read_manifest(path: &Path, only_own: bool, tool: Option<&str>) -> Result<Mani
         Ok(bytes)
     };
     match read() {
-        Ok(bytes) => Manifest::parse_for(&bytes, tool)
-            .map_err(|errors| LoadError::Manifest(path.into(), errors)),
+        Ok(bytes) => {
+            let mut manifest = Manifest::parse_for(&bytes, tool)
+                .map_err(|errors| LoadError::Manifest(path.into(), errors))?;
+            if tool.is_some() {
+                let file = path.with_file_name(LOCK);
+                match file.symlink_metadata() {
+                    Ok(metadata) if !metadata.is_file() => {
+                        return Err(LoadError::Unreadable(
+                            file,
+                            io::Error::other("expected a regular lock file"),
+                        ));
+                    }
+                    Ok(_) => {
+                        let data = std::fs::read(&file)
+                            .map_err(|e| LoadError::Unreadable(file.clone(), e))?;
+                        manifest.pins = parse_lock(&data)
+                            .map_err(|errors| LoadError::Manifest(file, errors))?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(LoadError::Unreadable(file, e)),
+                }
+            }
+            Ok(manifest)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Manifest::default()),
         Err(e) => Err(LoadError::Unreadable(path.into(), e)),
     }
@@ -220,19 +245,16 @@ impl Project {
         let mut converted = Converted::default();
         converted.runs_here = options.runs_here;
         converted.given.clone_from(&options.inventory);
-        let mut project =
-            Self::read(root, name, source, reader, target, converted).map_err(LoadError::Entry)?;
-        let accept = &manifest.accept;
+        let mut project = Self::read(root, name, source, reader, target, converted, manifest)
+            .map_err(LoadError::Entry)?;
+        let accept = &project.manifest.accept;
         let failed = !project.problems.is_empty();
         let idle = project.converted.idle(&project.root, accept, failed);
         if !idle.is_empty() {
             return Err(LoadError::Manifest(project.root.join(MANIFEST), idle));
         }
         project.problems.extend(project.converted.errors(accept));
-        Ok(Self {
-            manifest,
-            ..project
-        })
+        Ok(project)
     }
 
     /// Load the project of a conformance case, rooted at `main.rcl`.
@@ -277,6 +299,16 @@ impl Project {
             .map(|(name, contents)| (name.as_str(), contents.as_bytes()))
             .collect();
         files.insert("main.rcl", entry.as_bytes());
+        let mut manifest = Manifest::default();
+        if let Some(data) = files.get(MANIFEST) {
+            let reason = |errors: Vec<ManifestError>| io::Error::other(errors[0].to_string());
+            // The conformance harness checks the tool range against the version
+            // named by the case, which can differ from this build.
+            manifest = Manifest::parse_for(data, None).map_err(reason)?;
+            if let Some(data) = files.get(LOCK) {
+                manifest.pins = parse_lock(data).map_err(reason)?;
+            }
+        }
         Self::read(
             PathBuf::new(),
             "main.rcl".into(),
@@ -284,6 +316,7 @@ impl Project {
             Reader::new(Files::Memory(files), limits),
             target,
             Converted::default(),
+            manifest,
         )
     }
 
@@ -296,6 +329,7 @@ impl Project {
         mut reader: Reader<'_>,
         target: &Target,
         mut converted: Converted,
+        manifest: Manifest,
     ) -> io::Result<Self> {
         let mut entry = Name::project(match source {
             Some(_) => WRAPPER.into(),
@@ -341,6 +375,7 @@ impl Project {
             ));
         }
         let mut names = HashMap::from([(entry, 0)]);
+        let mut catalog = package::Catalog::default();
         let mut loaded = HashMap::new();
         let mut store = ResourceStore::default();
         let mut current = 0;
@@ -350,6 +385,7 @@ impl Project {
                 continue;
             }
             let parsed = &modules[current].parsed;
+            let owner = catalog.owner(&modules[current]);
             let mut next = Vec::new();
             let mut imports = Vec::new();
             let mut packages = Vec::new();
@@ -364,68 +400,116 @@ impl Project {
                 if path == "std/prelude" {
                     continue;
                 }
-                if let Some(name) = path.strip_prefix("std/") {
-                    // A standard package: the modules of the operations
-                    // that this file can invoke (std.md).
-                    let manifest = reader
-                        .read(&Name::standard(format!("std/{name}/package.yaml")))
-                        .ok()
-                        .filter(|_| !name.contains('/'))
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .map(|text| rcl_contract::manifest::Manifest::parse(&text));
-                    let manifest = match manifest {
-                        Some(Ok(manifest)) => manifest,
-                        Some(Err(error)) => {
-                            problems.push(Diagnostic::new(
-                                Code::PackageNotAvailable,
-                                at,
-                                format!("the manifest of std/{name} is not valid: {}", error.0),
-                            ));
-                            continue;
-                        }
-                        None => {
-                            problems.push(Diagnostic::new(
-                                Code::PackageNotAvailable,
-                                at,
-                                format!("the language has no standard package {name}"),
-                            ));
-                            continue;
+                if rcl_check::is_package(import) {
+                    let (operations_of_package, directory, types) = if let Some(name) =
+                        path.strip_prefix("std/")
+                    {
+                        // A standard package: the modules of the operations
+                        // that this file can invoke (std.md).
+                        let manifest = reader
+                            .read(&Name::standard(format!("std/{name}/package.yaml")))
+                            .ok()
+                            .filter(|_| !name.contains('/'))
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                            .map(|text| rcl_contract::manifest::Manifest::parse(&text));
+                        let manifest = match manifest {
+                            Some(Ok(manifest)) => manifest,
+                            Some(Err(error)) => {
+                                problems.push(Diagnostic::new(
+                                    Code::PackageNotAvailable,
+                                    at,
+                                    format!("the manifest of std/{name} is not valid: {}", error.0),
+                                ));
+                                continue;
+                            }
+                            None => {
+                                problems.push(Diagnostic::new(
+                                    Code::PackageNotAvailable,
+                                    at,
+                                    format!("the language has no standard package {name}"),
+                                ));
+                                continue;
+                            }
+                        };
+                        (manifest.operations, None, None)
+                    } else {
+                        match catalog.import(&manifest, owner.as_deref(), &path, &at, &mut reader) {
+                            Ok(bound) => (
+                                bound.package.operations,
+                                Some(bound.dir),
+                                bound.package.types,
+                            ),
+                            Err(diagnostic) => {
+                                problems.push(diagnostic);
+                                continue;
+                            }
                         }
                     };
                     let alias = &import.alias.name;
-                    let used: HashSet<&str> = rcl_check::invocation_heads(&parsed.file)
+                    let used: HashSet<String> = rcl_check::invocation_heads(&parsed.file)
                         .into_iter()
-                        .filter_map(|head| match head {
-                            // A session can stand before the alias.
-                            [first, op] | [_, first, op] if first.name == *alias => {
-                                Some(op.name.as_str())
-                            }
-                            _ => None,
+                        .filter_map(|head| {
+                            // A session name can precede the alias. Operations
+                            // themselves can have multiple name components.
+                            let rest = match head {
+                                [first, rest @ ..] if first.name == *alias => rest,
+                                [_, first, rest @ ..] if first.name == *alias => rest,
+                                _ => return None,
+                            };
+                            Some(
+                                rest.iter()
+                                    .map(|p| p.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("."),
+                            )
                         })
                         .collect();
-                    let mut operations = Vec::new();
-                    for op in manifest.operations {
-                        let index = if used.contains(op.name.as_str()) {
-                            let file = Name::standard(format!("std/{name}/{}", op.module));
-                            let loaded = match names.get(&file) {
-                                Some(&known) => Ok(known),
-                                None => reader.read(&file).map(|data| {
-                                    let index = modules.len() + next.len();
-                                    let (imported, selected) =
-                                        module(&file, &data, target, &mut problems);
-                                    next.push(imported);
-                                    kept.push(selected);
-                                    names.insert(file.clone(), index);
-                                    index
-                                }),
-                            };
-                            match loaded {
-                                Ok(index) => Some(index),
-                                Err(problem) => {
-                                    problems.push(problem.diagnostic(at.clone(), &file.path));
-                                    None
-                                }
+                    let mut load = |relative: &str| {
+                        let file = match &directory {
+                            None => Name::standard(format!("{path}/{relative}")),
+                            Some(dir) => Name::project(package::join(dir, relative)),
+                        };
+                        let loaded = reader.inside(&file, directory.as_deref()).and_then(|()| {
+                            if !file.standard {
+                                catalog.own(&file.path, &path)?;
                             }
+                            if let Some(&known) = names.get(&file) {
+                                return Ok(known);
+                            }
+                            let data = reader.read(&file)?;
+                            let index = modules.len() + next.len();
+                            let (imported, selected) = module(&file, &data, target, &mut problems);
+                            if !file.standard {
+                                files.push(Resource::new(file.path.clone(), &data));
+                            }
+                            next.push(imported);
+                            kept.push(selected);
+                            names.insert(file.clone(), index);
+                            Ok(index)
+                        });
+                        match loaded {
+                            Ok(index) if matches!(kept[index], Selected::Excluded(_)) => {
+                                problems.push(Diagnostic::new(
+                                    Code::ExcludedFile,
+                                    at.clone(),
+                                    format!("the build target excludes the file {:?}", file.path),
+                                ));
+                                None
+                            }
+                            Ok(index) => Some(index),
+                            Err(problem) => {
+                                problems.push(problem.diagnostic(at.clone(), &file.path));
+                                None
+                            }
+                        }
+                    };
+                    let types = types
+                        .as_deref()
+                        .and_then(|name| load(name.trim_start_matches("./")));
+                    let mut operations = Vec::new();
+                    for op in operations_of_package {
+                        let index = if used.contains(&op.name) {
+                            load(&op.module)
                         } else {
                             None
                         };
@@ -433,23 +517,22 @@ impl Project {
                     }
                     packages.push(rcl_check::Package {
                         alias: alias.clone(),
+                        at: import.path.span,
+                        types,
                         operations,
                     });
-                    continue;
-                }
-                if !path.starts_with("./") && !path.starts_with("../") {
-                    problems.push(Diagnostic::new(
-                        Code::NotSupported,
-                        at,
-                        "package imports are not yet supported",
-                    ));
                     continue;
                 }
                 let of_wrapper = source.is_some() && current == 0 && generated(&path);
                 let found = match of_wrapper {
                     true => converted.play(&path, &mut reader),
-                    false => path::resolve(&modules[current], &path)
-                        .and_then(|name| converted.module(name, &mut reader)),
+                    false => path::resolve(&modules[current], &path).and_then(|name| {
+                        if let Some(owner) = &owner {
+                            reader.inside(&name, catalog.directory(Some(owner)))?;
+                            catalog.own(&name.path, owner)?;
+                        }
+                        converted.module(name, &mut reader)
+                    }),
                 };
                 let index = found.and_then(|name| {
                     if let Some(&known) = names.get(&name) {
@@ -481,6 +564,7 @@ impl Project {
                 }
             }
             let mut assets = Assets {
+                directory: catalog.directory(owner.as_deref()),
                 reader: &mut reader,
                 loaded: &mut loaded,
                 store: &mut store,
@@ -494,7 +578,7 @@ impl Project {
         }
         Ok(Self {
             root,
-            manifest: Manifest::default(),
+            manifest,
             modules,
             excluded,
             files,
@@ -870,6 +954,7 @@ fn module(
 /// prefix, root and byte limits as local imports. No expression is evaluated
 /// for a path.
 struct Assets<'a, 'r> {
+    directory: Option<&'a str>,
     reader: &'a mut Reader<'r>,
     loaded: &'a mut HashMap<Name, Resource>,
     store: &'a mut ResourceStore,
@@ -958,6 +1043,7 @@ impl Assets<'_, '_> {
     fn read(&mut self, source: &Source, literal: &Str, standard: bool) -> Option<Resource> {
         let path = literal.literal()?;
         let result = path::resolve_from(source.name(), standard, &path).and_then(|name| {
+            self.reader.inside(&name, self.directory)?;
             if let Some(resource) = self.loaded.get(&name) {
                 return Ok(resource.clone());
             }

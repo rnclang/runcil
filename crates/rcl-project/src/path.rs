@@ -192,6 +192,7 @@ pub(super) struct Reader<'a> {
     /// The files that the converter made, by their names. The files that they
     /// come from count toward the limits.
     made: HashMap<String, Vec<u8>>,
+    verified: HashMap<String, HashMap<String, Vec<u8>>>,
 }
 
 impl<'a> Reader<'a> {
@@ -202,6 +203,7 @@ impl<'a> Reader<'a> {
             seen: HashSet::new(),
             remaining: limits.project,
             made: HashMap::new(),
+            verified: HashMap::new(),
         }
     }
 
@@ -226,6 +228,72 @@ impl<'a> Reader<'a> {
         self.made.insert(name, bytes);
     }
 
+    /// Constrain a package's relative imports, templates and resources both
+    /// lexically and after resolving symbolic links in a local directory.
+    pub fn inside(&self, file: &Name, directory: Option<&str>) -> Result<(), Problem> {
+        let Some(dir) = directory else { return Ok(()) };
+        if !Path::new(&file.path).starts_with(dir) {
+            return Err(Problem::Outside);
+        }
+        if let Files::Disk(root) = &self.files {
+            let package = root.join(dir).canonicalize()?;
+            if !package.starts_with(root) {
+                return Err(Problem::Outside);
+            }
+            if let Ok(path) = root.join(&file.path).canonicalize()
+                && !path.starts_with(&package)
+            {
+                return Err(Problem::Outside);
+            }
+        }
+        Ok(())
+    }
+
+    /// Retain the bytes that were hashed. A file added or changed later
+    /// cannot take the place of a verified module in this build.
+    pub fn verify(&mut self, dir: &str, expected: &str) -> Result<(), String> {
+        use crate::package;
+        use sha2::{Digest, Sha256};
+        let prefix = format!("{dir}/");
+        let files = match &self.files {
+            Files::Disk(root) => {
+                let folder = root.join(dir);
+                if folder.canonicalize().ok().as_ref() != Some(&folder)
+                    || !spelled(root, dir).unwrap_or(false)
+                {
+                    return Err("the package was not fetched into its own directory".into());
+                }
+                package::paths(&folder).map_err(|e| format!("cannot list files: {e}"))?
+            }
+            Files::Memory(map) => {
+                let mut files = map
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(&prefix).map(str::to_owned))
+                    .collect::<Vec<_>>();
+                files.sort_unstable();
+                files
+            }
+        };
+        let mut rows = Vec::new();
+        let mut snapshot = HashMap::new();
+        for path in files {
+            if !package::valid_file(&path) {
+                return Err("invalid path in the package".into());
+            }
+            let name = Name::project(format!("{prefix}{path}"));
+            let bytes = self
+                .read(&name)
+                .map_err(|e| format!("cannot read {path}: {}", e.entry()))?;
+            rows.push((path, package::hex(&Sha256::digest(&bytes))));
+            snapshot.insert(name.path, bytes);
+        }
+        if package::digest(rows) != expected {
+            return Err("the digest of the package differs from runcil.lock".into());
+        }
+        self.verified.insert(prefix, snapshot);
+        Ok(())
+    }
+
     pub fn read(&mut self, file: &Name) -> Result<Vec<u8>, Problem> {
         let name = file.path.as_str();
         if file.standard {
@@ -240,6 +308,16 @@ impl<'a> Reader<'a> {
                 .and_then(rcl_contract::manifest::std_file)
                 .map(|text| text.as_bytes().to_vec())
                 .or(more)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into());
+        }
+        if let Some((_, files)) = self
+            .verified
+            .iter()
+            .find(|(prefix, _)| name.starts_with(prefix.as_str()))
+        {
+            return files
+                .get(name)
+                .cloned()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into());
         }
         if let Some(bytes) = self.made.get(name) {

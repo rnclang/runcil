@@ -1,7 +1,7 @@
 //! Every example in the README and in docs/ passes `runcil check` and
 //! `runcil fmt --check`, so a change of the language cannot leave an old
 //! form in them. An example is a code block with the language `rcl`. It
-//! stands alone: it imports and reads no other file.
+//! stands alone unless the page supplies the package it imports.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,41 @@ fn examples(text: &str) -> Vec<(usize, String)> {
     examples
 }
 
+/// Set up the files and run the local package commands from the tutorial.
+/// Do not run shell commands from the text of the page.
+fn prepare_package(dir: &Path, text: &str) {
+    let source = |name: &str, language: &str| {
+        let marker = format!("`{name}`\n\n```{language}\n");
+        let (_, block) = text.split_once(&marker).expect("named example");
+        block.split_once("```").expect("closing fence").0
+    };
+    fs::create_dir(dir.join("lib")).expect("package directory");
+    for (name, language) in [
+        ("lib/package.yaml", "yaml"),
+        ("lib/greet.rcl", "rcl"),
+        ("main.rcl", "rcl"),
+    ] {
+        fs::write(dir.join(name), source(name, language)).expect("write tutorial");
+    }
+    for args in [
+        &["pkg", "add", "team/messages", "--path", "./lib"][..],
+        &["pkg", "verify"],
+        &["check", "main.rcl"],
+    ] {
+        assert!(text.contains(&format!("runcil {}\n", args.join(" "))));
+        let output = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run tutorial");
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
 fn every_example_of_the_documentation_is_valid() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -54,6 +89,11 @@ fn every_example_of_the_documentation_is_valid() {
     let mut problems = String::new();
     for page in pages(&root) {
         let text = fs::read_to_string(root.join(&page)).expect("read a page");
+        let dir = dir.join(page.file_name().expect("page"));
+        fs::create_dir(&dir).expect("example project");
+        if page == Path::new("docs/packages.md") {
+            prepare_package(&dir, &text);
+        }
         for (line, example) in examples(&text) {
             fs::write(dir.join("example.rcl"), example).expect("write");
             for command in [&["check"][..], &["fmt", "--diff"]] {
