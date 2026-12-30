@@ -3172,7 +3172,7 @@ impl<'a> Play<'a> {
         }
         let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, (_, _, _, arg)) in waiting.iter().enumerate() {
-            for name in names_read(arg) {
+            for name in template_names(arg, uses::inputs) {
                 readers.entry(name).or_default().push(i);
             }
         }
@@ -3904,6 +3904,10 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
 
 /// The names that the templates in `a` read, and other words in them.
 pub(crate) fn names_read(a: &Arg) -> Vec<String> {
+    template_names(a, names_in)
+}
+
+fn template_names(a: &Arg, collect: fn(&str, &mut Vec<String>)) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![a];
     while let Some(a) = todo.pop() {
@@ -3911,7 +3915,7 @@ pub(crate) fn names_read(a: &Arg) -> Vec<String> {
             Arg::Scalar {
                 value: Scalar::Template(t),
                 ..
-            } => names_in(t, &mut out),
+            } => collect(t, &mut out),
             Arg::Scalar { .. } => {}
             Arg::List(items) => todo.extend(items),
             Arg::Map(entries) => todo.extend(entries.iter().map(|(_, v)| v)),

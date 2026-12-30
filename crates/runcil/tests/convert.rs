@@ -10321,6 +10321,55 @@ fn inventory_references_do_not_expand_unknown_or_secret_values() {
 }
 
 #[test]
+fn literal_words_do_not_defer_role_variables() {
+    for (i, (vars, tasks, expected)) in [
+        (
+            "chosen: \"{{ 'probe.txt' }}\"\n",
+            "- copy: {src: '{{ chosen }}', dest: /srv/sample}\n",
+            r#"content: @embed("./files/probe.txt")"#,
+        ),
+        (
+            "suffix: ok\nlabel: 'probe={{ suffix }}'\n",
+            "- include_vars: site.yml\n- debug: {msg: '{{ copied }}'}\n",
+            "copied: label",
+        ),
+        (
+            "files: {probe: probe.txt}\nchosen: '{{ files.probe }}'\n",
+            "- copy: {src: '{{ chosen }}', dest: /srv/sample}\n",
+            r#"content: @embed("./files/probe.txt")"#,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("role-words-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for kind in ["tasks", "vars", "files"] {
+            fs::create_dir_all(dir.join("show").join(kind)).unwrap();
+        }
+        fs::write(dir.join("show/files/probe.txt"), "sample literal\n").unwrap();
+        fs::write(dir.join("show/vars/main.yml"), vars).unwrap();
+        fs::write(dir.join("show/vars/site.yml"), "copied: '{{ label }}'\n").unwrap();
+        let prep = "- command: printf blue\n  register: probe\n  changed_when: false\n";
+        fs::write(dir.join("show/tasks/main.yml"), format!("{prep}{tasks}")).unwrap();
+        let (status, report) = runcil(&dir, &["convert", "show", "-o", "out"]);
+        assert_eq!(status, 0, "{i}: {report}");
+        let result = fs::read_to_string(dir.join("out/show.rcl")).unwrap();
+        assert!(result.contains(expected), "{result}");
+        if i != 1 {
+            assert_eq!(
+                fs::read_to_string(dir.join("out/files/probe.txt")).unwrap(),
+                "sample literal\n"
+            );
+        }
+        assert!(!result.contains("param copied:"), "{result}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/show.rcl"]);
+        assert_eq!(code, 0, "{log}\n{result}");
+    }
+}
+
+#[test]
 fn a_role_reads_registered_values_in_task_order() {
     for (i, (before, order)) in [
         (
@@ -10365,7 +10414,23 @@ fn a_role_reads_registered_values_in_task_order() {
         let result = fs::read_to_string(dir.join("out/show.rcl")).unwrap();
         assert_eq!(result.contains("param reading:"), *before, "{result}");
         assert_eq!(result.matches("param suffix:").count(), 1, "{result}");
-        assert!(result.contains("reading_2.text"), "{result}");
+        let messages: Vec<_> = result
+            .lines()
+            .filter(|line| line.starts_with("message "))
+            .collect();
+        let expected = if *before {
+            vec![
+                r#"message "value=$(reading.stdout)""#,
+                r#"message "value=$(reading_2.text):$suffix""#,
+                r#"message "value=$(reading_3.text):$suffix""#,
+            ]
+        } else {
+            vec![
+                r#"message "value=$(reading.text):$suffix""#,
+                r#"message "value=$(reading_2.text):$suffix""#,
+            ]
+        };
+        assert_eq!(messages, expected, "{result}");
         let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/show.rcl"]);
         assert_eq!(code, 0, "{log}\n{result}");
     }
