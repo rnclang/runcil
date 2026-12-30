@@ -53,12 +53,36 @@ def check(binary, work):
     assert "enabled: true" in text and "label: site" in text
     run(binary, "build", folder / "site.rcl", "-o", work / "render")
     expected = b"site 7 on https://site/"
-    for engine in ["ansible", "converted"]:
+    consent = "--allow-local-inventory"
+    denied = work / "denied"
+    def reject(*opts, entry=play):
+        run(binary, "run", *opts, entry, "--output-var", denied, fails=True)
+        assert not denied.exists(), opts
+
+    run(binary, "check", "--os", "linux", play)
+    reject()
+    reject("--inventory", host)
+    reject(consent)
+    reject(consent, consent, "--inventory", host)
+    reject(consent + "=true", "--inventory", host)
+    reject(consent, "--inventory", host, "--inventory", host)
+    reject(consent, "--inventory", host, "--args-file", args)
+    reject(consent, "--inventory", host, "--limit=builder")
+    reject(consent, "--inventory", host, "--forks=2")
+    reject(consent, "--inventory", host, "--remote=local")
+    reject(consent, "--inventory", host, entry=folder / "site.rcl")
+    reject(consent, "--inventory", host, entry=work / "render")
+    (base / "tasks.yml").write_text(original.split("  tasks:\n")[1])
+    reject(consent, "--inventory", host, entry=base / "tasks.yml")
+    for engine in ["ansible", "converted", "direct"]:
         dest = work / (engine + "-file")
         if engine == "ansible":
             values = {"output": str(dest), "ansible_python_interpreter": sys.executable}
             cmd = ["ansible-playbook", "-i", host, play, "-e", json.dumps(values)]
             preview = "--check"
+        elif engine == "direct":
+            cmd = [binary, "run", consent, "--inventory", host, play, "--output-var", dest]
+            preview = "--dry-run"
         else:
             cmd = [work / "render", "--args-file", args, "--output-var", dest]
             preview = "--dry-run"
@@ -146,6 +170,7 @@ def check(binary, work):
         original + "\n- hosts: builder\n  tasks: []\n",
     ]):
         play.write_text(content)
+        reject(consent, "--inventory", host)
         dest = work / f"bad-play-{i}"
         run(binary, "convert", host, play, "-o", dest, fails=True)
         assert not (dest / keys).exists()
@@ -165,6 +190,7 @@ def check(binary, work):
         inventory.replace("connection: local", "connection: '{{ mode }}'"),
     ]):
         host.write_text(content)
+        reject(consent, "--inventory", host)
         dest = work / f"bad-{i}"
         run(binary, "convert", host, "-o", dest, fails=True)
         assert not (dest / keys).exists()
@@ -172,6 +198,7 @@ def check(binary, work):
             if path.is_file():
                 assert b"EXCLUDE" not in path.read_bytes()
     host.write_text(inventory.replace("connection: local", "connection: ssh"))
+    reject(consent, "--inventory", host)
     run(binary, "convert", host, "-o", work / "remote")
     assert (work / "remote/hosts.yaml").exists()
     assert not (work / "remote" / keys).exists()

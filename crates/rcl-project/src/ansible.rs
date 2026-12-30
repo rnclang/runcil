@@ -44,6 +44,10 @@ pub(super) struct Converted {
     pub runs_here: bool,
     /// The inventory of a run of the entry.
     pub given: Option<Given>,
+    /// The caller explicitly permits one local host.
+    pub allow_local_inventory: bool,
+    /// Its arguments for the entry, after the conversion.
+    pub local_arguments: Option<String>,
     /// The plays of the entry.
     pub plays: Vec<Play>,
     /// Which tasks of the entry work through `sudo`.
@@ -144,6 +148,7 @@ impl Converted {
         let entry = self.entry.as_ref() == Some(&name.path);
         let use_ = match &self.given {
             _ if !entry => Use::Import,
+            Some(given) if self.allow_local_inventory => Use::Local(given),
             Some(given) => Use::Over(given),
             None if self.runs_here => Use::Run,
             None => Use::Entry,
@@ -188,6 +193,7 @@ impl Converted {
         if entry {
             self.sudo = module.sudo;
             self.inventory = module.inventory;
+            self.local_arguments = module.local_arguments;
         }
         let own = |path: &Path| format!("{}//{}", name.path, path.to_string_lossy());
         if entry {

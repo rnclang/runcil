@@ -141,6 +141,68 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// With an explicit file the caller supplies the complete set of
+    /// string secrets. No fallback provider or command gets a chance to run.
+    pub fn from_sops(
+        program: &Interface,
+        manifest: &Manifest,
+        path: &Path,
+        args: &[&str],
+        local_arguments: bool,
+        check: &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<Sources, Failure> {
+        let line = CommandLine::of(program, args);
+        if line.prints {
+            return Ok(Self::default());
+        }
+        let conflict = || {
+            Failure::Usage(
+                "--sops-file needs one source for every protected string and no competing sources"
+                    .to_owned(),
+            )
+        };
+        if program.secrets.is_empty()
+            || program
+                .values
+                .iter()
+                .any(|v| v.bytes || v.question.is_some())
+            || line.options.iter().any(|(_, name, _)| {
+                matches!(
+                    *name,
+                    "secret-file" | "secret-env" | "secret-fd" | "secrets-fd"
+                )
+            })
+            || program.secrets.iter().any(|n| {
+                manifest.secrets.contains_key(n)
+                    || std::env::var_os(format!("{VARIABLE}{n}")).is_some()
+            })
+        {
+            return Err(conflict());
+        }
+        // Only a private argument file that the tool itself rewinds can
+        // safely appear twice when the path points into /dev.
+        if line.once && !local_arguments {
+            return Err(Failure::Usage(
+                "--sops-file needs arguments that can be checked before the run".to_owned(),
+            ));
+        }
+        check()?;
+        let text = crate::sops::values(path, &program.secrets)?;
+        if text.len() > LARGEST {
+            return Err(Failure::Refused(
+                "runcil: --sops-file: the bound values exceed 16 KiB".to_owned(),
+            ));
+        }
+        let pipe = held(&text).map_err(|_| {
+            Failure::Refused("runcil: --sops-file: a pipe cannot hold the bound values".to_owned())
+        })?;
+        Ok(Sources {
+            options: vec!["--secrets-fd".into(), pipe.as_raw_fd().to_string().into()],
+            pipes: vec![pipe],
+            ..Self::default()
+        })
+    }
+
     /// Runs the commands of the manifest, asks Vault, and gives the options
     /// for the secrets of a program. `args` is the command line of the program. The
     /// errors are reported together, in the order of the declarations.

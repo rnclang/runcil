@@ -177,11 +177,35 @@ impl Local {
         project: &Project,
         play: Option<&crate::plays::Done>,
     ) -> Result<(), Error> {
+        let text = self.arguments(project, play)?;
+        project.add(self.path.clone(), text.into_bytes())
+    }
+
+    /// The public arguments of the selected host, before any task starts.
+    pub(crate) fn arguments(
+        &self,
+        project: &Project,
+        play: Option<&crate::plays::Done>,
+    ) -> Result<String, Error> {
         // An argument file must have no unknown keys. A play may also
         // override a variable or give its parameter a different name.
         let mut values = BTreeMap::new();
         if let Some(play) = play {
             for (take, param) in &play.takes {
+                if take.give == crate::roles::Give::Host {
+                    if let Some(param) = param {
+                        let groups = self
+                            .groups
+                            .iter()
+                            .filter(|g| *g != "all")
+                            .map(|g| quoted(g))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let host = format!("{{name: {}, groups: [{groups}]}}", quoted(&self.host));
+                        values.insert(param.name.clone(), host);
+                    }
+                    continue;
+                }
                 let Some(value) = self.values.get(&take.name) else {
                     continue;
                 };
@@ -214,7 +238,7 @@ impl Local {
         for (key, value) in values {
             text.push_str(&format!("{key}: {value}\n"));
         }
-        project.add(self.path.clone(), text.into_bytes())
+        Ok(text)
     }
 }
 

@@ -22,6 +22,25 @@ pub(crate) struct Inputs {
     pub(crate) line: usize,
 }
 
+/// Maps the secret names of a converted scenario to the public field paths
+/// of one encrypted document. The same parser accepts a document during
+/// conversion and before a run. Comments are never part of a binding.
+pub fn sops_bindings(text: &str) -> Option<BTreeMap<String, Vec<String>>> {
+    let inputs = Inputs::parse("", text)?;
+    let mut paths = BTreeMap::new();
+    for (group, rows) in inputs.groups {
+        for (key, fields) in rows {
+            for (field, name) in fields {
+                paths.insert(name, vec![group.clone(), key.clone(), field]);
+            }
+        }
+    }
+    for name in inputs.sources.into_keys() {
+        paths.entry(name.clone()).or_insert_with(|| vec![name]);
+    }
+    Some(paths)
+}
+
 fn encrypted(node: &Node) -> bool {
     node.scalar().is_some_and(|s| {
         s.tag.is_none()
@@ -96,7 +115,11 @@ impl Inputs {
         if !unambiguous(dir, file) {
             return None;
         }
-        let doc = yaml::parse(&disk::configuration(dir, file)?).ok()?;
+        Inputs::parse(path, &disk::configuration(dir, file)?)
+    }
+
+    fn parse(path: &str, text: &str) -> Option<Self> {
+        let doc = yaml::parse(text).ok()?;
         if !encrypted(doc.get("sops")?.get("mac")?) {
             return None;
         }

@@ -20,6 +20,8 @@ runcil run [options] program [arguments of the program]
 | Option | Meaning |
 |---|---|
 | `--link mode` | `objects`, the default, or `merged`. Without the option, the variable `RUNCIL_LINK` |
+| `--allow-local-inventory` | Allow [one explicitly local inventory host](ansible.md#one-host-on-this-computer) to run on this computer |
+| `--sops-file path` | Supply every protected string from [one encrypted file](#one-encrypted-file) |
 | `--no-cache` | Build into a new work directory and run the program from there. The next trim removes it |
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
 | `--help`, `--version` | Before the path, the help of `run` and the version of `runcil` |
@@ -282,7 +284,7 @@ runcil run --otlp deploy.rcl
 
 ## Secrets
 
-For each secret of the scenario, `run` uses the first source that applies:
+Without `--sops-file`, `run` uses the first applicable source for each secret.
 
 1. An option: `--secret-env name=VARIABLE`, `--secret-file name=path` or
    `--secret-fd name=N`.
@@ -380,6 +382,36 @@ first starts the program once to check its command line. If an option is
 unknown, an argument is missing or a tag does not exist, `run` reports it,
 starts no command and connects to no server. It leaves this check out if the argument file or the
 inventory is standard input or a pipe, which can be read only once.
+
+### One encrypted file
+
+Use `--sops-file` before the source path to supply every protected string
+from one SOPS YAML file. For example, after [converting a
+playbook](convert.md#sops-files), run the generated source as follows.
+
+```sh
+runcil run --sops-file secrets.yaml converted/site.rcl --dry-run
+```
+
+This authorizes Runcil to start the `sops` executable on this computer,
+including during a dry run. The tool checks the arguments and matches the
+public field paths to all declared secrets first. It sends the checked
+bytes to `sops decrypt --input-type yaml --output-type json` on standard
+input. It never uses comments to select a field. Help, descriptions,
+checks, builds and conversion do not call the provider.
+
+Use a regular UTF-8 file ending in `.yaml` or `.yml`, at most 1 MiB.
+A symbolic link at the final path is refused. The reply must be a JSON
+object of at most 64 KiB with exactly the required string fields. A failed
+command, missing, duplicate or extra keys and empty objects stop the run
+before any task. Runcil suppresses provider diagnostics and never prints
+the reply. It passes the resulting JSON to the program by pipe. The object
+must fit in the pipe and in 16 KiB.
+
+This option requires at least one secret. It cannot be combined with a
+prompt, a byte secret, another secret source, a single-use argument stream,
+a built program or a remote destination for the program. It grants no
+permission to run on a host that the inventory declares local.
 
 ### Programs that were built before
 

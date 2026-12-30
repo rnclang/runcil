@@ -311,10 +311,13 @@ with `copy` or `template`.
 
 For one play, the first pre-task can be `community.sops.load_vars` with
 only a literal `file` relative to the playbook. Convert the playbook on
-its own. The converter reads the public field names from a SOPS YAML file.
+its own or with one explicitly local inventory. The converter reads the
+public field names from a SOPS YAML file.
 It never calls SOPS, verifies the MAC, or writes the encrypted values into
 the program. The caller must supply the corresponding authenticated values
-from a trusted source at run time.
+from a trusted source at run time. To use the encrypted file itself, give
+[`--sops-file`](run.md#one-encrypted-file) before the path to the playbook
+or converted source.
 
 An encrypted string such as `registry_token` becomes a required secret of
 the same name. To provide it from a protected file, pass

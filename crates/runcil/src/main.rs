@@ -27,6 +27,7 @@ mod provenance;
 mod remote;
 mod run;
 mod secrets;
+mod sops;
 mod source;
 mod test;
 mod toolchain;
@@ -282,6 +283,11 @@ the one that --project-root names.
   --project-root dir       Limit file references to this directory
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
+
+  --allow-local-inventory  Run one play on this machine only if the
+                           inventory selects one explicitly local host
+  --sops-file path         Ask SOPS for all protected strings at run time
+                           from the named encrypted YAML file
 
 The options of a program can also stand before the path: --args-file,
 --events, --progress, --verbose, --dry-run, --exit-code, --secret-env,

@@ -55,6 +55,7 @@ use std::sync::Arc;
 use become_user::Elevation;
 pub use over::{Given, Inventory, Selected, Sudo, Why, Without};
 use roles::Project;
+pub use sops::sops_bindings;
 
 /// The kind of a line of the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +346,8 @@ pub enum Use<'a> {
     Run,
     /// It is the entry of a run over the hosts of this inventory.
     Over(&'a Given),
+    /// The caller explicitly permits one host to run on this machine.
+    Local(&'a Given),
 }
 
 /// Where the play of a playbook runs.
@@ -379,6 +382,8 @@ pub struct Module {
     /// The inventory of the run, or why no run can have it. Its files have the
     /// paths for the working directory.
     pub inventory: Option<Result<Inventory, Error>>,
+    /// Public arguments for a single explicitly local host.
+    pub local_arguments: Option<String>,
     /// The files of the project from which the module was made. One that could
     /// not be read is empty here.
     pub read: Vec<(PathBuf, Vec<u8>)>,
@@ -435,6 +440,16 @@ fn attempt(
     } else {
         None
     };
+    let local = if let Use::Local(given) = use_ {
+        let file = root.join(path);
+        if !is_playbook(&file) {
+            return Err(Error::new("--allow-local-inventory needs a playbook"));
+        }
+        let dirs: Vec<_> = file.parent().map(Path::to_owned).into_iter().collect();
+        Some(given.local(&project, &dirs)?)
+    } else {
+        None
+    };
     let (out, root) = disk::below(root, None, limits, || {
         let path = Path::new(path);
         if disk::is_dir(path) {
@@ -460,7 +475,10 @@ fn attempt(
                 "the file is no playbook and no list of tasks of Ansible",
             ));
         }
-        joined = plays::join(&project, path, &text, use_, &mut refused)?;
+        if let Some(args) = &local {
+            args.check(&path.to_string_lossy(), plays)?;
+        }
+        joined = plays::join(&project, path, &text, use_, &mut refused, local.as_ref())?;
         sudo = become_user::sudo(&joined.asks, &Elevation::outside());
         project.finish()
     });
@@ -469,6 +487,9 @@ fn attempt(
         report,
         origins,
     } = out?;
+    if local.is_some() && joined.local_arguments.is_none() {
+        return Err(Error::new("--allow-local-inventory needs a single play"));
+    }
     // The module itself is written after the modules that it imports, and it
     // stands at the top.
     let top = |(p, _): &(PathBuf, Vec<u8>)| {
@@ -483,6 +504,7 @@ fn attempt(
         report,
         refused,
         plays: joined.plays,
+        local_arguments: joined.local_arguments,
         sudo,
         inventory,
         read: root.read,
