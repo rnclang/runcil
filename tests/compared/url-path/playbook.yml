@@ -1,0 +1,13 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    release_path: "nightly/9.1+build #4/é/界?u=a&x=%2F~"
+  tasks:
+    - copy:
+        dest: "{{ out }}/encoded"
+        content: |
+          {{ release_path | urlencode }}
+          {{ '' | urlencode }}
+          {{ '/plain/path' | urlencode }}
+          {{ '%2F +?#' | urlencode }}

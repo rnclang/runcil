@@ -2622,6 +2622,18 @@ impl Play<'_> {
                     "path_join needs a nonempty list or tuple of strings in the expression".into(),
                 ),
             },
+            ("urlencode", 0) => {
+                let t = self.expr(e, text, line)?.present()?;
+                if t.ty != Ty::Str {
+                    return Err("urlencode is converted only for a text".into());
+                }
+                // Jinja leaves path separators alone. A literal percent in the input
+                // has already become %25, so this cannot decode a supplied %2F.
+                call(
+                    format!(r#"replace(escape.url({}), "%2F", "/")"#, t.code),
+                    Ty::Str,
+                )
+            }
             ("basename", 0) => {
                 let t = self.string_arg(e, line)?;
                 call(
@@ -3247,7 +3259,7 @@ fn joined_path(base: &str, part: &str) -> String {
 }
 
 /// The filters of the list in docs/convert.md.
-const LISTED: [&str; 28] = [
+const LISTED: [&str; 29] = [
     "list",
     "lower",
     "upper",
@@ -3272,6 +3284,7 @@ const LISTED: [&str; 28] = [
     "b64encode",
     "b64decode",
     "quote",
+    "urlencode",
     "unique",
     "sort",
     "regex_replace",
