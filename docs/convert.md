@@ -764,11 +764,14 @@ three. A later sibling starts with its own variables.
 Here, if `deploy.yml` has one play, `convert` writes `deploy.rcl` and
 `deploy_2.rcl`. Run them in that order. Running the original entry
 playbook executes both plays in order. With several plays, each imported
-copy gets a separate set of numbered files.
+copy gets a separate set of numbered files. Plays with an empty or null
+`vars` field inherit the import values as usual. If `deploy.yml` is also
+an explicit input, it keeps `deploy.rcl` regardless of argument order.
+Imports with variables use the next available suffix.
 
 The converter reports computed names and values, encrypted values,
 special Ansible variables, the variable `tags`, and directives such as
-`when` and `tags` on an import. It also reports files of `group_vars/`
+`when`, `tags` and `vars_files` on an import. It also reports files of `group_vars/`
 and `host_vars/` next to a playbook of another directory. A play that
 reads a variable which a task of an earlier play sets is reported too.
 Ansible keeps such a variable for the entire run. Each generated scenario

@@ -40,7 +40,6 @@ fn protected(s: &yaml::Scalar) -> bool {
 /// Imported variables are play variables. Ansible treats a variable named
 /// tags as an instruction on this particular directive.
 pub(crate) fn import_options(node: &Node, name: &str) -> Result<(), String> {
-    use crate::value::{self, Scalar};
     for (key, _) in node.entries().unwrap_or_default() {
         let key = key.text().unwrap_or_default();
         if !matches!(key, "import_playbook" | "name" | "vars") {
@@ -52,7 +51,15 @@ pub(crate) fn import_options(node: &Node, name: &str) -> Result<(), String> {
     let Some(vars) = node.get("vars") else {
         return Ok(());
     };
-    let supported = vars.entries().is_some_and(|pairs| {
+    if !import_values(vars) {
+        return Err("vars on import_playbook needs a mapping of ordinary variable names to literal text, integers or booleans".into());
+    }
+    Ok(())
+}
+
+fn import_values(vars: &Node) -> bool {
+    use crate::value::{self, Scalar};
+    vars.entries().is_some_and(|pairs| {
         pairs.iter().all(|(key, value)| {
             matches!(value::scalar(key), Some(Scalar::Str(k)) if value::is_name(&k)
                 && k != "tags" && !crate::play::magic(&k))
@@ -62,11 +69,7 @@ pub(crate) fn import_options(node: &Node, name: &str) -> Result<(), String> {
                 )
                 && value.scalar().is_some_and(|s| !protected(s))
         })
-    });
-    if !supported {
-        return Err("vars on import_playbook needs a mapping of ordinary variable names to literal text, integers or booleans".into());
-    }
-    Ok(())
+    })
 }
 
 /// Apply the outer import after the variables of the inner one or the
@@ -74,6 +77,7 @@ pub(crate) fn import_options(node: &Node, name: &str) -> Result<(), String> {
 /// each occurrence so variables cannot reach a sibling import.
 pub(crate) fn inherit(play: &mut Node, vars: &Node) -> Result<(), &'static str> {
     let line = play.line;
+    let directive = crate::imports(play);
     let Kind::Map(entries) = &mut play.kind else {
         return Err("a play is a mapping");
     };
@@ -83,6 +87,15 @@ pub(crate) fn inherit(play: &mut Node, vars: &Node) -> Result<(), &'static str> 
         entries.push((crate::by_system::scalar(&incoming, "vars"), incoming));
         return Ok(());
     };
+    // Leave invalid options intact for import_options to report, even
+    // when an outer import would replace every offending value.
+    if directive && !import_values(own) {
+        return Ok(());
+    }
+    if !directive && own.is_null() {
+        *own = incoming;
+        return Ok(());
+    }
     let (Kind::Map(own), Kind::Map(values)) = (&mut own.kind, incoming.kind) else {
         return Err("vars of a play with import variables must be a mapping");
     };

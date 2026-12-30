@@ -53,7 +53,9 @@ struct Shared {
     open: Vec<PathBuf>,
     /// A playbook without import variables can reuse its first conversion.
     playbooks: HashSet<PathBuf>,
-    /// Every generated playbook needs a distinct scenario name.
+    /// Explicit inputs keep their stems, even if an import comes first.
+    playbook_inputs: HashSet<PathBuf>,
+    /// Stems reserved for inputs or assigned to imports.
     playbook_names: HashSet<String>,
     /// The tags by their symbols.
     tags: HashMap<String, String>,
@@ -497,17 +499,32 @@ impl Project {
         out
     }
 
+    fn playbook_stem(path: &Path) -> String {
+        path.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "playbook".to_owned())
+    }
+
+    pub fn reserve_playbook(&self, path: &Path) {
+        let mut shared = self.shared.borrow_mut();
+        shared.playbook_inputs.insert(key(path));
+        shared.playbook_names.insert(Self::playbook_stem(path));
+    }
+
     /// Give an import with its own variables a fresh scenario. A later
     /// import without variables must still get the original defaults.
-    pub fn playbook(&self, path: &Path, name: &str, imported: Option<&Node>) -> Option<String> {
+    pub fn playbook(&self, path: &Path, imported: Option<&Node>) -> Option<String> {
         let mut shared = self.shared.borrow_mut();
         let scoped = imported.is_some_and(|node| node.get("vars").is_some());
-        if !scoped && !shared.playbooks.insert(key(path)) {
+        let source = key(path);
+        let reserved = !scoped && shared.playbook_inputs.contains(&source);
+        if !scoped && !shared.playbooks.insert(source) {
             return None;
         }
-        let mut out = name.to_owned();
+        let name = Self::playbook_stem(path);
+        let mut out = name.clone();
         let mut n = 1;
-        while imported.is_some() && shared.playbook_names.contains(&out) {
+        while !reserved && shared.playbook_names.contains(&out) {
             n += 1;
             out = format!("{name}_{n}");
         }

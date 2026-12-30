@@ -239,6 +239,7 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
     // parameter, so they are read first.
     let mut dirs: Vec<PathBuf> = Vec::new();
     for (path, _) in &playbooks {
+        project.reserve_playbook(path);
         let dir = path.parent().unwrap_or(Path::new("."));
         if !dirs.iter().any(|d| d == dir) {
             dirs.push(dir.to_path_buf());
@@ -704,9 +705,16 @@ impl Playbook {
             if let Some(vars) = vars {
                 var_files::inherit(play, vars).map_err(|why| Error::at(&shown, play.line, why))?;
             }
-            var_files::resolve(play, dir);
+            // An import has its own option set. Resolving a variable file
+            // here would consume the key before import_options sees it.
+            if !imports(play) {
+                var_files::resolve(play, dir);
+            }
         }
-        if sole && let [play] = plays.as_mut_slice() {
+        if sole
+            && let [play] = plays.as_mut_slice()
+            && !imports(play)
+        {
             sops::prepare(project, play, dir);
         }
         Ok(Playbook {
@@ -762,11 +770,7 @@ fn playbook(
     local: Option<&inventory::Local>,
     open: &mut Vec<PathBuf>,
 ) -> Result<(), Error> {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "playbook".to_owned());
-    let Some(stem) = project.playbook(path, &stem, imported) else {
+    let Some(stem) = project.playbook(path, imported) else {
         return Ok(());
     };
     if imported.is_none() {
