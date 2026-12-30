@@ -1195,12 +1195,8 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     let dest = args
         .get(&["dest", "path"])
         .ok_or_else(|| format!("{module} needs dest"))?;
-    let src = args
-        .get(&["src"])
-        .as_ref()
-        .map(|a| crate::sources::file_source(p, module, a))
-        .transpose()?;
-    let name = src.as_ref().and_then(|s| s.name.rsplit('/').next());
+    let src = args.get(&["src"]);
+    let name = src.as_ref().and_then(crate::sources::source_leaf);
     let slash = dest.clone();
     let dest = into_directory(dest, name);
     if dest != slash {
@@ -1249,7 +1245,8 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
                 value: v,
             });
         }
-        (None, Some(s)) => {
+        (None, Some(input)) => {
+            let s = crate::sources::file_source(p, module, &input)?;
             let content = if module == "template" {
                 p.rendered(&s.name, s.path, blocks, line)?
             } else {

@@ -317,6 +317,7 @@ impl Project {
         }
     }
 
+    /// Use a portable, collision-checked output name for a selected input.
     pub(crate) fn asset_name(&self, file: &Path) -> String {
         let mut shared = self.shared.borrow_mut();
         let next = shared.source_ids.len() + 1;
@@ -687,7 +688,9 @@ pub struct Hint {
 /// needs to be converted again when that context changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SourceScope {
+    /// The directory of the play that made this call.
     pub(crate) book: Option<PathBuf>,
+    /// The name used to invoke the current role.
     pub(crate) role: Option<String>,
 }
 
@@ -703,6 +706,7 @@ impl SourceScope {
 /// What the caller of a module knows about the variables that it reads.
 #[derive(Debug, Clone, Default)]
 pub struct Outer {
+    /// The caller that determines fixed file names.
     pub(crate) sources: SourceScope,
     /// The variables that it can give.
     hints: HashMap<String, Hint>,

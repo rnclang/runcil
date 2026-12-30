@@ -17,10 +17,41 @@ use crate::yaml::{Kind, Node};
 /// exact file that supplies it. Do not feed an absolute choice back into
 /// the role's normal search path.
 pub(crate) struct FileSource {
+    /// A portable name for the generated source.
     pub(crate) name: String,
+    /// The chosen controller file when normal source search does not apply.
     pub(crate) path: Option<PathBuf>,
 }
 
+fn anchored(arg: &Arg) -> Option<(&str, &str)> {
+    let Some(Scalar::Template(text)) = arg.scalar() else {
+        return None;
+    };
+    let (anchor, rest) = text.strip_prefix("{{").and_then(|s| s.split_once("}}/"))?;
+    if rest.is_empty()
+        || rest.ends_with('/')
+        || rest.starts_with('/')
+        || rest.contains(['\\', '\0', '\n', '\r'])
+        || jinja::has_marks(rest)
+        || rest.ends_with("/.")
+        || rest.ends_with("/..")
+    {
+        return None;
+    }
+    Some((anchor.trim(), rest))
+}
+
+/// Get a possible directory destination's leaf without reading or resolving
+/// the source. Validate the destination before looking up the input file.
+pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
+    let path = arg.literal_text().or_else(|| {
+        let (anchor, rest) = anchored(arg)?;
+        matches!(anchor, "role_name" | "playbook_dir").then_some(rest)
+    })?;
+    path.rsplit('/').next()
+}
+
+/// Resolve a source after the destination and file options have been checked.
 pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<FileSource, Reason> {
     use std::path::{Component, Path};
 
@@ -31,25 +62,9 @@ pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<F
         });
     }
     let unsupported = "a src that is not literal is not converted";
-    let Some(Scalar::Template(text)) = arg.scalar() else {
-        return Err(unsupported.into());
-    };
-    let (anchor, rest) = text
-        .strip_prefix("{{")
-        .and_then(|s| s.split_once("}}/"))
-        .ok_or(unsupported)?;
-    if rest.is_empty()
-        || rest.ends_with('/')
-        || rest.starts_with('/')
-        || rest.contains(['\\', '\0', '\n', '\r'])
-        || jinja::has_marks(rest)
-        || rest.ends_with("/.")
-        || rest.ends_with("/..")
-    {
-        return Err(unsupported.into());
-    }
+    let (anchor, rest) = anchored(arg).ok_or(unsupported)?;
     let scope = &p.outer.sources;
-    let (name, path) = match anchor.trim() {
+    let (name, path) = match anchor {
         "playbook_dir" => {
             let dir = scope
                 .book
