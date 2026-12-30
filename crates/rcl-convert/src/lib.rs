@@ -244,8 +244,19 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             dirs.push(dir.to_path_buf());
         }
     }
+    let mut local = None;
     for (path, text) in &inventories {
-        inventory::convert(&project, path, text, &dirs)?;
+        if let Some(args) = inventory::convert(&project, path, text, &dirs)? {
+            if paths.len() != 1 + playbooks.len() || playbooks.len() > 1 {
+                return Err(Error::new(
+                    "convert a local inventory alone or with one playbook".to_owned(),
+                ));
+            }
+            if playbooks.is_empty() {
+                args.export(&project, None)?;
+            }
+            local = Some(args);
+        }
     }
     for path in paths.iter().filter(|p| p.is_dir()) {
         // One role stands at the top of the result, and next to other
@@ -261,7 +272,14 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         if inventories.is_empty() {
             variable_files(&project, path);
         }
-        playbook(&project, path, text, false, paths.len() == 1)?;
+        playbook(
+            &project,
+            path,
+            text,
+            false,
+            paths.len() == 1 || local.is_some(),
+            local.as_ref(),
+        )?;
     }
     // One module serves a file and all that include it. The types of its
     // parameters come from the values there, so these go first.
@@ -628,7 +646,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
         }
         let shown = path.to_string_lossy().into_owned();
         let text = disk::text(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
-        return playbook(project, &path, &text, true, false);
+        return playbook(project, &path, &text, true, false, None);
     }
     project.report(&mut vec![line]);
     Ok(())
@@ -717,6 +735,7 @@ fn playbook(
     text: &str,
     imported: bool,
     sole: bool,
+    local: Option<&inventory::Local>,
 ) -> Result<(), Error> {
     let stem = path
         .file_stem()
@@ -729,6 +748,9 @@ fn playbook(
         project.begins();
     }
     let input = Playbook::read(project, path, text, sole)?;
+    if let Some(args) = local {
+        args.check(&input.shown, &input.plays)?;
+    }
     let count = input.plays.iter().filter(|p| !imports(p)).count();
     let mut number = 0;
     for (i, node) in input.plays.iter().enumerate() {
@@ -747,6 +769,9 @@ fn playbook(
         };
         let before = project.facts();
         let done = input.play(project, i, Path::new(&name))?;
+        if let Some(args) = local {
+            args.export(project, Some(&done))?;
+        }
         let lost = done.lost(&before).into_iter().map(|name| Line {
             file: input.shown.clone(),
             line: node.line,

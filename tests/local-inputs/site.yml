@@ -1,0 +1,9 @@
+- name: Render one local file
+  hosts: builder
+  gather_facts: false
+  tasks:
+    - name: Record inherited and host settings
+      copy:
+        dest: "{{ output }}"
+        content: "{{ label }} {{ count + 1 }} {{ 'on' if enabled else 'off' }} {{ endpoint }}"
+        mode: "0600"
