@@ -1045,6 +1045,23 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// Evaluate task and play variables in their own scope. A template
+    /// loop shadows names in its body, but not inside a referenced variable.
+    /// The task item remains visible and the value can contain its own loop.
+    pub(crate) fn variable_value(
+        &mut self,
+        value: &Arg,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let depth = std::mem::take(&mut self.st.local_depth);
+        let locals = self.st.scopes.split_off(self.st.scopes.len() - depth);
+        let result = self.arg(value, want, line);
+        self.st.scopes.extend(locals);
+        self.st.local_depth = depth;
+        result
+    }
+
     /// What `name` means here, in the order of precedence of Ansible: the
     /// loop variable, what `register` and `set_fact` gave, the `vars` of the
     /// task and its blocks, and the variables of the play.

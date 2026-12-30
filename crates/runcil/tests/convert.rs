@@ -9390,6 +9390,61 @@ fn an_inline_loop_has_its_own_scope() {
 }
 
 #[test]
+fn task_variables_do_not_capture_inner_template_names() {
+    for name in ["item", "result"] {
+        let control = if name == "item" {
+            ""
+        } else {
+            "      loop_control: {loop_var: result}\n"
+        };
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: /srv/message\n        content: \"x{{% for {name} in ['a','b'] %}}{{{{ label }}}}{{% endfor %}}/{{{{ {name} }}}}\"\n      vars:\n        label: '{{{{ {name} }}}}'\n      loop: [outer]\n{control}"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("inline-alias-{name}"), &play);
+        assert_eq!(code, 0, "{report}\n{scenario}");
+        let outer = scenario
+            .split_once("each: ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(
+            scenario.contains(&format!("join([{outer} for ")),
+            "{scenario}"
+        );
+        assert!(scenario.contains(&format!("/${outer}")), "{scenario}");
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(code, 0, "{entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_list_cannot_supply_a_mapping_loop() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mapping-loop-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("templates")).unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        "- hosts: all\n  tasks:\n    - template: {src: entry.j2, dest: /srv/message}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("templates/entry.j2"),
+        "x{% for k, v in [].items() %}{{ v }}{% endfor %}y",
+    )
+    .unwrap();
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains("not converted:"), "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
     for (i, (text, accepted)) in [
         (

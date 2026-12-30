@@ -709,7 +709,7 @@ impl Play<'_> {
                     self.at(*at);
                     // An empty literal contributes no text. Its elements have
                     // no type and its body and condition are never evaluated.
-                    if matches!(list, Expr::List(values) if values.is_empty()) {
+                    if key.is_none() && matches!(list, Expr::List(values) if values.is_empty()) {
                         continue;
                     }
                     let names = (name.as_str(), key.as_ref());

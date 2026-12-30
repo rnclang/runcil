@@ -598,7 +598,7 @@ impl Play<'_> {
                         return Err(crate::play::CYCLE.into());
                     }
                     self.st.depth += 1;
-                    let out = self.arg(&v, want, line);
+                    let out = self.variable_value(&v, want, line);
                     self.st.depth -= 1;
                     out
                 }

@@ -45,3 +45,22 @@
         dest: "{{ out }}/empty"
         content: "left{% for n in [] %}{{ n }}{% endfor %}right"
         mode: "0600"
+    - name: A variable reads the outer item, even inside a loop with that name
+      ansible.builtin.copy:
+        dest: "{{ out }}/alias-{{ item }}"
+        content: "x{% for item in ['a', 'b'] %}{{ label }}{% endfor %}/{{ item }}"
+        mode: "0600"
+      vars:
+        label: "{{ item }}"
+      loop: [outer]
+    - name: An indirect reference reads the original custom name
+      ansible.builtin.copy:
+        dest: "{{ out }}/indirect-{{ result }}"
+        content: "x{% for result in ['a', 'b'] %}{{ result }}:{{ label }};{% endfor %}/{{ result }}"
+        mode: "0600"
+      vars:
+        label: "{{ via }}"
+        via: "{{ result }}"
+      loop: [outer]
+      loop_control:
+        loop_var: result

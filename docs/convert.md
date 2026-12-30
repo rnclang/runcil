@@ -920,7 +920,9 @@ file "/etc/app.conf":
 - A one-line string with literal text outside a loop can repeat text and
   insertions over a list. For example, `options:{% for n in names %} --name={{ n }}{% endfor %}`
   uses a list comprehension and `join`. A filter after the list can select
-  items. The loop variable is local to its loop.
+  items. The loop variable is local to its loop. A variable from the task
+  still reads the task item even when a nested loop uses the same name.
+  An empty list adds no text. Calling `.items()` on a list is an error.
 - A bare loop, a loop over pairs, nested blocks inside the loop, a loop that
   reads `loop.index` and loops in multiline strings are reported. For these
   layouts, see the rules for template files below.
