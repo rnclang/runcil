@@ -1049,12 +1049,16 @@ impl Play<'_> {
     pub fn rendered(
         &mut self,
         src: &str,
+        path: Option<PathBuf>,
         blocks: jinja::Blocks,
         line: usize,
     ) -> Result<String, Reason> {
-        let found = template_file(&self.search(), src).ok_or_else(|| {
-            format!("the template {src} is not in templates/ next to the playbook")
-        })?;
+        let anchored = path.is_some();
+        let found = path
+            .or_else(|| template_file(&self.search(), src))
+            .ok_or_else(|| {
+                format!("the template {src} is not in templates/ next to the playbook")
+            })?;
         let text =
             disk::text(&found).map_err(|e| format!("the template {src} cannot be read: {e}"))?;
         if text.contains(['\r', '\0']) || text.starts_with('\u{feff}') {
@@ -1068,7 +1072,12 @@ impl Play<'_> {
             return self.plain_text(stem, &text, &found);
         }
         let dirs = self.search();
-        let files = |name: &str| disk::text(&template_file(&dirs, name)?).ok();
+        let files = |name: &str| {
+            if anchored {
+                return None;
+            }
+            disk::text(&template_file(&dirs, name)?).ok()
+        };
         // Jinja2 drops the last line break of a template.
         let (blocks, pieces) = jinja::template(text.strip_suffix('\n').unwrap_or(&text), blocks)
             .map_err(|e| format!("the template {src} is not converted: {e}"))?;

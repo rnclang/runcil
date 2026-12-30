@@ -132,6 +132,8 @@ pub struct State {
     /// The files of `@embed` and of templates: the path below the output and
     /// the bytes.
     pub embedded: Vec<(PathBuf, Vec<u8>)>,
+    /// One source of this file or of a nested module depends on its caller.
+    pub(crate) scoped_source: bool,
     pub(crate) scopes: Vec<HashMap<String, Binding>>,
     pub(crate) hidden: HashMap<String, String>,
     pub(crate) used: HashSet<String>,
@@ -3732,7 +3734,7 @@ impl<'a> Play<'a> {
 
     /// `@embed` for the file `src` of a playbook, which was read from `files/`
     /// or the directory of the playbook.
-    pub fn embedded_file(&mut self, src: &str) -> Result<String, Reason> {
+    pub fn embedded_file(&mut self, src: &str, path: Option<PathBuf>) -> Result<String, Reason> {
         let rel = Path::new(src);
         if rel.is_absolute()
             || rel
@@ -3742,7 +3744,8 @@ impl<'a> Play<'a> {
         {
             return Err(format!("the source {src} is not a file below the playbook"));
         }
-        let found = source_file(&self.search(), "files", src)
+        let found = path
+            .or_else(|| source_file(&self.search(), "files", src))
             .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
         let bytes =
             disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;

@@ -49,6 +49,8 @@ struct Shared {
     sources: HashSet<PathBuf>,
     /// The modules by the role or the file of tasks that they come from.
     modules: HashMap<PathBuf, Rc<Module>>,
+    /// Portable names for absolute playbook-relative inputs, in encounter order.
+    source_ids: HashMap<PathBuf, usize>,
     /// The roles and the files of tasks that are being converted.
     open: Vec<PathBuf>,
     /// The playbooks that are converted, and the names of their scenarios.
@@ -313,6 +315,14 @@ impl Project {
                 true
             }
         }
+    }
+
+    pub(crate) fn asset_name(&self, file: &Path) -> String {
+        let mut shared = self.shared.borrow_mut();
+        let next = shared.source_ids.len() + 1;
+        let id = shared.source_ids.entry(key(file)).or_insert(next);
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        format!("playbooks/{id}/{name}")
     }
 
     /// The name of a new source file in `dir`: `base`, or `base` with a
@@ -607,6 +617,7 @@ pub struct Take {
 
 /// A module that the converter wrote.
 pub struct Module {
+    sources: Option<SourceScope>,
     /// The path below the output directory.
     pub path: PathBuf,
     /// The name of the role or of the file of tasks.
@@ -672,9 +683,27 @@ pub struct Hint {
     secret: bool,
 }
 
+/// Only a module that chose a source by the calling playbook or role
+/// needs to be converted again when that context changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceScope {
+    pub(crate) book: Option<PathBuf>,
+    pub(crate) role: Option<String>,
+}
+
+impl SourceScope {
+    fn accepts(&self, module: &Module, role: Option<&str>) -> bool {
+        module
+            .sources
+            .as_ref()
+            .is_none_or(|bound| self.book == bound.book && role == bound.role.as_deref())
+    }
+}
+
 /// What the caller of a module knows about the variables that it reads.
 #[derive(Debug, Clone, Default)]
 pub struct Outer {
+    pub(crate) sources: SourceScope,
     /// The variables that it can give.
     hints: HashMap<String, Hint>,
     /// The variables that it cannot give, and why.
@@ -1084,6 +1113,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
     p.outer = outer;
+    p.outer.sources.role = Some(role.name.clone());
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.role_dirs = dirs_of(&role.dir);
@@ -1187,6 +1217,7 @@ fn close(
         Rc::default()
     };
     Rc::new(Module {
+        sources: p.st.scoped_source.then(|| p.outer.sources.clone()),
         path,
         name,
         takes: std::mem::take(&mut p.st.takes),
@@ -1808,6 +1839,7 @@ impl Play<'_> {
         line: usize,
     ) -> Outer {
         let mut outer = Outer {
+            sources: self.outer.sources.clone(),
             run: inh.elevation.within(&self.outer.run),
             listeners: Rc::clone(&self.outer.listeners),
             ..Outer::default()
@@ -2092,7 +2124,11 @@ impl Play<'_> {
         }
         let key = key(dir);
         let before = self.project.facts();
-        let module = match self.project.module(&key) {
+        let module = match self
+            .project
+            .module(&key)
+            .filter(|m| self.outer.sources.accepts(m, Some(name)))
+        {
             Some(m) => m,
             None => {
                 if !self.project.open(&key) {
@@ -2497,7 +2533,11 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
-        let module = match self.project.module(key) {
+        let module = match self.project.module(key).filter(|m| {
+            self.outer
+                .sources
+                .accepts(m, self.outer.sources.role.as_deref())
+        }) {
             Some(m) => m,
             None => {
                 let mut words = HashSet::new();
@@ -2576,6 +2616,7 @@ impl Play<'_> {
 
     /// Notes what the tasks of a module change.
     fn takes_changes(&mut self, module: &Module) {
+        self.st.scoped_source |= module.sources.is_some();
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
     }
