@@ -860,16 +860,63 @@ impl Play<'_> {
                 .expr(filled.as_ref().unwrap_or(e), want, line)
                 .map_err(|r| self.about(text, r));
         }
+        self.joined_template(text, &pieces, line, false)
+    }
+
+    /// The mixed text of an assertion can show the choices that a condition
+    /// rejected. A single expression still keeps its original type.
+    pub(crate) fn assertion_message(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
+        if let Some(Scalar::Template(text)) = a.scalar() {
+            let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
+            if pieces.len() > 1 {
+                return self.joined_template(text, &pieces, line, true);
+            }
+        }
+        self.text_of(a, line)
+    }
+
+    fn joined_template(
+        &mut self,
+        text: &str,
+        pieces: &[Piece],
+        line: usize,
+        assertion: bool,
+    ) -> Result<Typed, Reason> {
         let around = std::mem::take(&mut self.st.sensitive);
-        let parts = self
-            .text_parts(&pieces, line)
-            .map_err(|r| self.about(text, r))?;
+        let parts = self.text_parts(pieces, line, assertion);
         let secret = std::mem::replace(&mut self.st.sensitive, around);
         self.st.sensitive |= secret;
         Ok(Typed {
             secret,
-            ..Typed::joined(parts)
+            ..Typed::joined(parts.map_err(|r| self.about(text, r))?)
         })
+    }
+
+    /// A list of strings inside an assertion message. Python prefers single
+    /// quotes unless only a double-quoted string avoids escaping a quote.
+    /// Remove the JSON delimiters before unescaping embedded double quotes
+    /// so that a trailing backslash cannot eat the closing delimiter.
+    fn show_choices(&mut self, value: Typed) -> Result<Typed, Reason> {
+        self.st.sensitive |= value.secret;
+        match &value.ty {
+            Ty::Empty => {
+                value.present()?;
+                return Ok(Typed::text("[]"));
+            }
+            Ty::List(element) if **element == Ty::Str => {}
+            _ => return Ok(value),
+        }
+        let list = value.present()?;
+        let item = self.free_ident("choice");
+        let text = format!(r#"regex.replace(json({item}), '^"|"$', "")"#);
+        let single = format!(r#""'" + replace(replace({text}, "\\\"", "\""), "'", "\\'") + "'""#);
+        let double = format!(r#"contains({item}, "'") and not contains({item}, "\"")"#);
+        let one = format!("json({item}) if {double} else {single}");
+        let code = format!(
+            r#""[" + join([({one}) for {item} in {}], ", ") + "]""#,
+            list.at(level::OR)
+        );
+        Ok(Typed::new(code, Ty::Str, level::SUM))
     }
 
     /// The parts of a text from its pieces.
@@ -877,6 +924,7 @@ impl Play<'_> {
         &mut self,
         pieces: &[Piece],
         line: usize,
+        assertion: bool,
     ) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
         let mut bare = false;
@@ -885,6 +933,11 @@ impl Play<'_> {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.inserted(e, line)?;
+                    let value = if assertion {
+                        self.show_choices(value)?
+                    } else {
+                        value
+                    };
                     // A command line gives its pieces one by one, and it has
                     // rules of its own for quotes.
                     if pieces.len() > 1 {

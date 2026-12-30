@@ -336,6 +336,13 @@ With `fail_msg` there is one step for all conditions. Without it each condition
 gets a step whose text names it: `fail "Assertion failed: port > 1024"` with
 `when: port <= 1024`. `quiet` and `success_msg` are left out.
 
+An assertion message such as `"Expected one of {{ choices }}."` can
+insert a list of strings. For example, two choices appear as
+`['stable', 'canary']`. The step quotes each string, even one that
+contains a comma or a line break. Control characters use JSON escapes.
+The message itself must be text. The converter reports other element
+types and values that a run must keep secret.
+
 A condition that the types and the values of the scenario make true needs no
 step, and a note lists it: `port is defined`, `port is number` and `port is not
 none` hold for every value of `param port: int`. The tests `string`, `boolean`,
