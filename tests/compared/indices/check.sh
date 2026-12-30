@@ -64,3 +64,28 @@ for side in ansible direct converted; do
         grep -F "$value-preserved" log || { cat log; exit 1; }
     done
 done
+
+# The template reads both bindings and an outer value whose name would
+# otherwise collide with the generated parameter for the selected element.
+"$runcil" check rows.yml
+"$runcil" convert rows.yml -o rendered
+"$runcil" check rendered/rows.rcl
+for side in ansible direct converted; do
+    out="$work/$side-rows"
+    mkdir "$out"
+    case "$side" in
+        ansible) set -- ansible-playbook -c local -i localhost, rows.yml -e "{\"out\":\"$out\"}";;
+        direct) set -- "$runcil" run rows.yml --out "$out";;
+        converted) set -- "$runcil" run rendered/rows.rcl --out "$out";;
+    esac
+    "$@" >log 2>&1 || { cat log; exit 1; }
+    printf 'red:0:outside:red\n' | cmp - "$out/row-0"
+    printf 'blue:1:outside:blue\n' | cmp - "$out/row-1"
+    printf 'red:2:outside:red\n' | cmp - "$out/row-2"
+    "$@" >log 2>&1 || { cat log; exit 1; }
+    if [ "$side" = ansible ]; then
+        grep -F 'changed=0 ' log
+    else
+        grep -F ', 0 changed,' log
+    fi
+done

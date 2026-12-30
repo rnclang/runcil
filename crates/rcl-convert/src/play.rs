@@ -1978,6 +1978,18 @@ impl<'a> Play<'a> {
         Ok(source::string(raw))
     }
 
+    /// Match both the list and the visible position binding. An inner
+    /// template loop can hide the task's position.
+    pub(crate) fn position_binding(&self, base: &Expr, at: &Expr) -> Option<Box<Position>> {
+        let (Expr::Name(list), Expr::Name(pos)) = (base, at) else {
+            return None;
+        };
+        let Found::Bound(binding) = self.lookup(pos)? else {
+            return None;
+        };
+        binding.position.filter(|index| *list == index.list)
+    }
+
     /// A computed index is safe when each supplied this exact position
     /// and element. Require both the source name and the original binding.
     pub(crate) fn at_position(
@@ -1986,18 +1998,13 @@ impl<'a> Play<'a> {
         at: &Expr,
         line: usize,
     ) -> Result<Option<Typed>, Reason> {
-        let (Expr::Name(list), Expr::Name(pos)) = (base, at) else {
-            return Ok(None);
-        };
-        let Some(Found::Bound(binding)) = self.lookup(pos) else {
-            return Ok(None);
-        };
-        let Some(index) = binding.position else {
-            return Ok(None);
-        };
-        if *list != index.list {
+        // A template can only read the selected element as a parameter.
+        if self.st.render.is_some() {
             return Ok(None);
         }
+        let Some(index) = self.position_binding(base, at) else {
+            return Ok(None);
+        };
         let source = self.expr(base, None, line)?.present()?;
         let Ty::List(element) = source.ty else {
             return Err("the indexed name no longer gives a list".into());

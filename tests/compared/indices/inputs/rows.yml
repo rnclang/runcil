@@ -1,0 +1,15 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  vars:
+    servers: [red, blue, red]
+    servers_item: outside
+  tasks:
+    - name: Render a row for each position
+      template:
+        src: row.j2
+        dest: "{{ out }}/row-{{ pos }}"
+        mode: "0600"
+      loop: "{{ range(0, servers | length) | list }}"
+      loop_control:
+        loop_var: pos

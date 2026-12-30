@@ -13408,3 +13408,32 @@ fn list_indices_honor_inventory_shadowing_of_range() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn list_indices_pass_the_selected_value_to_a_file_template() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-indices-template-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("templates")).unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        r#"- hosts: all
+  gather_facts: false
+  vars: {servers: [red, blue]}
+  tasks:
+    - template: {src: row.j2, dest: "/tmp/row-{{ pos }}"}
+      loop: "{{ range(servers | length) | list }}"
+      loop_control: {loop_var: pos}
+"#,
+    )
+    .unwrap();
+    let row = dir.join("templates/row.j2");
+    fs::write(&row, "{{ servers[pos] }} {{ servers[pos] }}\n").unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(status, 0, "{file}\n{report}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
