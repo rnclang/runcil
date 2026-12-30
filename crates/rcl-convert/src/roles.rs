@@ -55,7 +55,7 @@ struct Shared {
     playbooks: HashSet<PathBuf>,
     /// Explicit inputs keep their stems, even if an import comes first.
     playbook_inputs: HashSet<PathBuf>,
-    /// Stems reserved for inputs or assigned to imports.
+    /// Scenario files reserved for inputs or assigned to imports.
     playbook_names: HashSet<String>,
     /// The tags by their symbols.
     tags: HashMap<String, String>,
@@ -505,31 +505,47 @@ impl Project {
             .unwrap_or_else(|| "playbook".to_owned())
     }
 
-    pub fn reserve_playbook(&self, path: &Path) {
-        let mut shared = self.shared.borrow_mut();
-        shared.playbook_inputs.insert(key(path));
-        shared.playbook_names.insert(Self::playbook_stem(path));
+    fn scenario_names(stem: &str, count: usize) -> Vec<String> {
+        if count == 1 {
+            return vec![format!("{stem}.rcl")];
+        }
+        (1..=count).map(|i| format!("{stem}-{i}.rcl")).collect()
     }
 
-    /// Give an import with its own variables a fresh scenario. A later
-    /// import without variables must still get the original defaults.
-    pub fn playbook(&self, path: &Path, imported: Option<&Node>) -> Option<String> {
+    /// Reserve every explicit input before expanding any import, including
+    /// the numbered files of a playbook that contains several plays.
+    pub fn reserve_playbook(&self, path: &Path, count: usize) {
         let mut shared = self.shared.borrow_mut();
-        let scoped = imported.is_some_and(|node| node.get("vars").is_some());
-        let source = key(path);
-        let reserved = !scoped && shared.playbook_inputs.contains(&source);
-        if !scoped && !shared.playbooks.insert(source) {
-            return None;
-        }
-        let name = Self::playbook_stem(path);
-        let mut out = name.clone();
+        shared.playbook_inputs.insert(key(path));
+        let stem = Self::playbook_stem(path);
+        shared
+            .playbook_names
+            .extend(Self::scenario_names(&stem, count));
+    }
+
+    /// Convert a playbook with no imported variables once per source.
+    pub fn first_playbook(&self, path: &Path) -> bool {
+        self.shared.borrow_mut().playbooks.insert(key(path))
+    }
+
+    /// Assign all plays of an import together. A suffix belongs to the
+    /// common stem, before any individual play number.
+    pub fn playbook_names(&self, path: &Path, scoped: bool, count: usize) -> Vec<String> {
+        let mut shared = self.shared.borrow_mut();
+        let reserved = !scoped && shared.playbook_inputs.contains(&key(path));
+        let stem = Self::playbook_stem(path);
+        let mut names = Self::scenario_names(&stem, count);
         let mut n = 1;
-        while !reserved && shared.playbook_names.contains(&out) {
+        while !reserved
+            && names
+                .iter()
+                .any(|name| shared.playbook_names.contains(name))
+        {
             n += 1;
-            out = format!("{name}_{n}");
+            names = Self::scenario_names(&format!("{stem}_{n}"), count);
         }
-        shared.playbook_names.insert(out.clone());
-        Some(out)
+        shared.playbook_names.extend(names.iter().cloned());
+        names
     }
 
     pub(crate) fn fail(&self, error: Error) {

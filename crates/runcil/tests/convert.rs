@@ -9856,6 +9856,82 @@ fn a_secret_stands_only_where_a_run_protects_it() {
 }
 
 #[test]
+fn an_import_keeps_numbered_play_names_distinct_in_either_order() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("import-numbered-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| fs::write(dir.join(name), data).unwrap();
+    let leaf = "- hosts: localhost\n  gather_facts: false\n  vars: {place: base}\n  tasks:\n    - debug: {msg: 'first={{ place }}'}\n";
+    put(
+        "leaf.yml",
+        &format!("{leaf}{}", leaf.replace("first=", "second=")),
+    );
+    put("leaf-1.yml", &leaf.replace("base", "solo"));
+    put("leaf_2-2.yml", &leaf.replace("base", "nearby"));
+    for (i, (source, explicit, expected)) in [
+        (
+            "leaf",
+            "leaf-1",
+            [
+                ("leaf_3-1", "first=bound"),
+                ("leaf_3-2", "second=bound"),
+                ("leaf-1", "first=solo"),
+            ],
+        ),
+        (
+            "leaf-1",
+            "leaf",
+            [
+                ("leaf-1_2", "first=bound"),
+                ("leaf-1", "first=base"),
+                ("leaf-2", "second=base"),
+            ],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(
+            "site.yml",
+            &format!("- ansible.builtin.import_playbook: {source}.yml\n  vars: {{place: bound}}\n"),
+        );
+        let selected = format!("{explicit}.yml");
+        for (out, inputs) in [
+            ("first", ["site.yml", selected.as_str()]),
+            ("last", [selected.as_str(), "site.yml"]),
+        ] {
+            let out = format!("{i}-{out}");
+            let (code, log) = runcil(
+                &dir,
+                &["convert", inputs[0], inputs[1], "leaf_2-2.yml", "-o", &out],
+            );
+            assert_eq!(code, 0, "{i}: {log}");
+            for &(file, value) in expected.iter().chain([("leaf_2-2", "first=nearby")].iter()) {
+                let name = format!("{out}/{file}.rcl");
+                let got = fs::read_to_string(dir.join(&name)).unwrap();
+                let (task, binding) = value.split_once('=').unwrap();
+                assert!(
+                    got.contains(&format!("message \"{task}=$place\"")),
+                    "{name}: {got}"
+                );
+                assert!(
+                    got.contains(&format!("place: \"{binding}\"")),
+                    "{name}: {got}"
+                );
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", &name]);
+                assert_eq!(code, 0, "{log}");
+            }
+        }
+        assert_eq!(
+            tree(&dir.join(format!("{i}-first"))),
+            tree(&dir.join(format!("{i}-last")))
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_import_keeps_the_scenario_names_of_explicit_inputs_free() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("import-stems-{}", std::process::id()));

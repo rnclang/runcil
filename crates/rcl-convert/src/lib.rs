@@ -229,17 +229,17 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         }
         if is_inventory(path, &text) {
             inventories.push((path, text));
-        } else if holds_tasks(path, &text, 0)? {
-            tasks.push(path);
-        } else {
+        } else if let Some(count) = play_count(path, &text, 0)? {
+            project.reserve_playbook(path, count);
             playbooks.push((path, text));
+        } else {
+            tasks.push(path);
         }
     }
     // The variables of an inventory decide which defaults of a role need a
     // parameter, so they are read first.
     let mut dirs: Vec<PathBuf> = Vec::new();
     for (path, _) in &playbooks {
-        project.reserve_playbook(path);
         let dir = path.parent().unwrap_or(Path::new("."));
         if !dirs.iter().any(|d| d == dir) {
             dirs.push(dir.to_path_buf());
@@ -509,6 +509,12 @@ fn attempt(
 /// Whether the file `path` with this text is a list of tasks and not of plays.
 /// A list that has both, or neither, is an error.
 fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
+    Ok(play_count(path, text, depth)?.is_none())
+}
+
+/// A task list has no play count. Imports have their own scenario names,
+/// so a playbook made entirely of imports has zero plays here.
+fn play_count(path: &Path, text: &str, depth: usize) -> Result<Option<usize>, Error> {
     const PLAY: [&str; 7] = [
         "hosts",
         "import_playbook",
@@ -521,13 +527,13 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
     // The conversion of a playbook reports an error of the syntax, and a file
     // that is no list of mappings.
     let Ok(doc) = yaml::parse(text) else {
-        return Ok(false);
+        return Ok(Some(0));
     };
     let Some(entries) = doc.items() else {
-        return Ok(false);
+        return Ok(Some(0));
     };
     if entries.iter().any(|node| node.entries().is_none()) {
-        return Ok(false);
+        return Ok(Some(0));
     }
     let value = |node: &yaml::Node, names: &[&str]| {
         let mut entries = node.entries().unwrap_or_default().iter();
@@ -552,8 +558,13 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
                 play.line
             ),
         )),
-        (Some(_), None) => Ok(true),
-        (None, Some(_)) => Ok(false),
+        (Some(_), None) => Ok(None),
+        (None, Some(_)) => Ok(Some(
+            entries
+                .iter()
+                .filter(|n| value(n, &["include", "import_playbook"]).is_none())
+                .count(),
+        )),
         (None, None) => {
             // Before Ansible 2.16, include names a playbook or a file of tasks.
             let Some(name) = entries.iter().find_map(include) else {
@@ -565,7 +576,9 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
             let file = path.parent().unwrap_or(Path::new("")).join(name);
             // A file can include itself.
             let text = disk::text(&file).ok().filter(|_| depth < 16);
-            Ok(text.is_some_and(|text| holds_tasks(&file, &text, depth + 1).unwrap_or(false)))
+            let tasks =
+                text.is_some_and(|text| holds_tasks(&file, &text, depth + 1).unwrap_or(false));
+            Ok((!tasks).then_some(0))
         }
     }
 }
@@ -770,9 +783,10 @@ fn playbook(
     local: Option<&inventory::Local>,
     open: &mut Vec<PathBuf>,
 ) -> Result<(), Error> {
-    let Some(stem) = project.playbook(path, imported) else {
+    let scoped = imported.is_some_and(|n| n.get("vars").is_some());
+    if !scoped && !project.first_playbook(path) {
         return Ok(());
-    };
+    }
     if imported.is_none() {
         project.begins();
     }
@@ -788,7 +802,7 @@ fn playbook(
         args.check(&input.shown, &input.plays)?;
     }
     let count = input.plays.iter().filter(|p| !imports(p)).count();
-    let mut number = 0;
+    let mut names = project.playbook_names(path, scoped, count).into_iter();
     for (i, node) in input.plays.iter().enumerate() {
         if imports(node) {
             import(project, &input.shown, &input.dir, node, open)?;
@@ -797,13 +811,8 @@ fn playbook(
         if node.get("hosts").is_none() {
             project.report(&mut vec![input.without_hosts(node)]);
         }
-        number += 1;
-        let name = if count == 1 {
-            format!("{stem}.rcl")
-        } else {
-            format!("{stem}-{number}.rcl")
-        };
-        if imported.is_some_and(|n| n.get("vars").is_some()) {
+        let name = names.next().expect("a name for each non-import play");
+        if scoped {
             project.report(&mut vec![Line {
                 file: input.shown.clone(),
                 line: node.line,
