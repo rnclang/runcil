@@ -1,5 +1,7 @@
 # Two local versions, each with a single inert marker file.
 set -eu
+# dpkg-deb requires a control directory without world write access.
+umask 022
 export SOURCE_DATE_EPOCH=1767225600
 cd /effects/repository
 for release in 1 2; do

@@ -229,7 +229,6 @@ perform() {
             for part in log status; do mv "$work/$1.$run.$part" "$out/$1/$run.$part"; done
         done
     fi
-    $docker rm -f "$container" >/dev/null
     for run in 1 2; do
         # A conversion, a build or a time limit that fails is no failure of a
         # playbook, so it is no outcome.
@@ -295,6 +294,11 @@ one() {
         $docker cp "$work/$name.verify" "$container:/effects/verify"
         $docker exec "$container" sh -eu /effects/case/verify.sh
     fi
+    # The optional verification runs on the machine that produced the
+    # snapshots. Keep it alive until both the comparison and that check pass.
+    for side in ansible $sides; do
+        $docker rm -f "runcil-effects-$$-$side" >/dev/null
+    done
     echo "$name on $system: the same effects as Ansible, but for the known differences"
 }
 
