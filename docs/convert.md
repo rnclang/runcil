@@ -556,6 +556,14 @@ imports it and invokes it. As the only input, `runcil convert roles/web -o
 modules/web` writes the module to the top of the output directory; for a
 playbook it stands in `roles/web/`.
 
+When you name one playbook and one role, the converter reads the playbook
+first in either input order. For example, `runcil convert site.yml roles/web
+-o out` uses the module that the playbook exports for that role. This lets a
+task notify a handler from a preceding role when both roles flush their
+queues. Each invocation must have the right handler in scope. A directory
+with the same name elsewhere cannot supply it. If the playbook does not
+export that role, the converter processes the role on its own.
+
 | Part of the role | Runcil |
 |---|---|
 | `tasks/main.yml` | the steps of the module `web.rcl` |
@@ -649,6 +657,18 @@ has a change, even if several tasks notify it. A `listen` topic, variables
 in the action, extra handler keywords or a different execution context need
 a manual step. A standalone role cannot use another role's handler without
 the play that declares both.
+
+Without a flush, several plain roles can notify one literal action. The
+converter places their tasks in the play and keeps each role's template
+and file paths separate. A change to a notifying task queues the action
+once, even if a task in another role also notifies it. A change to an
+unrelated task cannot queue it. The action waits until the end of the play's
+tasks and does not run after a task fails.
+
+This form requires distinct roles without parameters, defaults, variables,
+metadata or nested imports, one handler and no other listeners. The tasks
+can use `copy`, `template`, `debug` and `fail`, with optional `name`, `when`,
+`notify` and `no_log`. The same limits on the handler action apply as above.
 
 **`become`.** A role that runs with `become` is invoked through the session,
 `sudo.web`, and its steps are plain. A task with a `become_user` of its own gets

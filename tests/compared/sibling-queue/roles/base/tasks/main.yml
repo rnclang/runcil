@@ -1,0 +1,6 @@
+- name: Render primary
+  template:
+    src: service.j2
+    dest: "{{ out }}/primary"
+  when: choice != 'extra' and choice != 'none'
+  notify: restart worker

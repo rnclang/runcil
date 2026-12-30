@@ -258,7 +258,15 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             local = Some(args);
         }
     }
-    for path in paths.iter().filter(|p| p.is_dir()) {
+    // A selected role can depend on handlers declared by its caller.
+    // Read the one playbook first, regardless of command-line order.
+    let mut role_inputs = paths.iter().filter(|p| p.is_dir());
+    let selected = if paths.len() == 2 && playbooks.len() == 1 {
+        role_inputs.next()
+    } else {
+        None
+    };
+    for path in role_inputs {
         // One role stands at the top of the result, and next to other
         // inputs each role has a directory.
         let out = if paths.len() == 1 {
@@ -280,6 +288,11 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             paths.len() == 1 || local.is_some(),
             local.as_ref(),
         )?;
+    }
+    if let Some(dir) = selected
+        && !project.exported_role(dir)
+    {
+        roles::convert_role(&project, dir, &roles::place(dir))?;
     }
     // One module serves a file and all that include it. The types of its
     // parameters come from the values there, so these go first.

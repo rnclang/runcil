@@ -3,6 +3,8 @@
 //! only its parameters, so this module also decides what each one takes and
 //! what its callers give.
 
+mod shared;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -530,6 +532,12 @@ impl Project {
         let mut shared = self.shared.borrow_mut();
         let known = shared.tags.entry(symbol.to_owned());
         known.or_insert_with(|| tag.to_owned()).clone()
+    }
+
+    /// Only the module of this directory can satisfy a selected role.
+    /// Two inputs can have the same last path component.
+    pub(crate) fn exported_role(&self, dir: &Path) -> bool {
+        self.module(&key(dir)).is_some_and(|module| module.role)
     }
 
     fn module(&self, key: &Path) -> Option<Rc<Module>> {
@@ -1877,6 +1885,9 @@ impl Play<'_> {
             }
             return vec![self.not_converted(list, end, "the roles are not a list".into())];
         };
+        if !dependencies && let Some(items) = self.shared_queue(entries, inh) {
+            return items;
+        }
         let mut out = Vec::new();
         let mut segment = None;
         let mut previous = Rc::default();

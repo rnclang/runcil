@@ -11737,7 +11737,17 @@ fn flushed_role_actions_stay_in_their_play_and_session() {
     let first = "- command: write-base\n  notify: reload\n- meta: flush_handlers\n";
     let second = "- command: write-extra\n  notify: reload\n- meta: flush_handlers\n";
     let pending = "- command: write\n  notify: reload\n";
+    let config = "- copy: {content: v1, dest: /srv/config}\n  notify: reload\n";
+    let data = "- copy: {content: v1, dest: /srv/data}\n  notify: reload\n";
     for (n, (play, handler, owner, next, ok)) in [
+        (both, action, config, data, true),
+        ("- hosts: all\n  roles: [extra, base]\n", action, config, data, true),
+        (both, "- name: reload\n  command: apply\n", config, data, true),
+        (both, "- name: reload\n  command: apply\n  listen: worker\n", config, data, false),
+        (both, "- name: reload\n  command: apply {{ arg }}\n", config, data, false),
+        (both, "- name: reload\n  command: apply\n  when: ready\n", config, data, false),
+        ("- hosts: all\n  roles: [base, {role: extra, become: true}]\n", action, config, data, false),
+        (both, action, config, "- copy: {content: v1, dest: /srv/data}\n  notify: other\n", false),
         (both, action, first, second, true),
         (both, action, first, "- block:\n    - command: write-extra\n      notify: reload\n  when: enabled\n- meta: flush_handlers\n", true),
         ("- hosts: all\n  become: true\n  roles: [{role: base}, {role: extra}]\n", action, first, second, true),
@@ -11780,6 +11790,81 @@ fn flushed_role_actions_stay_in_their_play_and_session() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn a_selected_role_uses_its_actual_playbook_scope() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-in-play-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let play = "- hosts: all\n  roles: [base, extra]\n";
+    let action = "- name: reload\n  command: apply\n";
+    let notify = "- command: write\n  notify: reload\n- meta: flush_handlers\n";
+    for (name, text) in [
+        ("site.yml", play),
+        ("other.yml", "- hosts: all\n  roles: [base]\n"),
+        (
+            "second.yml",
+            "- hosts: all\n  roles: [base, extra]\n- hosts: all\n  roles: [extra]\n",
+        ),
+        ("roles/base/handlers/main.yml", action),
+        ("roles/base/tasks/main.yml", notify),
+        ("roles/extra/tasks/main.yml", notify),
+        ("outside/extra/tasks/main.yml", notify),
+    ] {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", "whole"]);
+    assert_eq!(status, 0, "{log}");
+    for (n, (a, b, ok)) in [
+        ("site.yml", "roles/extra", true),
+        ("roles/extra", "site.yml", true),
+        ("site.yml", "roles/./extra", true),
+        ("other.yml", "roles/extra", false),
+        ("site.yml", "outside/extra", false),
+        ("second.yml", "roles/extra", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = format!("paired-{n}");
+        let (status, log) = runcil(&dir, &["convert", a, b, "-o", &out]);
+        assert_eq!(status, i32::from(!ok), "row {n}: {log}");
+        if *ok {
+            for file in ["site.rcl", "roles/base/base.rcl", "roles/extra/extra.rcl"] {
+                assert_eq!(
+                    fs::read(dir.join("whole").join(file)).unwrap(),
+                    fs::read(dir.join(&out).join(file)).unwrap(),
+                    "row {n}: {file}"
+                );
+            }
+            assert_eq!(
+                fs::read_dir(dir.join(&out).join("roles/extra"))
+                    .unwrap()
+                    .count(),
+                1
+            );
+            let (code, why) = runcil(
+                &dir,
+                &["check", "--os", "linux", &format!("{out}/site.rcl")],
+            );
+            assert_eq!(code, 0, "row {n}: {why}");
+        } else {
+            assert!(
+                log.contains("not converted:") && log.contains("reload"),
+                "row {n}: {log}"
+            );
+        }
+    }
+    let (status, log) = runcil(&dir, &["convert", "roles/extra", "-o", "alone"]);
+    assert_eq!(status, 1, "{log}");
+    assert!(
+        log.contains("no handler") && log.contains("reload"),
+        "{log}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -669,6 +669,8 @@ pub struct Play<'a> {
     pub(crate) input: Input,
     /// The directory of the playbook or of the role, where `files/` is.
     pub(crate) dir: PathBuf,
+    /// Distinct source directories can feed one file when roles share a handler.
+    pub(crate) embedded_dir: PathBuf,
     /// The directory of the file of the result, below the output directory.
     pub(crate) out: PathBuf,
     /// What the caller of a module knows about the variables.
@@ -741,6 +743,7 @@ impl<'a> Play<'a> {
             project,
             input,
             dir: dir.to_owned(),
+            embedded_dir: PathBuf::new(),
             out: out.to_owned(),
             outer: Outer::default(),
             hushed: HashSet::new(),
@@ -3757,7 +3760,7 @@ impl<'a> Play<'a> {
     }
 
     fn add_file(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
-        let out = PathBuf::from("files").join(rel);
+        let out = PathBuf::from("files").join(&self.embedded_dir).join(rel);
         if !self.project.claim(&self.out.join(&out), &bytes, None) {
             return Err(format!(
                 "two different files have the name {}",
