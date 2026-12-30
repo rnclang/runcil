@@ -2216,6 +2216,7 @@ impl Checker<'_> {
             fields: vec![
                 Field::new("started", Type::Datetime),
                 Field::new("id", Type::String),
+                Field::new("dryRun", Type::Bool),
             ],
         };
         self.records.entry(name.clone()).or_insert(layout);
@@ -2279,6 +2280,30 @@ impl Checker<'_> {
         name: &ast::Ident,
         place: Place,
     ) -> Option<Expr> {
+        // A package member resolves through the import, with no runtime
+        // record or invocation. Ordinary record reads retain their scope.
+        if let ast::Expr::Name(alias) = base
+            && !self.names.contains_key(&alias.name)
+            && let Some(package) = self.packages.get(&alias.name)
+        {
+            if let Some(text) = package.constants.get(&name.name) {
+                return Some(self.text(whole.span(), text.clone()));
+            }
+            if package.operations.contains_key(&name.name) {
+                self.error(
+                    Code::NotVisible,
+                    name.span,
+                    format!("{}.{} is a package operation", alias.name, name.name),
+                );
+            } else {
+                self.error(
+                    Code::UnknownName,
+                    name.span,
+                    format!("the package {} has no constant {}", alias.name, name.name),
+                );
+            }
+            return None;
+        }
         // A parameter through `params` or `args` reads the parameter.
         if place != Place::FieldDefault
             && !self.isolated

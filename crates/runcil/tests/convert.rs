@@ -2619,7 +2619,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["package \"one\":\n    refresh: true", "package \"two\"\n"],
+        has: &[
+            "package \"one\":\n    manager: apt.manager\n    refresh: true",
+            "package \"two\":\n    manager: apt.manager\n",
+        ],
         lacks: &["not converted"],
     },
     Row {
@@ -2667,7 +2670,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["package \"openssl\":\n    state: \"latest\"\n    notify: restart\n"],
+        has: &[
+            "package \"openssl\":\n    state: \"latest\"\n    manager: apt.manager\n    notify: restart\n",
+        ],
         lacks: &["not converted"],
     },
     Row {
@@ -3882,10 +3887,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "package \"one\":\n    refresh: true\n",
-            "package \"two\":\n    refresh: true\n",
-            "package \"three\"\n",
-            "package \"four\":\n    refresh: valid != 0\n",
+            "package \"one\":\n    manager: apt.manager\n    refresh: true\n",
+            "package \"two\":\n    manager: apt.manager\n    refresh: true\n",
+            "package \"three\":\n    manager: apt.manager\n",
+            "package \"four\":\n    manager: apt.manager\n    refresh: valid != 0\n",
         ],
         lacks: &[],
     },
@@ -4833,14 +4838,19 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "as lines:\n    policy:\n        changedWhen: true\n",
             "a.yml:7: note: a dry run leaves sh out",
             "a.yml:15: note: a dry run leaves directory out",
-            "a.yml:15: note: ansible_check_mode is false",
-            "exec \"real\"\n",
-            "exec \"dry\":\n    when: false\n",
+            "allowFail: run.dryRun",
+            "exec \"real\":\n    when: not run.dryRun\n",
+            "exec \"dry\":\n    when: run.dryRun\n",
             "a.yml:22: not converted: check_mode is converted only with false",
             "a.yml:24: not converted: check_mode is converted only with false",
             "a.yml:26: not converted: the keyword check_mode is not converted",
         ],
-        lacks: &["allowFail", "a.yml:13: note", "leaves message out"],
+        lacks: &[
+            "ansible_check_mode is false",
+            "allowFail: true",
+            "a.yml:13: note",
+            "leaves message out",
+        ],
     },
     Row {
         name: "includes that are reported",
@@ -9278,32 +9288,168 @@ other: "{{ {} | combine({true: 'a'}) }}"
 ];
 
 #[test]
-fn apt_permissions_and_selections_remain_separate() {
+fn apt_tasks_select_the_imported_manager_without_leaking_into_other_tasks() {
+    for (i, (task, head)) in [
+        ("apt: {name: handbook}", "package \"handbook\""),
+        (
+            "ansible.builtin.apt: {name: [one, two], state: latest}",
+            "package [",
+        ),
+        (
+            "apt: {name: handbook, state: absent}",
+            "package \"handbook\"",
+        ),
+        ("apt: {upgrade: safe}", "package.upgrade"),
+        (
+            "apt: {upgrade: dist, update_cache: true}",
+            "package.upgrade",
+        ),
+        ("apt: {name: '*', state: latest}", "package.upgrade"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for alias in ["apt", "apt_2"] {
+            let vars = if alias == "apt" {
+                ""
+            } else {
+                "  vars:\n    apt: local\n"
+            };
+            let play = format!(
+                "- hosts: all\n  gather_facts: false\n{vars}  tasks:\n    - {task}\n    - package: {{name: manual}}\n    - apt: {{name: reader=2}}\n"
+            );
+            let (dir, code, scenario, report) =
+                convert_text(&format!("manager-{i}-{alias}"), &play);
+            assert_eq!(code, 0, "{task}: {report}\n{scenario}");
+            assert!(scenario.contains(head), "{task}: {scenario}");
+            assert_eq!(
+                scenario.matches("import \"std/apt\"").count(),
+                1,
+                "{scenario}"
+            );
+            assert_eq!(scenario.matches("manager:").count(), 1, "{scenario}");
+            assert!(
+                scenario.contains(&format!("manager: {alias}.manager")),
+                "{scenario}"
+            );
+            assert!(
+                scenario.contains(&format!("{alias}.install \"reader\"")),
+                "{scenario}"
+            );
+            assert!(
+                !scenario.contains("allowChangeHeld:") && !scenario.contains("allowDowngrade:"),
+                "{scenario}"
+            );
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn apt_get_is_a_backend_choice_and_grants_no_other_permissions() {
     for (i, (task, want)) in [
         (
+            "apt: {name: app, force_apt_get: yes}",
+            "manager: apt_2.manager",
+        ),
+        (
+            "ansible.builtin.apt: {name: app=2, force_apt_get: true}",
+            "apt_2.install \"app\"",
+        ),
+        (
+            "apt: {name: app, state: absent, force_apt_get: true}",
+            "manager: apt_2.manager",
+        ),
+        (
+            "apt: {upgrade: safe, force_apt_get: true}",
+            "package.upgrade:\n    manager: apt_2.manager",
+        ),
+        (
+            "apt: {update_cache: true, force_apt_get: yes}",
+            "exec \"apt-get update\"",
+        ),
+        ("apt: {name: app, force_apt_get: '{{ choose }}'}", ""),
+        ("apt: {upgrade: full, force_apt_get: false}", ""),
+        ("apt: {name: app, force_apt_get: true, force: true}", ""),
+        ("package: {name: app, force_apt_get: true}", ""),
+        ("dnf: {name: app, force_apt_get: true}", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{apt: local}}\n  tasks:\n    - {task}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("backend-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(want.is_empty()),
+            "{task}: {report}\n{scenario}"
+        );
+        if want.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+        } else {
+            assert!(scenario.contains(want), "{task}: {scenario}");
+            for unexpected in [
+                "allowChangeHeld:",
+                "allowDowngrade:",
+                "allowRemove:",
+                "force_apt_get:",
+                "forceAptGet:",
+            ] {
+                assert!(!scenario.contains(unexpected), "{task}: {scenario}");
+            }
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_permissions_and_selections_remain_separate() {
+    for (i, (task, want)) in [
+        ("apt: {name: handbook=2}", "apt.install \"handbook\":\n    version: \"2\""),
+        (
             "apt: {name: handbook=2, allow_change_held_packages: true}",
-            "allowChangeHeld: true\n    allowDowngrade: false",
+            "apt.install \"handbook\":\n    version: \"2\"\n    allowChangeHeld: true",
         ),
         (
             "ansible.builtin.apt: {name: 'handbook:amd64=1:2.1-1', allow_downgrade: true}",
-            "allowChangeHeld: false\n    allowDowngrade: true",
+            "apt.install \"handbook:amd64\":\n    version: \"1:2.1-1\"\n    allowDowngrade: true",
         ),
         (
             "apt: {name: handbook=2, allow_downgrade: true, allow_change_held_packages: true}",
-            "allowChangeHeld: true\n    allowDowngrade: true",
+            "apt.install \"handbook\":\n    version: \"2\"\n    allowChangeHeld: true\n    allowDowngrade: true",
         ),
         (
-            "apt: {name: handbook=2, allow_change_held_packages: false}",
-            "allowChangeHeld: false\n    allowDowngrade: false",
+            "apt: {name: handbook=2, allow_change_held_packages: false, allow_downgrade: false}",
+            "apt.install \"handbook\":\n    version: \"2\"",
+        ),
+        (
+            "apt: {name: handbook=2, state: present, update_cache: true}",
+            "apt.install \"handbook\":\n    version: \"2\"\n    refresh: true",
         ),
         (
             "dpkg_selections: {name: handbook, selection: hold}",
-            "selection: \"hold\"",
+            "apt.hold \"handbook\"",
         ),
         (
             "ansible.legacy.dpkg_selections: {name: 'handbook:amd64', selection: install}",
-            "selection: \"install\"",
+            "apt.unhold \"handbook:amd64\"",
         ),
+        ("apt: {name: handbook=2, state: latest}", ""),
+        ("apt: {name: handbook=2, state: absent}", ""),
+        ("apt: {name: handbook, allow_downgrade: true}", ""),
+        ("apt: {name: handbook=bad}", ""),
+        ("apt: {name: 'handbook=2.*'}", ""),
+        ("apt: {name: handbook=2, unknown: true}", ""),
         (
             "apt: {name: handbook, allow_change_held_packages: true}",
             "",
@@ -9326,11 +9472,11 @@ fn apt_permissions_and_selections_remain_separate() {
         ),
         (
             "apt: {name: 'app.foo=2', allow_change_held_packages: true}",
-            "allowChangeHeld: true",
+            "apt.install \"app.foo\":\n    version: \"2\"\n    allowChangeHeld: true",
         ),
         (
             "apt: {name: 'app+foo=2', allow_change_held_packages: true}",
-            "allowChangeHeld: true",
+            "apt.install \"app+foo\":\n    version: \"2\"\n    allowChangeHeld: true",
         ),
         (
             "dpkg_selections: {name: handbook, selection: deinstall}",
@@ -9361,11 +9507,21 @@ fn apt_permissions_and_selections_remain_separate() {
         if want.is_empty() {
             assert!(report.contains("not converted:"), "{report}");
             assert!(
-                !scenario.contains("apt.selection \"") && !scenario.contains("\npackage \""),
+                !scenario.contains("\napt.") && !scenario.contains("\npackage \""),
                 "{scenario}"
             );
         } else {
             assert!(scenario.contains(want), "{task}: {scenario}");
+            for old in ["apt.selection ", "\npackage ", "    selection:", "    manager:"] {
+                assert!(!scenario.contains(old), "{task}: {scenario}");
+            }
+            for permission in ["allowChangeHeld:", "allowDowngrade:"] {
+                assert_eq!(
+                    scenario.matches(permission).count(),
+                    usize::from(want.contains(permission)),
+                    "{task}: {scenario}"
+                );
+            }
             for entry in ["a.yml", "out/a.rcl"] {
                 let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
                 assert_eq!(code, 0, "{entry}: {log}");

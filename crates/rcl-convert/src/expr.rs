@@ -586,6 +586,11 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
+        // A magic variable belongs to the invocation. A play variable of
+        // the same name cannot change the mode that the engine supplies.
+        if name == "ansible_check_mode" {
+            return Ok(Typed::new("run.dryRun".to_owned(), Ty::Bool, level::ATOM));
+        }
         let found = self.var(name)?;
         if found.is_none()
             && let Some(b) = self.hinted(name, line)
@@ -611,10 +616,6 @@ impl Play<'_> {
                 Found::Bound(b) => Ok(self.bound(&b)),
                 Found::Hidden(reason) => Err(reason),
             };
-        }
-        if name == "ansible_check_mode" {
-            self.note(line, "ansible_check_mode is false: no value says that a run is a dry run, and a dry run leaves out what changes the machine".to_owned());
-            return Ok(Typed::bool(false));
         }
         if let ("role_name" | "ansible_role_name", Some(_)) = (name, &self.role) {
             let full = name == "ansible_role_name";

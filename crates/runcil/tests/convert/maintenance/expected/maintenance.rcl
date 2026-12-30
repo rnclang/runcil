@@ -2,6 +2,8 @@
 ##
 ## Converted from maintenance.yml:1. Ansible ran the play on the hosts app.
 
+import "std/apt" as apt
+
 param wrong_level: bool
 
 values:
@@ -11,6 +13,7 @@ values:
 @tags(patch)
 sudo.package.upgrade:
     title: "Upgrade the packages"
+    manager: apt.manager
     refresh: true
 
 @tags(patch)
@@ -18,6 +21,7 @@ sudo.package.upgrade:
     title: "Upgrade with removals"
     when: reboot_after_patch
     allowRemove: true
+    manager: apt.manager
 
 @tags(patch)
 sudo.package.upgrade:
@@ -28,6 +32,7 @@ sudo.package.upgrade:
 sudo.package "openssl":
     title: "Upgrade openssl"
     state: "latest"
+    manager: apt.manager
     refresh: true
 
 @tags(patch)

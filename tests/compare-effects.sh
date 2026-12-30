@@ -25,10 +25,14 @@
 #   commands      names of commands that only note how they are called. A
 #                 program bin/NAME of the case runs after the note
 #   setup.sh      prepares each machine before the first run
+#   preview.sh    optional local preview assertions for each side before application
 #   times         paths whose modification time counts
 #   www           files that a server on 127.0.0.1:8080 of the machine has. A
 #                 request is a call, such as `GET /tool 200`
 #   no-direct     why the playbook does not run as it is
+#   verify.rcl    optional native scenario for checks beyond the comparison
+#   verify.sh     exercises /effects/verify in the converted program's machine
+#                 after both snapshots have been compared
 #   inject.sh     for a control: it changes the sides of Runcil after run 1, and
 #                 known names what the comparison has to find
 #
@@ -202,6 +206,9 @@ start() {
             'until : </dev/tcp/127.0.0.1/8080; do sleep 0.1; done' 2>/dev/null
     fi
     $docker exec "$container" /effects/snapshot.sh 0
+    if [ -f "$case/preview.sh" ]; then
+        $docker exec "$container" timeout -k 5 300 sh -eu /effects/case/preview.sh "$1" </dev/null
+    fi
 }
 
 # perform SIDE: both runs, and the files that they leave
@@ -282,6 +289,12 @@ one() {
     cat "$case/known" "$case/known.$system" >"$out/known" 2>/dev/null || true
     # shellcheck disable=SC2086
     xtask effects "$case" "$out" $sides
+    if [ -f "$case/verify.rcl" ]; then
+        "$runcil" build --target "$target" -o "$work/$name.verify" "$case/verify.rcl"
+        container=runcil-effects-$$-runcil
+        $docker cp "$work/$name.verify" "$container:/effects/verify"
+        $docker exec "$container" sh -eu /effects/case/verify.sh
+    fi
     echo "$name on $system: the same effects as Ansible, but for the known differences"
 }
 

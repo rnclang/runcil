@@ -410,7 +410,7 @@ impl Project {
                     continue;
                 }
                 if rcl_check::is_package(import) {
-                    let (operations_of_package, directory, types) = if let Some(name) =
+                    let (operations_of_package, constants, directory, types) = if let Some(name) =
                         path.strip_prefix("std/")
                     {
                         // A standard package: the modules of the operations
@@ -440,11 +440,12 @@ impl Project {
                                 continue;
                             }
                         };
-                        (manifest.operations, None, None)
+                        (manifest.operations, manifest.constants, None, None)
                     } else {
                         match catalog.import(&manifest, owner.as_deref(), &path, &at, &mut reader) {
                             Ok(bound) => (
                                 bound.package.operations,
+                                bound.package.constants,
                                 Some(bound.dir),
                                 bound.package.types,
                             ),
@@ -528,6 +529,7 @@ impl Project {
                         alias: alias.clone(),
                         at: import.path.span,
                         types,
+                        constants,
                         operations,
                     });
                     continue;

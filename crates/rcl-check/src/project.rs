@@ -14,7 +14,7 @@ use rcl_syntax::{
 
 use crate::{
     Checked, Checker, Embeds,
-    module::{Interface, Packages, has_scenario},
+    module::{Interface, PackageExports, Packages, has_scenario},
     order::order,
     profile::{self, Uses},
     template::Exports,
@@ -49,6 +49,8 @@ pub struct Package {
     pub types: Option<usize>,
     /// The alias of the import.
     pub alias: String,
+    /// The public strings defined in the package manifest.
+    pub constants: BTreeMap<String, String>,
     /// The operations of the manifest, each with the index of its module
     /// when the importing module can invoke it. The loader loads only those.
     pub operations: Vec<(Operation, Option<usize>)>,
@@ -60,7 +62,11 @@ fn unknown_keys(parsed: &Parsed, packages: &Packages<'_>) -> Vec<(Span, String)>
     let mut problems = Vec::new();
     for decl in &parsed.file.declarations {
         let Decl::Import(import) = decl else { continue };
-        for (name, operation) in packages.get(&import.alias.name).into_iter().flatten() {
+        for (name, operation) in packages
+            .get(&import.alias.name)
+            .into_iter()
+            .flat_map(|p| &p.operations)
+        {
             let Some(operation) = operation else { continue };
             let Some((contract, _)) = &operation.interface.scenario else {
                 continue;
@@ -327,7 +333,11 @@ pub fn check_project_with(
                         (op.name.clone(), operation)
                     })
                     .collect();
-                (package.alias.clone(), operations)
+                let exports = PackageExports {
+                    operations,
+                    constants: package.constants.clone(),
+                };
+                (package.alias.clone(), exports)
             })
             .collect();
         for (at, message) in unknown_keys(parsed, &checker.packages) {

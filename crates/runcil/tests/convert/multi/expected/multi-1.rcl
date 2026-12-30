@@ -2,5 +2,8 @@
 ##
 ## Converted from multi.yml:3. Ansible ran the play on the hosts cache.
 
+import "std/apt" as apt
+
 sudo.package "redis-server":
     title: "Install redis"
+    manager: apt.manager

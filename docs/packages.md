@@ -9,6 +9,8 @@ a new directory.
 ```yaml
 package: team/messages
 language: 1
+constants:
+  defaultName: "Ada"
 operations:
   greet:
     module: ./greet.rcl
@@ -27,7 +29,7 @@ output: "Hello, $name!"
 ```rcl
 import "team/messages"
 
-messages.greet "Ada" as greeting
+messages.greet messages.defaultName as greeting
 
 output: greeting.output
 ```
@@ -54,6 +56,31 @@ package boundary in either direction. A symbolic link to an internal file
 has the same restriction. If you register a second package inside `lib`,
 its files belong to that package. An ordinary directory next to `lib`
 keeps its usual relative imports.
+
+## Refer to a package constant
+
+A package publishes named strings under `constants` in `package.yaml`. The
+name after the dot is checked at compile time. In the example above,
+`messages.defaultName` is the string `"Ada"`. A misspelling such as
+`messages.defaultNmae` gives `RCL2001` at the misspelled name.
+
+Use the same notation with a standard package. For example, select APT
+explicitly for a Debian host. The comment shows how to check this
+example on any development machine without installing a package.
+
+```rcl
+# runcil check --os linux example.rcl
+import "std/apt"
+
+package "worker":
+    manager: apt.manager
+```
+
+With `import "std/apt" as deb`, write `deb.manager`. Reading the constant
+runs no operation and grants no permission to change held packages or
+downgrade them. Keep implementation details in the module's `values`.
+Every entry in `constants` is public. Values are literal strings. Quote
+text that YAML would otherwise read as a number, a Boolean or null.
 
 ## Use a repository
 

@@ -2,6 +2,7 @@
 ##
 ## Converted from flush.yml:3. Ansible ran the play on the hosts shop.
 
+import "std/apt" as apt
 import "std/systemd" as systemd
 
 handler reload_nginx:
@@ -40,6 +41,7 @@ group "Run the handlers after these steps":
     steps:
         sudo.package "company-shop":
             title: "Install the shop"
+            manager: apt.manager
             notify: restart_the_shop_2
 
         sudo.file "/etc/systemd/system/shop.service":

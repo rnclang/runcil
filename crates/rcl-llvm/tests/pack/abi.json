@@ -1730,7 +1730,8 @@
         "owner",
         "group",
         "mode",
-        "state"
+        "state",
+        "fullMode"
       ],
       "name": "core/directory",
       "result": [

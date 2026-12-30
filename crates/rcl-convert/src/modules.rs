@@ -597,32 +597,38 @@ fn selection(p: &mut Play<'_>, args: &mut Args) -> Result<Vec<Op>, Reason> {
         .filter(|n| apt_name(n))
         .ok_or("dpkg_selections needs one literal package name")?;
     let choice = args.get(&["selection"]);
-    let word = choice
-        .as_ref()
-        .and_then(Arg::literal_text)
-        .filter(|s| matches!(*s, "hold" | "install"))
-        .ok_or("dpkg_selections needs selection hold or install")?;
+    let action = match choice.as_ref().and_then(Arg::literal_text) {
+        Some("hold") => "hold",
+        Some("install") => "unhold",
+        _ => return Err("dpkg_selections needs selection hold or install".into()),
+    };
     let alias = p.import("std/apt");
-    let mut step = Step::new(&format!("{alias}.selection"), Some(source::string(name)));
-    step.prop("selection", source::string(word));
+    let step = Step::new(&format!("{alias}.{action}"), Some(source::string(name)));
     Ok(vec![Op::host(step)])
 }
 
-/// Opt in only for one exact installation. Ansible defaults to denying
-/// downgrades even when it may update a held package.
-fn apt_permissions(
+fn apt_manager(p: &mut Play<'_>, step: &mut Step) {
+    step.prop("manager", format!("{}.manager", p.import("std/apt")));
+}
+
+/// A generic exact version may downgrade. Use the APT operation for every
+/// pin, including pins where the task grants neither permission.
+fn apt_install(
     p: &mut Play<'_>,
     args: &mut Args,
     line: usize,
     step: &mut Step,
     names: &Arg,
 ) -> Result<(), Reason> {
-    if !args.has(&["allow_change_held_packages", "allow_downgrade"]) {
+    if step.get("version").is_none()
+        && !args.has(&["allow_change_held_packages", "allow_downgrade"])
+    {
+        apt_manager(p, step);
         return Ok(());
     }
     let held = opt_bool(p, args, &["allow_change_held_packages"], line)?.unwrap_or(false);
     let down = opt_bool(p, args, &["allow_downgrade"], line)?.unwrap_or(false);
-    let why = "the permissions of apt need one exact name=version and state present";
+    let why = "apt.install needs one exact name=version and state present";
     if step.get("version").is_none() || step.get("state").is_some() {
         return Err(why.into());
     }
@@ -637,9 +643,13 @@ fn apt_permissions(
     {
         return Err(why.into());
     }
-    step.prop("manager", source::string("apt"));
-    step.prop("allowChangeHeld", held.to_string());
-    step.prop("allowDowngrade", down.to_string());
+    step.head = format!("{}.install", p.import("std/apt"));
+    if held {
+        step.prop("allowChangeHeld", "true");
+    }
+    if down {
+        step.prop("allowDowngrade", "true");
+    }
     Ok(())
 }
 
@@ -685,6 +695,12 @@ fn package(
     if module == "pacman" {
         only_off(p, args, &["force", "remove_nosave"], line)?;
     }
+    // APT operations already invoke apt-get. A negative choice may
+    // select aptitude on the host. A computed choice needs a runtime
+    // decision that this translation cannot make.
+    if module == "apt" && opt_bool(p, args, &["force_apt_get"], line)? == Some(false) {
+        return Err("only force_apt_get: true selects apt-get explicitly".into());
+    }
     // upgrade of apt: full and dist may remove packages, as allowRemove.
     let (upgrade, allow_remove) = if module == "pacman" {
         (opt_bool(p, args, &["upgrade"], line)? == Some(true), false)
@@ -714,7 +730,9 @@ fn package(
         if allow_remove {
             step.prop("allowRemove", "true");
         }
-        if module != "apt" {
+        if module == "apt" {
+            apt_manager(p, &mut step);
+        } else {
             p.note(
                 line,
                 format!(
@@ -826,7 +844,7 @@ fn package(
         step.prop("version", v);
     }
     if module == "apt" {
-        apt_permissions(p, args, line, &mut step, &names)?;
+        apt_install(p, args, line, &mut step, &names)?;
     }
     if refresh == "true" {
         step.prop("refresh", "true");

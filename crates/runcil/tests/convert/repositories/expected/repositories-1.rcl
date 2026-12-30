@@ -19,6 +19,7 @@ sudo.apt.repository "https://download.docker.com/linux/ubuntu":
 
 sudo.package "docker-ce":
     title: "Install Docker"
+    manager: apt.manager
     refresh: true
 
 sudo.net.download "https://github.com/docker/compose/releases/download/v2.29.1/docker-compose-linux-x86_64":

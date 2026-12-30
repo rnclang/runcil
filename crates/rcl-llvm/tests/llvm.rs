@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 79f035c69b77. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at f2e598a0b0d5. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -1266,10 +1266,14 @@ fn a_probe_has_its_own_operation_and_a_script_has_none() {
 
 #[test]
 fn the_record_run_comes_from_the_engine() {
-    let ir = rcl_llvm::generate(&plan("message \"$(run.id) $(run.started)\"\n"), &pack()).unwrap();
+    let ir = rcl_llvm::generate(
+        &plan("message \"$(run.id) $(run.started) $(run.dryRun)\"\n"),
+        &pack(),
+    )
+    .unwrap();
     assert_eq!(
         ir.matches("@rcl_run_record(ptr %ctx, ptr").count(),
-        2,
+        3,
         "{ir}"
     );
 }

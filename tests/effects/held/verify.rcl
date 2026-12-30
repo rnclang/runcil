@@ -1,0 +1,10 @@
+import "std/apt" as apt
+
+param release: string
+param held: bool = false
+param downgrade: bool = false
+
+apt.install "handbook":
+    version: release
+    allowChangeHeld: held
+    allowDowngrade: downgrade

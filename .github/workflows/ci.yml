@@ -153,7 +153,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 79f035c69b77ea08fa03afe7a15de355eae3c451
+      RUNTIME_REVISION: f2e598a0b0d561ffd3c0bdbc4ca26c2e75b4e0ef
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -282,6 +282,11 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           python3 -B tests/check-protected-inputs.py "$PWD/target/debug/runcil"
+
+      - name: Check preview guards in plays, roles and compiled programs
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-preview-mode.sh "$PWD/target/debug/runcil"
 
       - name: Run a program that was built before
         run: |

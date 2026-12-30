@@ -2,6 +2,8 @@
 ##
 ## Converted from web.yml:2. Ansible ran the play on the hosts web.
 
+import "std/apt" as apt
+
 handler restart_nginx:
     sudo.service.restart "nginx":
         title: "restart nginx"
@@ -13,6 +15,7 @@ values:
 
 sudo.package packages:
     title: "Install the packages"
+    manager: apt.manager
     refresh: true
 
 sudo.directory site_root:

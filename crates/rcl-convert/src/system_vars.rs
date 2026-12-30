@@ -281,7 +281,7 @@ impl Play<'_> {
         looped: bool,
     ) -> Result<Vec<Item>, Reason> {
         let selected = self.settable(node, inh, looped, "include_vars")?;
-        if inh.ignore_errors {
+        if inh.ignore_errors.is_some() {
             return Err("include_vars with ignore_errors is not converted: a scenario ends where a system has no variables".into());
         }
         if when.constant() != Some(true) || Name::of(&from_vars(file)).is_err() {
