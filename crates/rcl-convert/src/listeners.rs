@@ -9,7 +9,7 @@ use crate::args::Arg;
 use crate::flush::Known;
 use crate::play::{Input, Play, Reason, notified_names, tags_of};
 use crate::roles::{
-    Role, dirs_of, find_role, includes, key, role_names, roles_of, run_roles, shape,
+    Role, RoleCall, dirs_of, includes, key, role_names, roles_of, run_roles, shape,
 };
 use crate::yaml::Node;
 
@@ -176,7 +176,7 @@ impl Play<'_> {
     pub(crate) fn listeners(
         &self,
         handlers: Vec<Listener>,
-        roles: Vec<String>,
+        roles: Vec<RoleCall>,
         files: &[(Input, Node)],
     ) -> Rc<[Listener]> {
         // The report keeps the order in which the files are converted.
@@ -187,29 +187,26 @@ impl Play<'_> {
     fn reached_listeners(
         &self,
         handlers: Vec<Listener>,
-        roles: Vec<String>,
+        roles: Vec<RoleCall>,
         files: &[(Input, Node)],
     ) -> Rc<[Listener]> {
         let mut out = handlers;
         let named = files.iter().flat_map(|(_, node)| run_roles(node));
-        let mut todo: Vec<(String, Vec<PathBuf>)> = roles
+        let mut todo: Vec<(RoleCall, Vec<PathBuf>)> = roles
             .into_iter()
             .chain(named)
             .map(|n| (n, self.role_dirs.clone()))
             .collect();
         let mut seen = HashSet::new();
-        while let Some((name, dirs)) = todo.pop() {
-            let Ok(dir) = find_role(&name, &dirs, "") else {
+        let mut handlers_seen = HashSet::new();
+        while let Some((call, dirs)) = todo.pop() {
+            let Some(role) = call.follow(self.project, &dirs, &mut seen) else {
                 continue;
             };
-            if !seen.insert(key(&dir)) {
-                continue;
+            if handlers_seen.insert(key(&role.dir)) {
+                out.extend(self.listeners_of(&role));
             }
-            let Some(role) = Role::load(self.project, &name, &dir) else {
-                continue;
-            };
-            out.extend(self.listeners_of(&role));
-            let dirs = dirs_of(&dir);
+            let dirs = dirs_of(&role.dir);
             let more = roles_of(self.project, &role);
             todo.extend(more.into_iter().map(|n| (n, dirs.clone())));
         }
@@ -223,7 +220,8 @@ impl Play<'_> {
         let own = own.map(|list| self.listening(None, "the play", &input, list));
         let roles = node.get("roles").and_then(Node::items).unwrap_or_default();
         let files = self.with_includes(&input, node);
-        self.listeners(own.unwrap_or_default(), role_names(roles), &files)
+        let calls = role_names(roles).into_iter().map(RoleCall::main).collect();
+        self.listeners(own.unwrap_or_default(), calls, &files)
     }
 
     /// The handlers of a role.
