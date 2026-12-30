@@ -1,0 +1,6 @@
+# Read an account on the target and use its actual home in a role.
+- name: Write the selected home
+  hosts: all
+  gather_facts: false
+  roles:
+    - paths

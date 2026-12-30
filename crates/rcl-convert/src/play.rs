@@ -217,6 +217,8 @@ pub struct State {
     pub(crate) flushed_last: bool,
     /// Names that tasks in this role supply.
     pub(crate) task_names: HashSet<String>,
+    /// The lookup key of each getent passwd result, by its step name.
+    pub(crate) passwd_keys: HashMap<String, String>,
     /// Variables to expand at each use, by their unique identifiers.
     deferred: HashMap<String, Arg>,
     /// The tasks behind the results, by the names of the scenario.
@@ -1716,6 +1718,21 @@ impl<'a> Play<'a> {
             self.st.item = None;
             return items;
         }
+        if short == "getent" {
+            let selected = self.settable(node, &inh, each.is_some(), short)?;
+            if selected
+                || inh.hook
+                || inh.handler
+                || inh.ignore_errors
+                || inh.hidden
+                || delegate
+                || inh.conditional
+                || !inh.when.is_empty()
+                || node.get("when").is_some()
+            {
+                return Err("getent needs an unconditional query on the target".into());
+            }
+        }
         if short == "assert" {
             not_asserted(node, &inh)?;
         }
@@ -2204,7 +2221,10 @@ impl<'a> Play<'a> {
                 // changedWhen says.
                 if matches!(head, "exec" | "sh") && changed.as_ref().is_none_or(|c| c == "false") {
                     props.push(Prop::expr("readOnly", "true"));
-                } else if !matches!(head, "fs.stat" | "fs.read" | "http.get" | "http.head") {
+                } else if !matches!(
+                    head,
+                    "exec.read" | "fs.stat" | "fs.read" | "http.get" | "http.head"
+                ) {
                     let text = format!(
                         "a dry run leaves {head} out, and Ansible performs it in check mode too, because of check_mode: false"
                     );
@@ -3184,7 +3204,7 @@ impl<'a> Play<'a> {
     /// its uses. Speculating about its value here would require the caller to
     /// supply the result of a command that the role has yet to run.
     fn defer_results(&mut self, waiting: &mut Vec<crate::local::Var>) {
-        if self.defaults || self.st.task_names.is_empty() {
+        if self.defaults {
             return;
         }
         let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
@@ -3196,6 +3216,12 @@ impl<'a> Play<'a> {
         // Follow references through other declarations in either order.
         let mut deferred = HashSet::new();
         let mut next: Vec<_> = self.st.task_names.iter().collect();
+        for (_, _, name, value) in waiting.iter() {
+            if crate::passwd::deferred(value) {
+                deferred.insert(name.clone());
+                next.push(name);
+            }
+        }
         while let Some(input) = next.pop() {
             for i in readers.remove(input).unwrap_or_default() {
                 let name = &waiting[i].2;

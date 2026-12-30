@@ -27,6 +27,7 @@ mod local;
 mod modules;
 mod options;
 mod over;
+mod passwd;
 mod play;
 mod plays;
 mod results;

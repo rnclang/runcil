@@ -1,0 +1,10 @@
+- name: Find the requested account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ service_user }}"
+
+- name: Mark that directory
+  copy:
+    dest: "{{ service_home }}/marker"
+    content: "{{ service_home }}\n"
+    mode: "0644"

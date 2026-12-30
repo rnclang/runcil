@@ -286,6 +286,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/run-library.sh "$PWD/target/debug/runcil"
 
+      - name: Check account lookups before file operations
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-passwd.sh "$PWD/target/debug/runcil"
+
       - name: Run scenarios on real SSH servers
         if: runner.os == 'Linux'
         run: |
