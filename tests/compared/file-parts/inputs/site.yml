@@ -1,0 +1,39 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Record the parts of each name
+      copy:
+        dest: "{{ out }}/names"
+        mode: "0600"
+        content: |
+          {{ path | splitext | first }}:{{ path | splitext | last }}
+          {{ ('/a.b/c' | splitext)[0] }}:{{ ('/a.b/c' | splitext)[1] }}
+          {{ ('.config' | splitext)[-2] }}:{{ ('.config' | splitext)[-1] }}
+          {{ '.a.b' | splitext | list | join(':') }}
+          {{ '...dots' | splitext | list | join(':') }}
+          {{ 'file..ext' | splitext | list | join(':') }}
+          {{ 'file.' | splitext | list | join(':') }}
+          {{ 'x.é/雪.黄' | splitext | list | join(':') }}
+          {{ 'x.y/' | splitext | list | join(':') }}
+          {{ '' | splitext | list | join(':') }}
+    - name: Number the jobs
+      copy:
+        dest: "{{ out }}/indices"
+        mode: "0600"
+        content: |
+          {{ range(3) | list | join('/') }}
+          {{ range(-3,4,2) | list | join('/') }}
+          {{ range(5,1,-1) | list | join('/') }}
+          {{ range(5,2) | list | length }}
+          {{ 1 if port in range(1,65536) else 0 }}
+          {{ 1 if port not in range(4,1,-1) else 0 }}
+    - name: Visit a descending list
+      copy:
+        dest: "{{ out }}/worker-{{ item }}"
+        content: "worker {{ item }}"
+        mode: "0600"
+      loop: "{{ range(4,0,-2) | list }}"
+    - include_role:
+        name: selected
+      vars: {archive: 'app.v1.gz'}

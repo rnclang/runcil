@@ -899,6 +899,8 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `item.name \| default(item)` | `item.name`: an element is a mapping, and a note says that a text is not accepted. For a list of texts it is `item` |
 | `path_join` | A nonempty list or tuple of strings written in the expression. On POSIX, an absolute component starts a new path. Repeated slashes and dots stay in place. A final empty component can add a trailing slash. |
 | `basename`, `dirname` | `regex.replace` with a pattern |
+| `splitext` | For a POSIX path, `first` gives the root and `last` gives the final extension, including the dot. The indexes 0 and 1, or -2 and -1, select the same parts. Use `list` for both. Dots in a directory or at the start of the final name stay in the root. |
+| `range(n)`, `range(start, stop)`, `range(start, stop, step)` | Literal integers with a nonzero step. The end is excluded. With `list`, the result becomes at most 1,024 integers in order. A larger list needs a different input. With `in` or `not in`, a step of 1 or -1 gives two bounds without building a list. A bare range, named arguments and computed bounds are reported. |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |

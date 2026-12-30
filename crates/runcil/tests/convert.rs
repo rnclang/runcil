@@ -13179,3 +13179,90 @@ fn inventory_references_bound_the_expansion() {
     );
     assert!(!output.contains("n24:") && output.len() < 100_000);
 }
+
+#[test]
+fn literal_ranges_and_path_parts_need_no_external_functions() {
+    for (i, expression) in [
+        "range(4) | list | join('/')",
+        "range(-3,4,2) | list | join('/')",
+        "range(4,-3,-2) | list | join('/')",
+        "range(4,-3) | list | length",
+        "range(9223372036854775806,9223372036854775807,2) | list | length",
+        "range(-9223372036854775807,-9223372036854775806,5) | list | length",
+        "range(1024) | list | length",
+        "path | splitext | first",
+        "path | splitext | last",
+        "(path | splitext)[0]",
+        "(path | splitext)[-1]",
+        "(path | splitext)[-2]",
+        "(path | splitext)[1]",
+        "path | splitext | list | join('/')",
+        "1 if port in range(1,65536) else 0",
+        "1 if port not in range(8,3,-1) else 0",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - debug: {{msg: \"{{{{ {expression} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("range-ext-{i}"), &play);
+        assert_eq!(status, 0, "{i} {report}");
+        assert!(
+            !scenario.contains("param range") && !scenario.contains("fail "),
+            "{i} {scenario}"
+        );
+        if expression.contains("65536") {
+            assert!(
+                scenario.len() < 500 && scenario.contains("65536"),
+                "{scenario}"
+            );
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_range_or_split_must_have_the_expected_arguments_and_result() {
+    for (i, expression) in [
+        "range() | list",
+        "range(4,5,0) | list",
+        "range(1, 3, 1, 2) | list",
+        "range(1, 4, step=1) | list",
+        "range(stop) | list",
+        "range(4.0) | list",
+        "range(true) | list",
+        "range(9223372036854775807) | list",
+        "range(1025) | list",
+        "range(3)",
+        "range(3) | list(1)",
+        "1 if port in range(1, 10, 2) else 0",
+        "path | splitext('x') | first",
+        "path | splitext(foo=1) | last",
+        "(path | splitext)[2]",
+        "(path | splitext)[-3]",
+        "(path | splitext)[index]",
+        "42 | splitext | last",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - debug: {{msg: \"{{{{ {expression} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("range-ext-bad-{i}"), &play);
+        assert_eq!(status, 1, "{i} {report}\n{scenario}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{i} {log}");
+        assert!(scenario.contains("fail "), "{i} {scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let play = "- hosts: localhost\n  vars: { range: 2 }\n  tasks:\n    - debug: {msg: '{{ range(3) | list | length }}'}\n";
+    let (dir, status, _, report) = convert_text("range-shadowed", play);
+    assert_eq!(status, 1, "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
