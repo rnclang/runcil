@@ -293,6 +293,12 @@ with `copy` or `template`.
 
 ### Values in commands
 
+`command.argv` takes a list. A template can give the whole list, as in
+`argv: "{{ ['worker', 'one argument'] + (flags if verbose else []) }}"`.
+Runcil passes each string as one argument, even an empty string. It runs
+the program directly. Give the argument values in full, since Runcil does
+not expand a home directory or environment variables in them.
+
 Ansible puts the text of a value into the command first. Then `command`
 splits the line at the white space outside of quotes, and `shell` gives the
 text to the shell. In Runcil an insertion is one word, whatever its value

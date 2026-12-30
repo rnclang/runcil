@@ -9660,6 +9660,66 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn command_arguments_can_come_from_a_list_expression() {
+    let source = r#"- hosts: all
+  vars:
+    directory: /srv/my app
+    flags: true
+    extras: ["--color", "blue green"]
+  tasks:
+    - command:
+        argv: "{{ [directory ~ '/worker', '', 'two words'] + (extras if flags else []) }}"
+    - command:
+        argv: "{{ ['worker', 'it is fine'] }}"
+"#;
+    let (dir, status, scenario, report) = convert_text("argv-list", source);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        r#"exec concat("#,
+        r#""", "two words""#,
+        r#"["worker", "it is fine"]"#,
+    ] {
+        assert!(scenario.contains(expected), "{scenario}");
+    }
+    let (status, message) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{message}\n{scenario}");
+    for (i, value) in [
+        "'run something'",
+        "[]",
+        "[1, 2]",
+        "['run', '$HOME']",
+        "['run'] + (['~/file'] if flags else [])",
+        "['run', 'one'] if flags else ['run', '$HOME']",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n"
+        );
+        let (_, status, _, report) = convert_text(&format!("argv-refuse-{i}"), &play);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
+fn computed_argv_does_not_expose_a_hidden_result() {
+    let source = r#"- hosts: all
+  tasks:
+    - command: first
+      register: hidden
+      no_log: true
+    - command:
+        argv: "{{ ['second'] + [hidden.stdout] }}"
+"#;
+    let (_, status, scenario, report) = convert_text("argv-hidden", source);
+    assert_eq!(status, 1, "{report}");
+    assert!(report.contains("a secret in a command"), "{report}");
+    assert!(!scenario.contains("exec concat("), "{scenario}");
+}
+
+#[test]
 fn a_long_path_does_not_exhaust_the_nesting_limit() {
     let parts = ["part"; 64].join(", ");
     let play = format!(

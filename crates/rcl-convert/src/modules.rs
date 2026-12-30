@@ -1589,24 +1589,42 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
         if shell || text.is_some() {
             return Err("argv with a command line is not converted".into());
         }
-        let Arg::List(items) = &argv else {
-            return Err("an argv that is not a list is not converted".into());
-        };
-        let mut words = Vec::new();
-        for item in items {
-            let t = p.text_of(item, line)?;
-            let secret = t.secret;
-            let parts = match t.parts {
-                Some(parts) => parts,
-                None => t.into_parts()?,
-            };
-            if secret {
-                return Err(SECRET_WORD.into());
+        match &argv {
+            Arg::List(items) => {
+                let mut words = Vec::new();
+                for item in items {
+                    let t = p.text_of(item, line)?;
+                    if t.secret {
+                        return Err(SECRET_WORD.into());
+                    }
+                    words.push(match t.parts {
+                        Some(parts) => parts,
+                        None => t.into_parts()?,
+                    });
+                }
+                unexpanded(&words)?;
+                exec(p.command(&words)?)
             }
-            words.push(parts);
+            Arg::Scalar {
+                value: Scalar::Template(_),
+                ..
+            } => {
+                let t = p.arg(&argv, Some(&Ty::strings()), line)?.present()?;
+                if t.secret {
+                    return Err(SECRET_WORD.into());
+                }
+                if t.ty != Ty::strings() {
+                    return Err("argv needs a nonempty list of strings".into());
+                }
+                for word in &t.given.element().texts {
+                    if let Some(reason) = expanded(word) {
+                        return Err(format!("a word of argv is not converted: {reason}"));
+                    }
+                }
+                exec(Value::Expr(t.code))
+            }
+            _ => return Err("an argv that is not a list is not converted".into()),
         }
-        unexpanded(&words)?;
-        exec(p.command(&words)?)
     } else {
         let text = text.ok_or_else(|| format!("{module} has no command"))?;
         // The condition and the loop of the task can read a secret.
