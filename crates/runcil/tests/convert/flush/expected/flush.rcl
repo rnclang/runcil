@@ -52,6 +52,7 @@ group "Run the handlers after these steps":
 
 sudo.exec "curl -fsS http://localhost:$shop_port/health" as health:
     title: "Wait for the shop"
+    when: not run.dryRun
     policy:
         attempts: 11
         delay: 3s

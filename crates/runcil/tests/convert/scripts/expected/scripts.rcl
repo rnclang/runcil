@@ -21,6 +21,7 @@ exec ["/bin/sh", "-c", "tar -xzf /tmp/site.tgz -C /srv/site"]:
 
 sh 'ls /srv/site | wc -l' as files:
     title: "Count the files"
+    when: not run.dryRun
     env:
         "LANG": "C.UTF-8"
     policy:

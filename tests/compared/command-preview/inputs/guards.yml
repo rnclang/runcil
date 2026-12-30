@@ -1,0 +1,29 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - command: echo conditional
+      when: enabled | bool
+      changed_when: false
+      register: maybe
+    - fail: {msg: absent field got a value}
+      when: not enabled | bool and maybe.stdout is defined
+    - fail: {msg: missing condition result}
+      when: >-
+        enabled | bool and
+        (maybe.stdout is not defined or
+         (ansible_check_mode and (not maybe.skipped or maybe.rc != 0 or maybe.stdout != '')) or
+         (not ansible_check_mode and maybe.stdout != 'conditional'))
+    - command: /usr/bin/false
+      changed_when: false
+      ignore_errors: true
+      register: failure
+    - fail: {msg: missing failure status}
+      when: >-
+        (ansible_check_mode and (not failure.skipped or failure.rc != 0 or failure.failed)) or
+        (not ansible_check_mode and (failure.rc != 1 or not failure.failed))
+    - command: echo ready
+      args: {creates: "{{ out }}/marker"}
+      register: create
+    - fail: {msg: missing prediction}
+      when: not create.changed
+    - debug: {msg: guard-checked}

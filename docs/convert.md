@@ -988,6 +988,14 @@ keep their order, because the input gives the keys.
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |
 
+For a registered `command` or `shell` without `creates` or `removes`, a preview
+skips the process. The converter adds `not run.dryRun` to the step's condition
+and supplies empty output streams and status zero to later tasks. For example,
+a guard on `scan.stdout_lines | length` sees an empty list. A task skipped by
+its own condition still has no output field. A task with `check_mode: false`
+and `changed_when: false` reads the real value in both modes. Keep these
+explicit reads free of side effects.
+
 A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
 `r.exitCode ?? -1`; Ansible stops at an undefined variable there. Where the task

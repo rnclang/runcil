@@ -53,6 +53,7 @@ file "/etc/app/token":
 
 sh 'cat /etc/hostname | tr a-z A-Z' as upper:
     title: "Read a remote file"
+    when: not run.dryRun
 
-message lower(upper.text):
+message lower((upper.text ?? "")):
     title: "Compare with a filter"
