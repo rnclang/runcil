@@ -207,7 +207,7 @@ declare void @rcl_v_unknown(ptr)
 @s.28 = private unnamed_addr constant [6 x i8] c"output"
 @s.29 = private unnamed_addr constant [5 x i8] c"stdin"
 @s.30 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.31 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.31 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
 @type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 8, ptr null, ptr null, ptr null }

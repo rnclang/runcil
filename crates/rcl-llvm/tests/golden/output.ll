@@ -183,7 +183,7 @@ declare void @rcl_v_unknown(ptr)
 @s.4 = private unnamed_addr constant [4 x i8] c"text"
 @s.5 = private unnamed_addr constant [7 x i8] c"Status "
 @s.6 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.7 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.7 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @args.2 = private unnamed_addr constant [3 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.0, i64 3, i64 1, ptr @e.0, i64 0, i64 0, i64 0 },

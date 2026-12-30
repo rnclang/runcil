@@ -14,8 +14,9 @@ The bare binary downloads both on its first `run`, `test` or `build`, checks
 them against the digests that it was built with, and keeps them in its
 [cache](build.md#the-toolchain).
 
-Until the first release is there, and for a system or a revision that has
-none, [install from source](#install-from-source).
+Look for a tag such as `v0.1.0`. Tags starting with `kit-` contain only the
+LLVM tools. If your system or revision has no CLI release,
+[install from source](#install-from-source).
 
 | System | Name in the files | Needs |
 |---|---|---|

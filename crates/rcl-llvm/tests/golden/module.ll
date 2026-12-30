@@ -190,7 +190,7 @@ declare void @rcl_v_unknown(ptr)
 @s.11 = private unnamed_addr constant [7 x i8] c"okCodes"
 @s.12 = private unnamed_addr constant [8 x i8] c"readOnly"
 @s.13 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.14 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.14 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @module.3 = private constant { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { ptr @s.0, i64 9, ptr @s.1, i64 13, ptr @params.m0, i64 2, ptr @seq.2, i64 0, i64 0, i64 0, i64 0 }
 @args.4 = private unnamed_addr constant [2 x { ptr, i64, i64, ptr, i64, i64, i64 }] [

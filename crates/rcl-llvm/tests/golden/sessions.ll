@@ -209,7 +209,7 @@ declare void @rcl_v_unknown(ptr)
 @s.30 = private unnamed_addr constant [2 x i8] c"ls"
 @s.31 = private unnamed_addr constant [11 x i8] c"/srv/backup"
 @s.32 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.33 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.33 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
 @params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
