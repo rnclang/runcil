@@ -38,12 +38,13 @@ fail "The account $(item.name) cannot be used":
 
 sudo.exec "df --output=avail -m /srv" as space:
     title: "Read the free space"
+    when: not run.dryRun
     policy:
         changedWhen: false
 
 fail "There are less than 500 MB left in /srv":
     title: "Check the free space"
-    when: parse[int](lines(space.text)[len(lines(space.text)) - 1]) <= 500
+    when: parse[int](lines((space.text ?? ""))[len(lines((space.text ?? ""))) - 1]) <= 500
 
 fail "Assertion failed: app_port not in app_ports_in_use":
     title: "Check the ports"

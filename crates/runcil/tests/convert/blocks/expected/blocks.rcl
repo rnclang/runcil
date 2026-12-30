@@ -22,6 +22,7 @@ group "Migrate":
     steps:
         exec "$app_dir/current/bin/migrate --to $release" as migration:
             title: "Run the migrations"
+            when: not run.dryRun
     on failure:
         exec "$app_dir/current/bin/migrate --rollback":
             title: "Roll back"

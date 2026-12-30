@@ -19,6 +19,7 @@ sudo.package "openssl":
 @tags(always)
 sudo.exec "shop --version" as version_var:
     title: "Read the installed version"
+    when: not run.dryRun
     policy:
         changedWhen: false
 

@@ -1230,7 +1230,7 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "\nweb:\n    when: r.text == \"x\"\n",
+            "\nweb:\n    when: (r.text ?? \"\") == \"x\"\n",
             "the role web has flush_handlers, which runs the handlers of the tasks before it too in Ansible: here they run at the end of their own scope",
         ],
         lacks: &["not converted", "group"],
@@ -3854,7 +3854,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "exec \"a\" as r:\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: result.failed or not (result.exitCode == 0 or contains(result.text, \"already\"))\n",
+            "exec \"a\" as r:\n    when: not run.dryRun\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: result.failed or not (result.exitCode == 0 or contains(result.text, \"already\"))\n",
             "        failedWhen: not (result.exitCode == 0 and contains(result.text, \"done\"))\n",
             "        failedWhen: result.failed or not contains(result.text, \"done\")\n",
             "        failedWhen: result.failed and result.exitCode != 0\n",
@@ -7681,7 +7681,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "message r.text",
+            "message (r.text ?? \"\")",
             "a.yml:16: not converted: a secret in a message",
         ],
         lacks: &["a.yml:12: not converted"],
@@ -7767,12 +7767,12 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "exec \"a1\" as r:\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
-            "exec \"a2\" as r_2:\n    policy:\n        failedWhen: true\n        changedWhen: true\n",
-            "exec \"a3\" as r_3:\n    policy:\n        failedWhen: result.text != \"\" and result.exitCode == 3\n        changedWhen: result.text != \"\"\n\n",
-            "exec \"a4\" as r_4:\n    policy:\n        changedWhen: result.exitCode == 0\n\n",
-            "exec \"a5\" as r_5:\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
-            "exec \"a6\" as r_6:\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: true\n        changedWhen: true\n",
+            "exec \"a1\" as r:\n    when: not run.dryRun\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
+            "exec \"a2\" as r_2:\n    when: not run.dryRun\n    policy:\n        failedWhen: true\n        changedWhen: true\n",
+            "exec \"a3\" as r_3:\n    when: not run.dryRun\n    policy:\n        failedWhen: result.text != \"\" and result.exitCode == 3\n        changedWhen: result.text != \"\"\n\n",
+            "exec \"a4\" as r_4:\n    when: not run.dryRun\n    policy:\n        changedWhen: result.exitCode == 0\n\n",
+            "exec \"a5\" as r_5:\n    when: not run.dryRun\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
+            "exec \"a6\" as r_6:\n    when: not run.dryRun\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: true\n        changedWhen: true\n",
             "file \"/etc/b\" as r_7:\n    content: \"b\"\n    policy:\n        failedWhen: result.changed == true\n\n",
             "file \"/etc/c\" as r_8:\n    content: \"c\"\n    policy:\n        failedWhen: false\n        changedWhen: false\n",
         ],
@@ -7960,7 +7960,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["allowFail: true", "when: (php.exitCode ?? 2) != 0"],
+        has: &[
+            "allowFail: true",
+            "when: ((0 if run.dryRun else php.exitCode) ?? 2) != 0",
+        ],
         lacks: &["(ruby.exitCode ?? 2)"],
     },
     Row {
@@ -8620,8 +8623,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["play.yml"],
         status: 0,
         has: &[
-            "exec \"a\" as r:\n    title: \"Setting the password\"\n    sensitive: true\n",
-            "exec \"b\":\n    when: r.exitCode == 0",
+            "exec \"a\" as r:\n    title: \"Setting the password\"\n    when: not run.dryRun\n    sensitive: true\n",
+            "exec \"b\":\n    when: (r.exitCode ?? 0) == 0",
             "    each: item in [{name: \"u\"}]\n    sensitive: true\n",
             "play.yml:10: note: no_log is decided by {{ hide }}: here nothing shows the arguments and the result, whatever its value",
             "exec \"c\":\n    sensitive: true\n",
@@ -8996,9 +8999,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["p.yml"],
         status: 0,
         has: &[
-            "exec \"rm $(lines(r.text)[len(lines(r.text)) - 1])\"\n",
-            "$(last(lines(r.text)) ?? \"d\") $(first(lines(r.text)) ?? \"e\")",
-            "$(last(split(r.text, \"/\")) ?? \"\")",
+            "exec \"rm $(lines((r.text ?? \"\"))[len(lines((r.text ?? \"\"))) - 1])\"\n",
+            "$(last(lines((r.text ?? \"\"))) ?? \"d\") $(first(lines((r.text ?? \"\"))) ?? \"e\")",
+            "$(last(split((r.text ?? \"\"), \"/\")) ?? \"\")",
         ],
         lacks: &[],
     },
@@ -10806,7 +10809,10 @@ const TEXTS: &[(&str, &str)] = &[
         "name | default('x', true)",
         "name if name != \"\" else \"x\"",
     ),
-    ("maybe.stdout | default('none')", "maybe.text ?? \"none\""),
+    (
+        "maybe.stdout | default('none')",
+        "(\"\" if run.dryRun and enabled else maybe.text) ?? \"none\"",
+    ),
     // The other filters.
     ("name | lower", "lower(name)"),
     ("name | upper", "upper(name)"),
@@ -10825,7 +10831,10 @@ const TEXTS: &[(&str, &str)] = &[
         "path | split('/') | last",
         "last(split(path, \"/\")) ?? \"\"",
     ),
-    ("r.stdout | int + 1", "\"$(parse[int](r.text) + 1)\""),
+    (
+        "r.stdout | int + 1",
+        "\"$(parse[int]((r.text ?? \"\")) + 1)\"",
+    ),
     ("port | string", "\"$port\""),
     ("app | to_json", "json(app)"),
     ("hosts | to_yaml", "yaml(hosts)"),
@@ -10853,11 +10862,17 @@ const TEXTS: &[(&str, &str)] = &[
         "(regex.find(path, \"[a-z]+\") ?? [\"\"])[0]",
     ),
     // Results.
-    ("r.stdout", "r.text"),
-    ("maybe.stdout", "maybe.text ?? \"\""),
-    ("r.stderr", "trim(r.stderr)"),
-    ("r.rc", "\"$(r.exitCode ?? -1)\""),
-    ("r.stdout_lines | length", "\"$(len(lines(r.text)))\""),
+    ("r.stdout", "(r.text ?? \"\")"),
+    (
+        "maybe.stdout",
+        "(\"\" if run.dryRun and enabled else maybe.text) ?? \"\"",
+    ),
+    ("r.stderr", "trim((r.stderr ?? \"\"))"),
+    ("r.rc", "\"$((r.exitCode ?? 0))\""),
+    (
+        "r.stdout_lines | length",
+        "\"$(len(lines((r.text ?? \"\"))))\"",
+    ),
     ("page.status", "\"$(page.statusCode)\""),
     // Facts and the inventory.
     ("ansible_hostname", "split(system.hostname, \".\")[0]"),
@@ -10893,15 +10908,15 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("not name.endswith('w')", "not endsWith(name, \"w\")"),
     (
         "r.stdout is version('5.10', '>=')",
-        "version.ge(r.text, \"5.10\")",
+        "version.ge((r.text ?? \"\"), \"5.10\")",
     ),
     (
         "r.stdout is not version_compare('5.10', 'lt')",
-        "version.ge(r.text, \"5.10\")",
+        "version.ge((r.text ?? \"\"), \"5.10\")",
     ),
     (
         "r.stdout is version('5.10', operator='ne')",
-        "not version.eq(r.text, \"5.10\")",
+        "not version.eq((r.text ?? \"\"), \"5.10\")",
     ),
     (
         "ansible_distribution_major_version is version('8', '>=')",
@@ -10923,7 +10938,7 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("name not in hosts", "name not in hosts"),
     ("'conf' in path", "contains(path, \"conf\")"),
     ("name", "name != \"\""),
-    ("r.stdout", "r.text != \"\""),
+    ("r.stdout", "(r.text ?? \"\") != \"\""),
     ("hosts", "len(hosts) > 0"),
     ("hosts | length == 0", "len(hosts) == 0"),
     ("override is defined", "override has value"),
@@ -10937,7 +10952,7 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("flag | bool", "flag"),
     (
         "r.stdout | bool",
-        "lower(r.text) in [\"yes\", \"on\", \"1\", \"true\"]",
+        "lower((r.text ?? \"\")) in [\"yes\", \"on\", \"1\", \"true\"]",
     ),
     (
         "path | regex_search('^/srv')",
@@ -10946,17 +10961,26 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("r is changed", "r.changed == true"),
     ("r is not changed", "r.changed != true"),
     ("r is failed", "r.failed"),
-    ("r is succeeded", "r.succeeded"),
+    ("r is succeeded", "not r.failed"),
     ("maybe is succeeded", "not maybe.failed"),
     ("maybe is skipped", "maybe.skipped"),
     ("maybe is not skipped", "not maybe.skipped"),
-    ("r.rc == 0", "r.exitCode == 0"),
-    ("r.rc > 1", "(r.exitCode ?? -1) > 1"),
-    ("maybe.rc != 0", "(maybe.exitCode ?? 2) != 0"),
-    ("maybe.stdout is defined", "maybe.text is present"),
-    ("r.stdout == '5'", "r.text == \"5\""),
-    ("'ok' in r.stdout", "contains(r.text, \"ok\")"),
-    ("'ok' in r.stdout_lines", "\"ok\" in lines(r.text)"),
+    ("r.rc == 0", "(r.exitCode ?? 0) == 0"),
+    ("r.rc > 1", "(r.exitCode ?? 0) > 1"),
+    (
+        "maybe.rc != 0",
+        "((0 if run.dryRun and enabled else maybe.exitCode) ?? 2) != 0",
+    ),
+    (
+        "maybe.stdout is defined",
+        "(\"\" if run.dryRun and enabled else maybe.text) is present",
+    ),
+    ("r.stdout == '5'", "(r.text ?? \"\") == \"5\""),
+    ("'ok' in r.stdout", "contains((r.text ?? \"\"), \"ok\")"),
+    (
+        "'ok' in r.stdout_lines",
+        "\"ok\" in lines((r.text ?? \"\"))",
+    ),
     ("st.stat.exists", "st.output has value"),
     ("not st.stat.exists", "st.output is null"),
     (
@@ -12353,13 +12377,13 @@ fn a_role_reads_registered_values_in_task_order() {
         let expected = if *before {
             vec![
                 r#"message "value=$(reading.stdout)""#,
-                r#"message "value=$(reading_2.text):$suffix""#,
-                r#"message "value=$(reading_3.text):$suffix""#,
+                r#"message "value=$((reading_2.text ?? "")):$suffix""#,
+                r#"message "value=$((reading_3.text ?? "")):$suffix""#,
             ]
         } else {
             vec![
-                r#"message "value=$(reading.text):$suffix""#,
-                r#"message "value=$(reading_2.text):$suffix""#,
+                r#"message "value=$((reading.text ?? "")):$suffix""#,
+                r#"message "value=$((reading_2.text ?? "")):$suffix""#,
             ]
         };
         assert_eq!(messages, expected, "{result}");

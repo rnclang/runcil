@@ -28,6 +28,8 @@ pub(crate) struct Registered {
     /// The step that looks whether the task has something to do. Where it has
     /// not, the step of the result is skipped and the task is not.
     pub looked: Option<String>,
+    /// Original guard of a command skipped only on account of preview.
+    pub command_preview: Option<String>,
 }
 
 /// `changed` of a task that failed.
@@ -42,6 +44,29 @@ enum Changed {
 }
 
 impl Registered {
+    /// Simple previews are the only reason an unconditional command
+    /// can have no output. With a task guard or a tolerated failure, keep
+    /// the original absence for the paths where the command never started.
+    pub fn command_field(&self, field: &str, value: Typed) -> Typed {
+        let Some(guard) = &self.command_preview else {
+            return value;
+        };
+        let empty = if field == "exitCode" { "0" } else { "\"\"" };
+        let access = &value.code;
+        if guard == "true" && !self.tolerated {
+            return Typed::new(format!("({access} ?? {empty})"), value.ty, level::ATOM);
+        }
+        let preview = if guard == "true" {
+            "run.dryRun".to_owned()
+        } else {
+            format!("run.dryRun and {guard}")
+        };
+        Typed {
+            code: format!("({empty} if {preview} else {access})"),
+            ..value
+        }
+    }
+
     /// A task that is skipped on every system.
     pub fn left_out() -> Registered {
         Registered {
@@ -51,6 +76,7 @@ impl Registered {
             left_out: true,
             gap: false,
             failure: Changed::No,
+            command_preview: None,
             others: Vec::new(),
             looked: None,
         }
@@ -83,6 +109,7 @@ impl Registered {
             left_out: false,
             gap: false,
             failure,
+            command_preview: None,
             others: Vec::new(),
             looked: None,
         }

@@ -1,0 +1,42 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Read candidate names
+      ansible.builtin.shell: printf 'alpha\nbeta\n'
+      register: scan
+      changed_when: false
+    - name: Check a command status
+      command: echo good
+      register: code
+      changed_when: false
+    - name: Read the live value in both modes
+      command: echo live
+      register: live
+      changed_when: false
+      check_mode: false
+    - command: echo ignored
+      when: false
+      register: never
+    - fail: {msg: wrong live value}
+      when: live.stdout != 'live' or never.stdout is defined
+    - fail: {msg: wrong preview result}
+      when: >-
+        ansible_check_mode and
+        (not scan.skipped or scan.changed or scan.failed or scan.rc != 0
+        or scan.stdout != '' or scan.stdout_lines | length != 0
+        or scan.stderr_lines | length != 0 or code.rc != 0 or not code.skipped)
+    - fail: {msg: wrong execution result}
+      when: >-
+        not ansible_check_mode and
+        (scan.stdout_lines | length != 2 or code.stdout != 'good' or scan.changed)
+    - name: Save the selected names
+      copy:
+        dest: "{{ out }}/selected"
+        content: "{{ scan.stdout_lines | join(',') }}"
+        mode: '0644'
+      when: scan.stdout_lines | length > 0
+      register: saved
+    - debug: {msg: preview-skipped}
+      when: saved is skipped
+    - debug: {msg: names-written}
+      when: saved.changed

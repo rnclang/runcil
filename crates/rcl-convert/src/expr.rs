@@ -1435,10 +1435,17 @@ impl Play<'_> {
             }
         };
         let field = |field: &str, ty: Ty, absent: Absent| {
-            Ok(Typed {
+            let value = Typed {
                 absent,
                 ..Typed::new(format!("{code}.{field}"), ty, level::ATOM)
-            })
+            };
+            if !done
+                && kind == Kind::Process
+                && let Some(task) = self.st.registered.get(code)
+            {
+                return Ok(task.command_field(field, value));
+            }
+            Ok(value)
         };
         let state = |field: &str| Ok(Typed::new(format!("{code}.{field}"), Ty::Bool, level::ATOM));
         match (kind, name) {
