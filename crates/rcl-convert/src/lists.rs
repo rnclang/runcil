@@ -3,7 +3,7 @@
 
 use crate::jinja::{Args, Expr, Op};
 use crate::play::{Play, Reason};
-use crate::typed::{Absent, Field, Ty, Typed, level};
+use crate::typed::{Absent, Field, Given, Ty, Typed, level};
 
 /// The name of an element in the expressions for it. No playbook can have it.
 pub(crate) const ELEMENT: &str = "the element";
@@ -93,6 +93,7 @@ impl Play<'_> {
                 let code = format!("[{} for {name} in {}]", body.code, list.at(level::OR));
                 Ok(Typed {
                     secret: list.secret || body.secret,
+                    given: Given::list([&body.given]),
                     ..Typed::new(code, Ty::List(Box::new(body.ty)), level::ATOM)
                 })
             }

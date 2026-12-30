@@ -9704,6 +9704,28 @@ fn command_arguments_can_come_from_a_list_expression() {
 }
 
 #[test]
+fn computed_argv_keeps_known_expansions_through_list_expressions() {
+    for (i, (value, extra)) in [
+        ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),
+        ("['printf', '%s', '$HOME'] | map('trim') | list", ""),
+        ("['printf', '  ~/child '] | map('trim') | list", ""),
+        ("['printf', 'x/$' ~ item]", "      loop: ['HOME', 'USER']\n"),
+        ("['printf', word ~ '/child']", "      vars: {word: '~'}\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n{extra}"
+        );
+        let (dir, status, _, report) = convert_text(&format!("argv-expanded-{i}"), &play);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
 fn computed_argv_does_not_expose_a_hidden_result() {
     let source = r#"- hosts: all
   tasks:
