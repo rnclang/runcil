@@ -299,6 +299,36 @@ reported, because a run shows the option. That holds for the `line` of
 `lineinfile` and the `block` of `blockinfile`: write such a file as a whole,
 with `copy` or `template`.
 
+#### SOPS files
+
+For one play, the first pre-task can be `community.sops.load_vars` with
+only a literal `file` relative to the playbook. Convert the playbook on
+its own. The converter reads the public field names from a SOPS YAML file.
+It never calls SOPS, verifies the MAC, or writes the encrypted values into
+the program. The caller must supply the corresponding authenticated values
+from a trusted source at run time.
+
+An encrypted string such as `registry_token` becomes a required secret of
+the same name. To provide it from a protected file, pass
+`--secret-file registry_token=/run/secrets/registry_token` when running the
+program. The generated source lists the original field path beside each
+secret. Keep filenames, keys and record labels public.
+
+A dictionary of records with encrypted string fields can feed a `copy`
+loop over `{{ agents | dict2items }}`. Use `{{ item.key }}` as the public
+label and a single field such as `{{ item.value.client }}` as the entire
+`content`. The converter preserves the order of the records. For the label
+`north`, supply `sops_agents_north_client`. A period in a label becomes
+`_dot_` and a hyphen becomes `_dash_`. The converter rejects collisions.
+A label can contain ASCII letters, digits, periods, underscores and hyphens.
+
+Convert again when the set or order of records changes. Changing a value
+only requires a new input. The converter reports mixed plaintext, alternate
+paths under `vars/`, links, parent paths, a conflicting name in `vars_files`, a conditional load,
+a registered loop result or a loop of more than 32 records. A file must
+contain a SOPS metadata block with an encrypted MAC. The structural check
+does not establish that the ciphertext can be decrypted.
+
 ### Values in commands
 
 `command.argv` takes a list. A template can give the whole list, as in

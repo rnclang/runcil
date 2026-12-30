@@ -243,7 +243,7 @@ impl Reading<'_> {
     fn read(&mut self, path: &Path, text: &str) -> Result<(), Error> {
         let real = disk::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.open.push(real);
-        let book = Playbook::read(self.project, path, text)?;
+        let book = Playbook::read(self.project, path, text, self.books.is_empty())?;
         let index = self.books.len();
         let entries = book.plays.clone();
         let shown = book.shown.clone();

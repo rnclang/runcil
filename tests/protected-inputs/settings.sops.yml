@@ -1,0 +1,12 @@
+# A structural fixture only. It has no valid ciphertext or decryption key.
+agents:
+  south:
+    client: ENC[AES256_GCM,data:EXCLUDEAA,iv:unused,tag:unused,type:str]
+    issuer: ENC[AES256_GCM,data:EXCLUDEAB,iv:unused,tag:unused,type:str]
+  north:
+    client: ENC[AES256_GCM,data:EXCLUDEBA,iv:unused,tag:unused,type:str]
+    issuer: ENC[AES256_GCM,data:EXCLUDEBB,iv:unused,tag:unused,type:str]
+registry_token: ENC[AES256_GCM,data:EXCLUDECC,iv:unused,tag:unused,type:str]
+sops:
+  version: 3.9.4
+  mac: ENC[AES256_GCM,data:EXCLUDEDD,iv:unused,tag:unused,type:str]

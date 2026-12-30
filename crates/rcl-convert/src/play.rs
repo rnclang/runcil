@@ -1128,6 +1128,25 @@ impl<'a> Play<'a> {
     pub(crate) fn var(&mut self, name: &str) -> Result<Option<Found>, Reason> {
         self.read_early(name);
         let found = self.lookup(name);
+        if let Some(inputs) = self.project.sops.borrow().as_ref() {
+            if inputs.group(name) {
+                return Err(format!(
+                    "the encrypted dictionary {name} needs a copy loop over its public keys"
+                ));
+            }
+            if inputs.sources.contains_key(name)
+                && !matches!(
+                    &found,
+                    None | Some(Found::Bound(Binding {
+                        secret: true,
+                        fact: false,
+                        ..
+                    }))
+                )
+            {
+                return Err(format!("the protected input {name} has another definition"));
+            }
+        }
         let own = match &found {
             Some(Found::Bound(b)) => b.fact,
             found => found.is_some(),
@@ -2979,6 +2998,20 @@ impl<'a> Play<'a> {
             steps.extend(list);
         }
         let handlers = self.file_handlers();
+        if let Some(inputs) = self.project.sops.borrow().as_ref() {
+            if self
+                .st
+                .takes
+                .iter()
+                .any(|t| inputs.sources.contains_key(&t.name))
+            {
+                self.note(inputs.line, "supply the SOPS fields as secret inputs at run time. Runcil does not decrypt the file".into());
+            } else {
+                let reason =
+                    "the play loads encrypted variables but uses no protected input".to_owned();
+                steps.insert(start, self.not_converted(node, node.line + 1, reason));
+            }
+        }
         self.finish(&mut file, steps, start, handlers);
         Some(file)
     }
