@@ -1,0 +1,4 @@
+1 fails Fetch a file with the wrong digest
+1 calls GET 1
+2 fails Fetch a file with the wrong digest
+2 calls GET 1

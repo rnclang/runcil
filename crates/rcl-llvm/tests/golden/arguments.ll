@@ -185,7 +185,7 @@ declare void @rcl_v_unknown(ptr)
 @s.6 = private unnamed_addr constant [2 x i8] c"80"
 @s.7 = private unnamed_addr constant [4 x i8] c"text"
 @s.8 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.9 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.9 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @fields.4 = private unnamed_addr constant [2 x { ptr, i64 }] [
   { ptr, i64 } { ptr @s.0, i64 4 },

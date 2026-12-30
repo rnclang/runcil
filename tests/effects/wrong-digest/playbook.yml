@@ -1,0 +1,13 @@
+- name: Reject a broken release
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Fetch a file with the wrong digest
+      ansible.builtin.get_url:
+        url: http://127.0.0.1:8080/program
+        dest: /srv/rejected-file
+        mode: "{{ item.mode }}"
+        checksum: "sha256:{{ item.digest }}"
+      loop:
+        - mode: "0755"
+          digest: ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b

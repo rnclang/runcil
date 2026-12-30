@@ -1,0 +1,27 @@
+- hosts: localhost
+  name: Match a release against a list
+  connection: local
+  gather_facts: false
+  vars:
+    choices:
+      - stable
+      - canary
+      - 'a,b'
+      - "O'Brien"
+      - 'a"b'
+      - 'a''"b'
+      - 'end\'
+      - "two\nlines"
+      - 'é'
+      - '$5'
+      - ''
+  tasks:
+    - name: Validate the release
+      assert:
+        that: channel in choices
+        fail_msg: "Unknown {{ channel }}. Expected one of {{ choices }}."
+    - name: Record the selected release
+      copy:
+        dest: "{{ out }}/marker"
+        content: "{{ channel }}\n"
+        mode: '0640'

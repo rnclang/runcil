@@ -2752,6 +2752,56 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "only an assertion message shows the strings in a list",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {choices: [stable, canary], numbers: [1, 2]}
+  tasks:
+    - assert: {that: channel in choices, fail_msg: "Try {{ choices }}."}
+    - assert: {that: channel in choices, msg: "Empty {{ [] }}."}
+    - assert: {that: channel in choices, fail_msg: "No {{ numbers }}."}
+    - command: "print {{ choices }}"
+    - copy: {dest: /srv/message, content: "Try {{ choices }}."}
+    - assert: {that: channel in choices, fail_msg: "{{ choices }}"}
+    - assert: {that: channel in choices, fail_msg: [one, two]}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "fail \"Try ",
+            "for choice in choices",
+            "fail \"Empty [].\"",
+            "a.yml:6: not converted:",
+            "a.yml:7: not converted:",
+            "a.yml:8: not converted:",
+            "a.yml:9: not converted:",
+            "a.yml:10: not converted:",
+        ],
+        lacks: &["a.yml:4: not converted:", "a.yml:5: not converted:"],
+    },
+    Row {
+        name: "an assertion cannot print a list made from hidden output",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - command: read-values
+      no_log: true
+      register: result
+    - assert: {that: enabled, fail_msg: "Items {{ result.stdout_lines }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: a secret in a message",
+            "sensitive: true",
+        ],
+        lacks: &["fail \"Items ", "json(choice)", "result_var.lines"],
+    },
+    Row {
         name: "assertions that are reported",
         files: &[(
             "a.yml",
@@ -9339,6 +9389,88 @@ const SECRETS: &[&str] = &[
 
 /// A variable can have the name of any option of a program.
 #[test]
+fn command_arguments_can_come_from_a_list_expression() {
+    let source = r#"- hosts: all
+  vars:
+    directory: /srv/my app
+    flags: true
+    extras: ["--color", "blue green"]
+  tasks:
+    - command:
+        argv: "{{ [directory ~ '/worker', '', 'two words'] + (extras if flags else []) }}"
+    - command:
+        argv: "{{ ['worker', 'it is fine'] }}"
+"#;
+    let (dir, status, scenario, report) = convert_text("argv-list", source);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        r#"exec concat("#,
+        r#""", "two words""#,
+        r#"["worker", "it is fine"]"#,
+    ] {
+        assert!(scenario.contains(expected), "{scenario}");
+    }
+    let (status, message) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{message}\n{scenario}");
+    for (i, value) in [
+        "'run something'",
+        "[]",
+        "[1, 2]",
+        "['run', '$HOME']",
+        "['run'] + (['~/file'] if flags else [])",
+        "['run', 'one'] if flags else ['run', '$HOME']",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n"
+        );
+        let (_, status, _, report) = convert_text(&format!("argv-refuse-{i}"), &play);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
+fn computed_argv_keeps_known_expansions_through_list_expressions() {
+    for (i, (value, extra)) in [
+        ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),
+        ("['printf', '%s', '$HOME'] | map('trim') | list", ""),
+        ("['printf', '  ~/child '] | map('trim') | list", ""),
+        ("['printf', 'x/$' ~ item]", "      loop: ['HOME', 'USER']\n"),
+        ("['printf', word ~ '/child']", "      vars: {word: '~'}\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - command:\n        argv: \"{{{{ {value} }}}}\"\n{extra}"
+        );
+        let (dir, status, _, report) = convert_text(&format!("argv-expanded-{i}"), &play);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{value}\n{report}");
+        assert!(report.contains("not converted:"), "{value}\n{report}");
+    }
+}
+
+#[test]
+fn computed_argv_does_not_expose_a_hidden_result() {
+    let source = r#"- hosts: all
+  tasks:
+    - command: first
+      register: hidden
+      no_log: true
+    - command:
+        argv: "{{ ['second'] + [hidden.stdout] }}"
+"#;
+    let (_, status, scenario, report) = convert_text("argv-hidden", source);
+    assert_eq!(status, 1, "{report}");
+    assert!(report.contains("a secret in a command"), "{report}");
+    assert!(!scenario.contains("exec concat("), "{scenario}");
+}
+
+#[test]
 fn a_parameter_has_no_option_of_the_tool() {
     let names = rcl_check::PROGRAM_OPTIONS
         .iter()
@@ -9353,6 +9485,78 @@ fn a_parameter_has_no_option_of_the_tool() {
     let (status, text) = runcil(&dir.join("out"), &["check", "a.rcl"]);
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(status, 0, "{text}\n{scenario}");
+}
+
+#[test]
+fn a_task_can_choose_its_sudo_user_from_a_text_parameter() {
+    let source = r#"- command: echo first
+  become: true
+  become_user: "{{ worker_account }}"
+- command: echo second
+  become: true
+  become_user: "{{worker_account}}"
+- command: echo literal
+  become: true
+  become_user: worker_account
+- command: echo disabled
+  become: false
+  become_user: "{{ ignored }}"
+"#;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("user-param-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/tools");
+    for folder in ["tasks", "defaults"] {
+        fs::create_dir_all(role.join(folder)).unwrap();
+    }
+    fs::write(role.join("tasks/main.yml"), source).unwrap();
+    fs::write(role.join("defaults/main.yml"), "worker_account: runner\n").unwrap();
+    fs::write(dir.join("a.yml"), "- hosts: all\n  roles: [tools]\n").unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let scenario = fs::read_to_string(dir.join("out/roles/tools/tools.rcl")).unwrap();
+    assert_eq!(scenario.matches(": sudo:").count(), 2, "{scenario}");
+    assert_eq!(
+        scenario.matches("user: worker_account\n").count(),
+        1,
+        "{scenario}"
+    );
+    assert!(scenario.contains("user: \"worker_account\""), "{scenario}");
+    assert!(!scenario.contains("ignored"), "{scenario}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, output) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{output}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sudo_user_cannot_read_unknown_nontext_or_hidden_task_data() {
+    let source = r#"- hosts: all
+  vars:
+    workers: [one, two]
+  tasks:
+    - command: echo hidden_value
+      no_log: true
+      register: result
+    - command: echo visible
+      become: true
+      become_user: "{{ USER }}"
+"#;
+    for name in [
+        "workers",
+        "missing",
+        "result.stdout",
+        "result",
+        "workers | first",
+    ] {
+        let (dir, status, scenario, report) =
+            convert_text("user-missing", &source.replace("USER", name));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{report}");
+        assert!(!scenario.contains(": sudo:"), "{scenario}");
+        assert!(!report.contains("hidden_value"), "{report}");
+    }
 }
 
 #[test]
@@ -9389,6 +9593,123 @@ fn a_secret_stands_only_where_a_run_protects_it() {
     }
     let _ = fs::remove_dir_all(&dir);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn play_variable_files_are_inputs_of_the_selected_project() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("play-settings-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    let entry = "project/plays/site.yml";
+    let play = |files: &str| {
+        put(
+            entry,
+            &format!(
+                "- hosts: localhost\n  gather_facts: false\n  vars: {{label: inline-value}}\n  vars_files: {files}\n  tasks:\n    - debug: {{msg: '{{{{ label }}}}'}}\n"
+            ),
+        );
+    };
+    let check = ["check", "--os", "linux", "--project-root", "project", entry];
+    let convert = |output: &str| {
+        let (status, log) = runcil(
+            &dir,
+            &["convert", "--project-root", "project", entry, "-o", output],
+        );
+        let text = fs::read_to_string(dir.join(output).join("site.rcl")).unwrap();
+        (status, log, text)
+    };
+    put("project/plays/base.yml", "label: first-value\n");
+    put("project/data/options.yaml", "label: second-value\n");
+    play("base.yml");
+    assert_eq!(runcil(&dir, &["check", "--os", "linux", entry]).0, 0);
+    let (status, log, source) = convert("single");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("first-value") && !source.contains("inline-value"),
+        "{source}"
+    );
+    play("[base.yml, ../data/options.yaml]");
+    assert_ne!(runcil(&dir, &["convert", entry, "-o", "narrow"]).0, 0);
+    assert_eq!(runcil(&dir, &check).0, 0);
+    let (status, log, source) = convert("ordered");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("second-value") && !source.contains("first-value"),
+        "{source}"
+    );
+    put("project/data/options.yaml", "label: third-value\n");
+    let (status, log, source) = convert("updated");
+    assert_eq!(status, 0, "{log}");
+    assert!(
+        source.contains("third-value") && !source.contains("second-value"),
+        "{source}"
+    );
+    put("project/data/options.yaml", "label: [\n");
+    assert_ne!(runcil(&dir, &check).0, 0);
+    assert_eq!(
+        runcil(&dir, &["check", "--os", "linux", "ordered/site.rcl"]).0,
+        0
+    );
+
+    put("foreign.yml", "label: outside-value\n");
+    put("project/data/example.json", r#"{"label":"from-json"}"#);
+    play("../data/example.json");
+    let (status, log, source) = convert("json");
+    assert_eq!(status, 0, "{log}");
+    assert!(source.contains("from-json"), "{source}");
+    put("project/data/example.txt", "label: outside-value\n");
+    std::os::unix::fs::symlink("../data", dir.join("project/plays/link")).unwrap();
+    std::os::unix::fs::symlink("base.yml", dir.join("project/plays/link.yml")).unwrap();
+    for (i, path) in [
+        "missing.yml",
+        "../../foreign.yml",
+        "../data/example.txt",
+        "link.yml",
+        "link/example.json",
+        "'{{ path }}'",
+        "[[missing.yml, base.yml]]",
+        &dir.join("project/plays/base.yml").display().to_string(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        play(path);
+        let (status, log, source) = convert(&format!("path-{i}"));
+        assert_eq!(status, 1, "{path}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(!format!("{log}{source}").contains("outside-value"));
+        assert_ne!(runcil(&dir, &check).0, 0, "{path}");
+    }
+
+    play("[base.yml, ../data/options.yaml]");
+    for (i, data) in [
+        "label: [",
+        "- not-a-map",
+        "bad-key: sensitive-marker",
+        "label: a\nlabel: b",
+        "label: !vault sensitive-marker",
+        "label: '$ANSIBLE_VAULT;1.1;AES256 sensitive-marker'",
+        "label: {x: 'ENC[sensitive-marker]'}",
+        "label: sensitive-marker\nsops: {}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put("project/data/options.yaml", data);
+        let (status, log, source) = convert(&format!("bad-{i}"));
+        assert_eq!(status, 1, "case {i}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(!source.contains("first-value"));
+        let (status, diagnostic) = runcil(&dir, &check);
+        assert_ne!(status, 0, "case {i}");
+        assert!(!format!("{log}{source}{diagnostic}").contains("sensitive-marker"));
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -9514,6 +9835,29 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
     assert_ne!(diagnostic.0, 0);
     assert!(!diagnostic.1.contains("from-elsewhere"));
     fs::remove_dir_all(&dir).expect("remove test directory");
+}
+
+#[test]
+fn a_decoded_guard_does_not_expose_a_hidden_result() {
+    for (i, guard) in [
+        "doc.flag | default(false)",
+        "not doc.flag",
+        "doc.flag and false",
+        "doc.values[0] or true",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - command: echo marker-sensitive\n      register: probe\n      no_log: true\n    - debug: {{msg: selected}}\n      vars:\n        doc: \"{{{{ probe.stdout | from_json }}}}\"\n      when: {guard}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("decoded-secret-{i}"), &play);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(status, 1, "{guard}: {report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!report.contains("marker-sensitive"));
+        assert!(!scenario.contains("message \"selected\""));
+    }
 }
 
 #[test]
@@ -10081,6 +10425,60 @@ fn many_path_choices_still_expose_relative_names() {
 }
 
 #[test]
+fn stat_reads_linux_fields_only_for_the_requested_result() {
+    for (i, (test, ok, linux)) in [
+        ("probe.stat.issock | default(false)", true, true),
+        ("probe.stat.exists and probe.stat.uid == 12", true, true),
+        (
+            "probe.stat.issock and probe.stat.gid == 15 and probe.stat.mode == '0660'",
+            true,
+            true,
+        ),
+        (
+            "probe.stat.exists and probe.stat.mode == '0600'",
+            true,
+            false,
+        ),
+        ("probe.stat.exists and probe.stat.isdir", true, false),
+        ("probe.stat.uid == 12", false, true),
+        ("probe.stat.gid == 12", false, true),
+        ("probe.stat.checksum == '1234'", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - stat: {{ path: /srv/first }}
+      register: other
+    - stat: {{ path: /srv/second }}
+      register: probe
+    - assert:
+        that:
+          - other.stat.exists
+          - {test}
+"#
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("linux-stat-{i}"), &play);
+        assert_eq!(code, if ok { 0 } else { 1 }, "{test}: {report}");
+        assert_eq!(
+            scenario.matches("exec.read").count(),
+            usize::from(linux),
+            "{scenario}"
+        );
+        if linux {
+            assert!(scenario.contains("probe.output.path"), "{scenario}");
+            assert!(report.contains("GNU stat"), "{report}");
+        }
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{test}: {log}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn the_values_of_a_role_map_can_be_records() {
     for (i, keyword) in ["loop: '{{ apps | dict2items }}'", "with_dict: '{{ apps }}'"]
         .iter()
@@ -10315,6 +10713,103 @@ fn two_loop_keywords_do_not_discard_an_input() {
 }
 
 #[test]
+fn deb822_entries_preserve_fields_and_report_unsafe_inputs() {
+    let source = r#"- hosts: all
+  tasks:
+    - deb822_repository:
+        name: app-stable
+        types: [deb, deb-src]
+        enabled: true
+        uris: https://example.org/debian
+        suites: [stable, testing]
+        components: [main, contrib]
+        architectures: [amd64, arm64]
+        signed_by: /etc/apt/keyrings/vendor.gpg
+"#;
+    let (dir, status, scenario, report) = convert_text("sources", source);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        "/etc/apt/sources.list.d/app-stable.sources",
+        "Types: deb deb-src",
+        "Enabled: yes",
+        "Suites: stable testing",
+        "Components: main contrib",
+        "Signed-By: /etc/apt/keyrings/vendor.gpg",
+        "Architectures: amd64 arm64",
+        "X-Repolib-Name: app-stable",
+        "mode: 0o644",
+    ] {
+        assert!(scenario.contains(expected), "{expected}\n{scenario}");
+    }
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, output) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{output}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    for (from, to) in [
+        ("app-stable", "../outside"),
+        ("app-stable", r#""{{ name }}""#),
+        ("[stable, testing]", r#""stable\nTrusted: yes""#),
+        ("[stable, testing]", r#""{{ suite }}""#),
+        ("[deb, deb-src]", "other"),
+        ("[main, contrib]", "[]"),
+        ("enabled: true", "state: absent"),
+        ("enabled: true", "trusted: true"),
+        ("/etc/apt/keyrings/vendor.gpg", "https://example.org/key"),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('file', '../vendor.asc') }}""#,
+        ),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('file', 'missing.asc') }}""#,
+        ),
+        (
+            "/etc/apt/keyrings/vendor.gpg",
+            r#""{{ lookup('other', 'vendor.asc') }}""#,
+        ),
+    ] {
+        let (dir, status, _, report) = convert_text("source-gap", &source.replace(from, to));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{to}\n{report}");
+        assert!(report.contains("not converted:"), "{to}\n{report}");
+    }
+}
+
+#[test]
+fn deb822_file_lookup_never_copies_an_unrecognized_file() {
+    let source = r#"- hosts: all
+  tasks:
+    - deb822_repository:
+        name: test
+        uris: https://example.org/stable
+        suites: ./
+        signed_by: "{{ lookup('file', 'source.asc') }}"
+"#;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("deb822-key-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("files")).unwrap();
+    fs::write(dir.join("a.yml"), source).unwrap();
+    for (i, body) in [
+        "not_for_output",
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\nnot_for_output",
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n-----BEGIN OTHER-----\nnot_for_output\n-----END OTHER-----\n-----END PGP PUBLIC KEY BLOCK-----",
+    ].iter().enumerate() {
+        fs::write(dir.join("files/source.asc"), body).unwrap();
+        let out = format!("out{i}");
+        let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", &out]);
+        assert_eq!(status, 1, "{report}");
+        assert!(!report.contains("not_for_output"), "{report}");
+        let files = dir.join(out);
+        let scenario = fs::read_to_string(files.join("a.rcl")).unwrap();
+        assert!(!scenario.contains("not_for_output"));
+        assert!(!files.join("files/source.asc").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn expressions_have_the_forms_of_the_documentation() {
     let mut play = PLAY.to_owned();
     for (from, _) in TEXTS {
@@ -10365,6 +10860,47 @@ fn expressions_have_the_forms_of_the_documentation() {
 /// A string of YAML in double quotes.
 fn yaml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[test]
+fn setting_only_the_python_interpreter_writes_no_empty_block() {
+    let source = r#"- hosts: all
+  tasks:
+    - name: Choose an interpreter
+      set_fact:
+        ansible_python_interpreter: /usr/bin/python3
+"#;
+    let more = format!("{source}    - command: echo ready\n");
+    let mixed = format!("{source}        label: blue\n    - command: echo {{{{ label }}}}\n");
+    let unsupported = format!("{source}    - unknown_module: x\n");
+    for (i, (play, blocks, expected)) in [
+        (source, 0, 0),
+        (more.as_str(), 0, 0),
+        (mixed.as_str(), 1, 0),
+        (unsupported.as_str(), 0, 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (dir, status, scenario, report) = convert_text(&format!("interpreter-{i}"), play);
+        assert_eq!(status, *expected, "{report}");
+        assert_eq!(scenario.matches("values:\n").count(), *blocks, "{scenario}");
+        assert!(!scenario.contains("/usr/bin/python3"), "{scenario}");
+        if *blocks != 0 {
+            assert!(
+                scenario.contains("blue") && scenario.contains("label"),
+                "{scenario}"
+            );
+        }
+        if *expected == 1 {
+            assert!(report.contains("unknown_module"), "{report}");
+        }
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, if *expected == 0 { 0 } else { 3 }, "{report}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -10457,6 +10993,128 @@ fn inventory_references_use_each_hosts_final_values() {
 }
 
 #[test]
+fn download_fields_are_checked_for_the_entire_loop() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/effects/release-files/roles/release");
+    let values = fs::read_to_string(source.join("vars/main.yml")).unwrap();
+    let tasks = fs::read_to_string(source.join("tasks/main.yml")).unwrap();
+    let no_digest = tasks
+        .lines()
+        .filter(|s| !s.contains("checksum:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let digest = values
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .strip_prefix("digest: ")
+        .unwrap();
+    let no_mode = tasks
+        .lines()
+        .filter(|s| !s.contains("mode:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (i, (defaults, fields, actions, ok)) in [
+        (
+            false,
+            values.replace(digest, &digest.to_ascii_uppercase()),
+            tasks.clone(),
+            true,
+        ),
+        (
+            false,
+            values.replace("0755", "0640"),
+            no_digest.clone(),
+            true,
+        ),
+        (false, values.clone(), no_mode.clone(), true),
+        (false, values.replace("0755", "0789"), tasks.clone(), false),
+        (false, values.replace("0755", "4755"), tasks.clone(), false),
+        (
+            false,
+            values.replace("    mode: \"0755\"", ""),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace("0755", "{{ chosen }}"),
+            no_digest.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, &"x".repeat(64)),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, &digest[1..]),
+            tasks.clone(),
+            false,
+        ),
+        (
+            false,
+            values.replace(digest, "'{{ chosen }}'"),
+            no_mode.clone(),
+            false,
+        ),
+        (
+            false,
+            values.clone(),
+            tasks.replace("sha256:", "sha1:"),
+            false,
+        ),
+        (
+            false,
+            values.clone(),
+            tasks.replace("artifact.digest", "artifact.digest | upper"),
+            false,
+        ),
+        (true, values.clone(), no_digest, false),
+        (true, values.clone(), no_mode, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("download-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vars = dir.join(if defaults {
+            "download/defaults"
+        } else {
+            "download/vars"
+        });
+        fs::create_dir_all(&vars).unwrap();
+        fs::create_dir_all(dir.join("download/tasks")).unwrap();
+        fs::write(vars.join("main.yml"), fields).unwrap();
+        fs::write(dir.join("download/tasks/main.yml"), &actions).unwrap();
+        let (code, report) = runcil(&dir, &["convert", "download", "-o", "out"]);
+        assert_eq!(code, if ok { 0 } else { 1 }, "case {i}: {report}");
+        let result = fs::read_to_string(dir.join("out/download.rcl")).unwrap();
+        if ok {
+            assert_eq!(
+                result.contains("[artifact.mode]"),
+                actions.contains("mode:"),
+                "{result}"
+            );
+            assert_eq!(
+                result.contains("sha256: lower(artifact.digest)"),
+                actions.contains("checksum:"),
+                "{result}"
+            );
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/download.rcl"]);
+            assert_eq!(code, 0, "case {i}: {log}\n{result}");
+        } else {
+            assert!(report.contains("not converted:"), "case {i}: {report}");
+            assert!(!result.contains("net.download "), "case {i}: {result}");
+        }
+    }
+}
+
+#[test]
 fn inventory_references_do_not_expand_unknown_or_secret_values() {
     let (status, output, report) = converted_inventory(
         "unresolved",
@@ -10508,6 +11166,122 @@ fn inventory_references_do_not_expand_unknown_or_secret_values() {
 }
 
 #[test]
+fn literal_words_do_not_defer_role_variables() {
+    for (i, (vars, tasks, expected)) in [
+        (
+            "chosen: \"{{ 'probe.txt' }}\"\n",
+            "- copy: {src: '{{ chosen }}', dest: /srv/sample}\n",
+            r#"content: @embed("./files/probe.txt")"#,
+        ),
+        (
+            "suffix: ok\nlabel: 'probe={{ suffix }}'\n",
+            "- include_vars: site.yml\n- debug: {msg: '{{ copied }}'}\n",
+            "copied: label",
+        ),
+        (
+            "files: {probe: probe.txt}\nchosen: '{{ files.probe }}'\n",
+            "- copy: {src: '{{ chosen }}', dest: /srv/sample}\n",
+            r#"content: @embed("./files/probe.txt")"#,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("role-words-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for kind in ["tasks", "vars", "files"] {
+            fs::create_dir_all(dir.join("show").join(kind)).unwrap();
+        }
+        fs::write(dir.join("show/files/probe.txt"), "sample literal\n").unwrap();
+        fs::write(dir.join("show/vars/main.yml"), vars).unwrap();
+        fs::write(dir.join("show/vars/site.yml"), "copied: '{{ label }}'\n").unwrap();
+        let prep = "- command: printf blue\n  register: probe\n  changed_when: false\n";
+        fs::write(dir.join("show/tasks/main.yml"), format!("{prep}{tasks}")).unwrap();
+        let (status, report) = runcil(&dir, &["convert", "show", "-o", "out"]);
+        assert_eq!(status, 0, "{i}: {report}");
+        let result = fs::read_to_string(dir.join("out/show.rcl")).unwrap();
+        assert!(result.contains(expected), "{result}");
+        if i != 1 {
+            assert_eq!(
+                fs::read_to_string(dir.join("out/files/probe.txt")).unwrap(),
+                "sample literal\n"
+            );
+        }
+        assert!(!result.contains("param copied:"), "{result}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/show.rcl"]);
+        assert_eq!(code, 0, "{log}\n{result}");
+    }
+}
+
+#[test]
+fn a_role_reads_registered_values_in_task_order() {
+    for (i, (before, order)) in [
+        (
+            false,
+            "label: 'value={{ text }}'\ntext: '{{ reading.stdout }}'\n",
+        ),
+        (
+            false,
+            "text: '{{ reading.stdout }}'\nlabel: 'value={{ text }}'\n",
+        ),
+        (
+            true,
+            "text: '{{ reading.stdout }}'\nlabel: 'value={{ text }}'\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("later-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("show/tasks")).unwrap();
+        fs::create_dir_all(dir.join("show/vars")).unwrap();
+        fs::write(dir.join("show/vars/main.yml"), order).unwrap();
+        let initial = if *before {
+            "- debug: {msg: '{{ label }}'}\n"
+        } else {
+            ""
+        };
+        let tasks = r#"- command: printf amber
+  register: reading
+  changed_when: false
+- debug: {msg: '{{ label }}:{{ suffix }}'}
+- command: printf green
+  register: reading
+  changed_when: false
+- debug: {msg: '{{ label }}:{{ suffix }}'}
+"#;
+        fs::write(dir.join("show/tasks/main.yml"), format!("{initial}{tasks}")).unwrap();
+        let (status, report) = runcil(&dir, &["convert", "show", "-o", "out"]);
+        assert_eq!(status, 0, "{report}");
+        let result = fs::read_to_string(dir.join("out/show.rcl")).unwrap();
+        assert_eq!(result.contains("param reading:"), *before, "{result}");
+        assert_eq!(result.matches("param suffix:").count(), 1, "{result}");
+        let messages: Vec<_> = result
+            .lines()
+            .filter(|line| line.starts_with("message "))
+            .collect();
+        let expected = if *before {
+            vec![
+                r#"message "value=$(reading.stdout)""#,
+                r#"message "value=$(reading_2.text):$suffix""#,
+                r#"message "value=$(reading_3.text):$suffix""#,
+            ]
+        } else {
+            vec![
+                r#"message "value=$(reading.text):$suffix""#,
+                r#"message "value=$(reading_2.text):$suffix""#,
+            ]
+        };
+        assert_eq!(messages, expected, "{result}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/show.rcl"]);
+        assert_eq!(code, 0, "{log}\n{result}");
+    }
+}
+
+#[test]
 fn inventory_references_in_an_address_never_guess_a_destination() {
     let (status, output, report) = converted_inventory(
         "addresses",
@@ -10553,6 +11327,55 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
         assert!(host.contains(&format!("address: {address}")), "{output}");
     }
     assert!(!output.contains("encrypted_payload"), "{output}");
+}
+
+#[test]
+fn searches_preserve_flags_and_required_captures() {
+    for (i, (expr, expected)) in [
+        (
+            "v is search('(?i)^title$', multiline=true, ignorecase=true)",
+            Some("(?im)^title$"),
+        ),
+        (
+            "v is regex('(?m)^title$', multiline=true)",
+            Some("(?m)^title$"),
+        ),
+        ("v is search('end$', multiline=false)", Some("end$")),
+        (
+            r"((v | regex_search('([a-z]+)-([0-9]+)', '\2')) or ['missing'])[0]",
+            Some("regex.find("),
+        ),
+        (r"((v | regex_search('(abc)', '\2')) or ['x'])[0]", None),
+        (r"((v | regex_search('(abc)', '\0')) or ['x'])[0]", None),
+        (r"((v | regex_search('(abc)?x', '\1')) or ['x'])[0]", None),
+        (r"((v | regex_search('abc|(xyz)', '\1')) or ['x'])[0]", None),
+        (r"((v | regex_search('(xy)', '\1')) or [true])[0]", None),
+        ("v is match('^x', multiline=true)", None),
+        ("v is regex('^x', multiline=choice)", None),
+        ("v is search('(?=x)', multiline=true)", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  vars: {{v: test}}\n  tasks:\n    - debug:\n        msg: >-\n          {{{{ {expr} }}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("search-{i}"), &play);
+        if let Some(needle) = expected {
+            assert_eq!(status, 0, "{expr}\n{report}\n{scenario}");
+            assert!(scenario.contains(needle), "{expr}\n{scenario}");
+            if expr.contains("multiline=true") {
+                assert!(!report.contains("$ in a pattern"), "{report}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+            assert_eq!(code, 0, "{expr}\n{log}");
+        } else {
+            assert_eq!(status, 1, "{expr}\n{report}\n{scenario}");
+            assert!(report.contains("not converted:"), "{report}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(code, 0, "{expr}\n{log}\n{scenario}");
+    }
 }
 
 #[test]

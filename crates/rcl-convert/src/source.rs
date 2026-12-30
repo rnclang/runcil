@@ -208,7 +208,7 @@ pub struct File {
     pub embeds: Vec<String>,
     /// Templates.
     pub templates: Vec<Template>,
-    /// Sessions of `sudo` as another user: the name and the user.
+    /// Sessions of `sudo` as another user: the name and the expression for the user.
     pub sessions: Vec<(String, String)>,
     /// Handlers.
     pub handlers: Vec<Handler>,
@@ -485,7 +485,7 @@ impl File {
             self.mark(&mut s, 0, "");
             s.push_str("sessions:\n");
             for (name, user) in &self.sessions {
-                let _ = writeln!(s, "    {name}: sudo:\n        user: {}", string(user));
+                let _ = writeln!(s, "    {name}: sudo:\n        user: {user}");
             }
             sections.push(s);
         }

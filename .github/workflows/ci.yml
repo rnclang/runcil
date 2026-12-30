@@ -44,6 +44,11 @@ jobs:
       - name: Verify spec.lock against the archive of its commit
         run: cargo xtask spec check
 
+      - name: Test the Linux deployment checks
+        run: |
+          python3 -B tests/deployments/test_check.py
+          python3 -B tests/deployments/check.py
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -63,6 +68,9 @@ jobs:
           --skip sources::
           --skip streams::
           --skip no_output_of_a_program_shows_a_secret
+
+      - name: Test the release case checks
+        run: python3 tests/coverage/test_check.py
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
@@ -265,6 +273,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/packages.sh "$PWD/target/debug/runcil"
 
+      - name: Check guards on decoded data in playbooks and exported scenarios
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-decoded.sh "$PWD/target/debug/runcil"
+
       - name: Run a program that was built before
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
@@ -296,6 +309,16 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check failure messages with lists in both forms of a playbook
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          python3 -B tests/check-assert-choices.py "$PWD/target/debug/runcil"
+
+      - name: Check the task user without changing privileges
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-task-user.sh "$PWD/target/debug/runcil"
 
       - name: Run converted playbooks in containers
         if: runner.os == 'Linux'
@@ -581,6 +604,11 @@ jobs:
           test "$(find "$RUNCIL_CACHE/build" -name program | wc -l)" -eq 2
           ./greet-merged --name World > merged.out 2> /dev/null
           cmp run.out merged.out
+
+      - name: Check socket metadata and guard conditions
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-socket.sh "$PWD/target/debug/runcil"
 
       - name: Programs run every kind of step
         run: |

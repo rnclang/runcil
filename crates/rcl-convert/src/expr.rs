@@ -18,6 +18,70 @@ use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
 use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
 
+/// Ansible requires the final result of a task condition to be Boolean.
+/// Jinja's and/or return the selected operand. An intermediate operand
+/// must therefore be Boolean only on a branch that returns it.
+#[derive(Clone, Copy)]
+struct Outcome {
+    when_true: bool,
+    when_false: bool,
+}
+
+impl Outcome {
+    const CONDITION: Self = Self {
+        when_true: true,
+        when_false: true,
+    };
+    const TEST: Self = Self {
+        when_true: false,
+        when_false: false,
+    };
+
+    fn decoded(self, value: Typed) -> Result<Typed, Reason> {
+        if value.secret {
+            return Err("a condition on a protected document is not converted".into());
+        }
+        // A missing field without an explicit default must fail. Use a
+        // string in the conversion so it can never turn into a Boolean.
+        let (raw, present) = match &value.absent {
+            Absent::Never => (value.code.clone(), None),
+            Absent::Skipped(_) => (
+                format!("default({}, \"\")", value.code),
+                Some(format!("{} is present", value.at(level::SUM))),
+            ),
+            _ => (value.clone().present()?.code, None),
+        };
+        let boolean = format!("convert[bool]({raw})");
+        // JSON and YAML under any have exactly these falsy values. Integer
+        // and floating-point zero have distinct dynamic types.
+        let empty = r#"json.decode[list[any]]('[false,null,0,0.0,"",[],{}]')"#;
+        let truth = format!("{raw} not in {empty}");
+        let guarded = |test: String| match &present {
+            Some(p) => format!("{p} and {test}"),
+            None => test,
+        };
+        let (code, prec) = match (self.when_true, self.when_false) {
+            (true, true) => (boolean, level::ATOM),
+            (false, true) => (format!("{} or {boolean}", guarded(truth)), level::OR),
+            (true, false) => (
+                format!(
+                    "not ({}) and {boolean}",
+                    guarded(format!("{raw} in {empty}"))
+                ),
+                level::AND,
+            ),
+            (false, false) => match present {
+                Some(p) => (format!("{truth} if {p} else {boolean}"), level::ELSE),
+                None => (truth, level::TEST),
+            },
+        };
+        Ok(Typed {
+            secret: value.secret,
+            ..Typed::new(code, Ty::Bool, prec)
+        })
+    }
+}
+
 /// The tests that ask how a task ended.
 pub(crate) const OF_RESULTS: [&str; 9] = [
     "changed",
@@ -428,26 +492,45 @@ impl Play<'_> {
         }
     }
 
-    fn and(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
-        let a = self.truth(a, line)?;
-        let b = self.under(&a.yes, |p| p.truth(b, line))?;
-        Ok(both(a, b))
-    }
-
-    fn or(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
-        let a = self.truth(a, line)?;
-        let b = self.under(&a.no, |p| p.truth(b, line))?;
-        Ok(either(a, b))
-    }
-
-    /// The condition that is true where Jinja2 counts the value as true.
+    /// A Jinja test only needs truthiness. A task guard additionally
+    /// checks the type of the operand selected by short-circuit evaluation.
     pub(crate) fn truth(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        self.truth_in(e, line, Outcome::TEST)
+    }
+
+    fn truth_in(&mut self, e: &Expr, line: usize, outcome: Outcome) -> Result<Typed, Reason> {
         match e {
-            Expr::And(a, b) => self.and(a, b, line),
-            Expr::Or(a, b) => self.or(a, b, line),
+            Expr::And(a, b) => {
+                let left = self.truth_in(
+                    a,
+                    line,
+                    Outcome {
+                        when_true: false,
+                        ..outcome
+                    },
+                )?;
+                let right = self.under(&left.yes, |p| p.truth_in(b, line, outcome))?;
+                Ok(both(left, right))
+            }
+            Expr::Or(a, b) => {
+                let left = self.truth_in(
+                    a,
+                    line,
+                    Outcome {
+                        when_false: false,
+                        ..outcome
+                    },
+                )?;
+                let right = self.under(&left.no, |p| p.truth_in(b, line, outcome))?;
+                Ok(either(left, right))
+            }
             _ => {
                 let t = self.expr(e, Some(&Ty::Bool), line)?;
-                self.truth_of(t)
+                if t.ty == Ty::Any {
+                    outcome.decoded(t)
+                } else {
+                    self.truth_of(t)
+                }
             }
         }
     }
@@ -777,16 +860,63 @@ impl Play<'_> {
                 .expr(filled.as_ref().unwrap_or(e), want, line)
                 .map_err(|r| self.about(text, r));
         }
+        self.joined_template(text, &pieces, line, false)
+    }
+
+    /// The mixed text of an assertion can show the choices that a condition
+    /// rejected. A single expression still keeps its original type.
+    pub(crate) fn assertion_message(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
+        if let Some(Scalar::Template(text)) = a.scalar() {
+            let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
+            if pieces.len() > 1 {
+                return self.joined_template(text, &pieces, line, true);
+            }
+        }
+        self.text_of(a, line)
+    }
+
+    fn joined_template(
+        &mut self,
+        text: &str,
+        pieces: &[Piece],
+        line: usize,
+        assertion: bool,
+    ) -> Result<Typed, Reason> {
         let around = std::mem::take(&mut self.st.sensitive);
-        let parts = self
-            .text_parts(&pieces, line)
-            .map_err(|r| self.about(text, r))?;
+        let parts = self.text_parts(pieces, line, assertion);
         let secret = std::mem::replace(&mut self.st.sensitive, around);
         self.st.sensitive |= secret;
         Ok(Typed {
             secret,
-            ..Typed::joined(parts)
+            ..Typed::joined(parts.map_err(|r| self.about(text, r))?)
         })
+    }
+
+    /// A list of strings inside an assertion message. Python prefers single
+    /// quotes unless only a double-quoted string avoids escaping a quote.
+    /// Remove the JSON delimiters before unescaping embedded double quotes
+    /// so that a trailing backslash cannot eat the closing delimiter.
+    fn show_choices(&mut self, value: Typed) -> Result<Typed, Reason> {
+        self.st.sensitive |= value.secret;
+        match &value.ty {
+            Ty::Empty => {
+                value.present()?;
+                return Ok(Typed::text("[]"));
+            }
+            Ty::List(element) if **element == Ty::Str => {}
+            _ => return Ok(value),
+        }
+        let list = value.present()?;
+        let item = self.free_ident("choice");
+        let text = format!(r#"regex.replace(json({item}), '^"|"$', "")"#);
+        let single = format!(r#""'" + replace(replace({text}, "\\\"", "\""), "'", "\\'") + "'""#);
+        let double = format!(r#"contains({item}, "'") and not contains({item}, "\"")"#);
+        let one = format!("json({item}) if {double} else {single}");
+        let code = format!(
+            r#""[" + join([({one}) for {item} in {}], ", ") + "]""#,
+            list.at(level::OR)
+        );
+        Ok(Typed::new(code, Ty::Str, level::SUM))
     }
 
     /// The parts of a text from its pieces.
@@ -794,6 +924,7 @@ impl Play<'_> {
         &mut self,
         pieces: &[Piece],
         line: usize,
+        assertion: bool,
     ) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
         let mut bare = false;
@@ -802,6 +933,11 @@ impl Play<'_> {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.inserted(e, line)?;
+                    let value = if assertion {
+                        self.show_choices(value)?
+                    } else {
+                        value
+                    };
                     // A command line gives its pieces one by one, and it has
                     // rules of its own for quotes.
                     if pieces.len() > 1 {
@@ -905,6 +1041,15 @@ impl Play<'_> {
             ty = ty.closed();
         }
         let secret = values.iter().any(|v| v.secret);
+        // Once a list is built, its individual words lose their parts. Carry
+        // the alternatives supplied by parameters and loops into its element.
+        if ty == Ty::Str {
+            for item in &mut values {
+                if item.parts.is_some() {
+                    item.given.texts = crate::options::shown_texts(item);
+                }
+            }
+        }
         let given = Given::list(values.iter().map(|v| &v.given));
         let long = codes.iter().map(|c| c.len() + 2).sum::<usize>() > 90;
         let several = codes.len() > 1 && matches!(ty, Ty::Record(_));
@@ -1342,6 +1487,9 @@ impl Play<'_> {
             ..exists
         };
         let known = self.is_known(&output);
+        if let Some(value) = self.linux_field(&r.code, name, &exists, known)? {
+            return Ok(value);
+        }
         let kind = match name {
             "exists" => return Ok(if known { Typed::bool(true) } else { exists }),
             "isdir" => "directory",
@@ -1482,6 +1630,9 @@ impl Play<'_> {
     }
 
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        if let Some(value) = self.capture_or(base, index, line)? {
+            return Ok(value);
+        }
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {
             return Ok(t);
@@ -2116,13 +2267,71 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// A capture without a match is None in Ansible. Here the caller
+    /// provides the missing list, so the resulting text has a fixed type.
+    fn capture_or(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        line: usize,
+    ) -> Result<Option<Typed>, Reason> {
+        let Expr::Or(left, right) = base else {
+            return Ok(None);
+        };
+        let Expr::Filter(text, name, args) = left.as_ref() else {
+            return Ok(None);
+        };
+        if name != "regex_search" || !matches!(index, Expr::Int(0)) || !args.named.is_empty() {
+            return Ok(None);
+        }
+        let [pattern, Expr::Str(group)] = args.list.as_slice() else {
+            return Ok(None);
+        };
+        let Expr::List(items) = right.as_ref() else {
+            return Ok(None);
+        };
+        let [Expr::Str(fallback)] = items.as_slice() else {
+            return Ok(None);
+        };
+        let (p, groups) = self.pattern(pattern, line, false)?;
+        let n = group
+            .strip_prefix('\\')
+            .filter(|s| {
+                s.len() <= 2 && !s.starts_with('0') && s.bytes().all(|c| c.is_ascii_digit())
+            })
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n <= groups)
+            .ok_or("regex_search needs a numbered capture in the pattern")?;
+        // Runcil gives an empty string for a group that did not participate.
+        // Python gives None. Do not lose that difference behind a fallback.
+        if ["|", ")?", ")*", "){0"]
+            .iter()
+            .any(|token| p.contains(token))
+        {
+            return Err("regex_search with a capture that can be skipped is not converted".into());
+        }
+        let t = self.string_arg(text, line)?;
+        let missing = format!("{}{}", r#""", "#.repeat(n), source::string(fallback));
+        let code = format!(
+            "(regex.find({}, {}) ?? [{missing}])[{n}]",
+            t.code,
+            source::string(&p)
+        );
+        Ok(Some(Typed::new(code, Ty::Str, level::ATOM)))
+    }
+
     /// A pattern of Python as one of Runcil, and the number of its groups.
-    fn pattern(&mut self, e: &Expr, line: usize) -> Result<(String, usize), Reason> {
+    fn pattern(
+        &mut self,
+        e: &Expr,
+        line: usize,
+        multiline: bool,
+    ) -> Result<(String, usize), Reason> {
         let Expr::Str(s) = e else {
             return Err("a computed regular expression is not converted".into());
         };
         let out = checked_pattern(s)?;
-        if s.replace("\\\\", "").replace("\\$", "").contains('$') {
+        if !multiline && s.replace("\\\\", "").replace("\\$", "").contains('$') {
             self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
         }
         let plain = s.replace("\\\\", "");
@@ -2139,10 +2348,11 @@ impl Play<'_> {
     /// start for `match`.
     fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
         let mut any_case = false;
+        let mut multiline = false;
         for (option, value) in &args.named {
             match (option.as_str(), value) {
                 ("ignorecase", Expr::Bool(on)) => any_case = *on,
-                ("multiline", Expr::Bool(false)) => {}
+                ("multiline", Expr::Bool(on)) if !*on || name != "match" => multiline = *on,
                 _ => return Err(format!("{option} of the test {name} is not converted")),
             }
         }
@@ -2150,7 +2360,7 @@ impl Play<'_> {
             return Err(unknown(format!("the test {name} with these arguments")));
         };
         let t = self.string_arg(a, line)?;
-        let (p, _) = self.pattern(p, line)?;
+        let (p, _) = self.pattern(p, line, multiline)?;
         // Flags stand in front of everything else.
         let own = p.strip_prefix("(?").and_then(|r| r.split_once(')'));
         let own = own.filter(|(f, _)| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic()));
@@ -2160,6 +2370,9 @@ impl Play<'_> {
         }
         if any_case && !flags.contains('i') {
             flags.push('i');
+        }
+        if multiline && !flags.contains('m') {
+            flags.push('m');
         }
         if !flags.is_empty() {
             flags = format!("(?{flags})");
@@ -2675,7 +2888,7 @@ impl Play<'_> {
             }
             ("regex_replace", 1 | 2) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, groups) = self.pattern(&args.list[0], line)?;
+                let (pattern, groups) = self.pattern(&args.list[0], line, false)?;
                 let start = pattern.starts_with('^') && !pattern.contains('|');
                 let ends_empty = !start && crate::modules::found(&pattern, "");
                 let new = match args.list.get(1) {
@@ -2703,7 +2916,7 @@ impl Play<'_> {
             }
             ("regex_search", 1) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, _) = self.pattern(&args.list[0], line)?;
+                let (pattern, _) = self.pattern(&args.list[0], line, false)?;
                 let pattern = source::string(&pattern);
                 if want == Some(&Ty::Bool) {
                     return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);
@@ -3068,7 +3281,11 @@ impl Play<'_> {
                     secret: t.secret || d.secret,
                     given: t.given.clone().or(d.given.clone()),
                     ..Typed::new(
-                        format!("{} ?? {}", t.at(level::OR), d.beside().at(level::ELSE)),
+                        if ty == Ty::Any {
+                            format!("default({}, {})", t.code, d.code)
+                        } else {
+                            format!("{} ?? {}", t.at(level::OR), d.beside().at(level::ELSE))
+                        },
                         ty,
                         level::ELSE,
                     )
@@ -3156,12 +3373,15 @@ impl Play<'_> {
                 Scalar::Bool(b) => Ok(Typed::bool(*b)),
                 Scalar::Str(s) => {
                     let e = jinja::parse(s).map_err(|e| unread(s, &e))?;
-                    self.truth(&e, line).map_err(|r| self.about(s, r))
+                    self.truth_in(&e, line, Outcome::CONDITION)
+                        .map_err(|r| self.about(s, r))
                 }
                 Scalar::Template(t) => {
                     let pieces = jinja::file_pieces(t).map_err(|e| unread(t, &e))?;
                     match pieces.as_slice() {
-                        [Piece::Insert(e)] => self.truth(e, line).map_err(|r| self.about(t, r)),
+                        [Piece::Insert(e)] => self
+                            .truth_in(e, line, Outcome::CONDITION)
+                            .map_err(|r| self.about(t, r)),
                         _ => Err(format!(
                             "the condition {t:?} has marks of Jinja2 inside an expression: write the expression without them"
                         )),
@@ -3412,7 +3632,8 @@ pub(crate) fn both(a: Typed, b: Typed) -> Typed {
         return a;
     }
     let code = match (a.constant(), b.constant()) {
-        (Some(false), _) | (_, Some(false)) => return Typed::bool(false),
+        // The left operand can fail even when the right fixes the result.
+        (Some(false), _) => return Typed::bool(false),
         (Some(true), _) => return b,
         (_, Some(true)) => return a,
         _ => format!("{} and {}", a.at(level::AND), b.at(level::NOT)),
@@ -3449,7 +3670,8 @@ fn opposite(a: &Typed, b: &Typed, word: &str, at: u8) -> Option<(String, u8)> {
 pub(crate) fn either(a: Typed, b: Typed) -> Typed {
     // a or b is not (not a and not b).
     let code = match (a.constant(), b.constant()) {
-        (Some(true), _) | (_, Some(true)) => return Typed::bool(true),
+        // The left operand can fail even when the right fixes the result.
+        (Some(true), _) => return Typed::bool(true),
         (Some(false), _) => return b,
         (_, Some(false)) => return a,
         _ => format!("{} or {}", a.at(level::OR), b.at(level::AND)),

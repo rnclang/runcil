@@ -76,7 +76,7 @@ Nothing of the result stays then, so the command can run again.
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
 | `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop with `ignore_errors` gets a note: a changed item notifies them, and in Ansible only a loop without a failed item does |
 | `become: true` | the session `sudo` before every step on the host |
-| `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
+| `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. With `become: true` a task can also name a text parameter with a default using `become_user: "{{ account }}"`. The session reads that parameter at invocation. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
 | `ignore_errors: true` | `policy: allowFail: true` |
 | `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen`. `failed_when: false` gives `allowFail: true` too, because `failedWhen` is evaluated only after the program ran, and a program that is not installed does not run. For another condition the run ends there, and a note says so unless Ansible fails too. Where the task goes on after a failure, the result of such a program has failed and changed nothing, whatever the two conditions say: a note says so where a handler or a later task can see it |
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen` with the opposite condition |
@@ -86,6 +86,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
+| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook. They must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
@@ -103,14 +104,19 @@ This is every keyword of a play, a role, a block and a task:
 
 | | Keywords |
 |---|---|
-| Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
+| Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
 | In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list` and `with_dict`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
-| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
+| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
+A variable in a role's `vars` can read a result registered by a task in the
+role. The converter reads the result where the role uses the variable,
+including through other variables. A use before the first registration can
+still require a parameter. Reading the variable after a second registration
+uses the second result.
 
 ## Tags
 
@@ -242,18 +248,19 @@ case where the converter first makes a separate task for each file.
 | `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
+| `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
 | `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
-| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
+| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. A loop over fixed records can supply `mode: "{{ item.mode }}"` and `checksum: "sha256:{{ item.digest }}"`. Every value must be public and known, with ordinary permission bits and 64 hexadecimal digits for each digest. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body`, `body_format` (`raw` or `json`), `headers` (a mapping with literal names and text values, which may use secrets), `url_username`, `url_password`. With `body_format: json`, a string goes through as written. Other supported data becomes JSON. When the body reads a string parameter of a role, pass a plain YAML string to that role. The converter reports a different type before turning it into text. Spacing and escapes can differ. Use literal string keys in mappings. A JSON request gets `Content-Type: application/json` unless the task sets that header |
-| `stat` | `fs.stat` | `path` |
+| `stat` | `fs.stat` | `path`. A read of `issock`, `uid` or `gid` also needs GNU `stat` on the target. For an existing path, one `exec.read` gets its file type, numeric owner and group and four-digit mode. Like `fs.stat`, it examines a final symbolic link itself. A task policy on this combination is reported |
 | `slurp` | `fs.read` | `src` |
 | `debug` | `message` | `msg`, `var`. The result of a command shows its output, a list and a mapping their JSON |
 | `fail` | `fail` | `msg` |
 | `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
 | `wait_for` | `net.check`, `fs.stat` or `sleep` | `host` and `port` for a port that opens, `path` for a file that appears or, with `state: absent`, goes away. A link counts as a file even if it points nowhere. `timeout`, `sleep`, `delay` and `connect_timeout` are literal numbers, and become the policies of the step. The time of `delay` is a part of `timeout`, as in Ansible, and a task that has no time left after it is reported, because it always fails. A task without `port` and `path` only waits. A port that closes, `drained` and `search_regex` are reported. `msg` is left out, with a note |
-| `set_fact` | `values` | the variables; with a loop or `cacheable` it is reported. With a condition the value is `x if condition else y`, where `y` is the value from before, or null. `when: x is not defined` becomes `x ?? value` |
+| `set_fact` | `values` | The converter leaves out `ansible_python_interpreter`. If no variables remain, it omits the block. It reports a loop or `cacheable`. With a condition the value is `x if condition else y`, where `y` is the value from before, or null. `when: x is not defined` becomes `x ?? value` |
 | `include_vars` | `values` | one file, or one that the system chooses. See "Variables of the system" |
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
@@ -294,6 +301,12 @@ with `copy` or `template`.
 
 ### Values in commands
 
+`command.argv` takes a list. A template can give the whole list, as in
+`argv: "{{ ['worker', 'one argument'] + (flags if verbose else []) }}"`.
+Runcil passes each string as one argument, even an empty string. It runs
+the program directly. Give the argument values in full, since Runcil does
+not expand a home directory or environment variables in them.
+
 Ansible puts the text of a value into the command first. Then `command`
 splits the line at the white space outside of quotes, and `shell` gives the
 text to the shell. In Runcil an insertion is one word, whatever its value
@@ -324,6 +337,13 @@ each element, and the converter does so for `{{ list | join(' ') }}`.
 With `fail_msg` there is one step for all conditions. Without it each condition
 gets a step whose text names it: `fail "Assertion failed: port > 1024"` with
 `when: port <= 1024`. `quiet` and `success_msg` are left out.
+
+An assertion message such as `"Expected one of {{ choices }}."` can
+insert a list of strings. For example, two choices appear as
+`['stable', 'canary']`. The step quotes each string, even one that
+contains a comma or a line break. Control characters use JSON escapes.
+The message itself must be text. The converter reports other element
+types and values that a run must keep secret.
 
 A condition that the types and the values of the scenario make true needs no
 step, and a note lists it: `port is defined`, `port is number` and `port is not
@@ -700,7 +720,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x is none` | `x is null` |
 | `x is sameas true`, `x is sameas false` | `x`, `not x` for a Boolean, and `false` for a text or a number |
 | `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
-| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `\w` and `\b` know only the letters of ASCII, and a note says so |
+| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `search` and `regex` accept `multiline=true` for anchors at line boundaries. `match` still needs the start of the entire text. `\w` and `\b` know only the letters of ASCII, and a note says so |
 | `x is number`, `x is string` and the other types, in a condition | `true` where `x` has this type. A note says that the scenario takes no other value |
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
@@ -726,7 +746,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `to_nice_yaml` | `yaml`. The layout differs, and a note says so. The options for the layout, such as `width`, have no effect |
 | `urlencode` | `escape.url` followed by `replace` to keep `/` in a text. A mapping or list of pairs forms a query in Jinja and is reported here |
 | `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already. Between other quotes, such as `"{{ x \| quote }}"`, it is reported: a shell reads its quotes as a part of the text there |
-| `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
+| `from_json`, `from_yaml` | `json.decode`, `yaml.decode`. A field can be compared with a value or used as a condition. A task condition must return a Boolean. A missing field without a default fails. `default(true)` replaces a missing field and keeps `false` and `null`. `not` tests a value for truth, including empty lists and maps. Using a protected field directly as a condition is reported. |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
 | `x.splitlines()` | `lines` after mapping Python line breaks to line feeds. CRLF counts as one break. A final break adds no empty line. Arguments are reported. |
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
@@ -745,7 +765,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
-| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. Without a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
+| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A numbered capture with a fallback, such as `((x \| regex_search('id=(\d+)', '\1')) or ['unknown'])[0]`, reads the captured text or the literal fallback. Patterns that can skip a group are reported. Without a fallback or a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
 In a mapping expression a repeated string key keeps its first position
 and takes its last value. The converter reports the repetition if any
@@ -829,6 +849,7 @@ keep their order, because the input gives the keys.
 | `r.rc` | `r.exitCode` |
 | `r.stat.exists` | `r.output has value` |
 | `r.stat.isdir`, `isreg`, `islnk` | `r.output.kind == "directory"`, `"file"`, `"link"` |
+| `r.stat.issock`, `r.stat.uid`, `r.stat.gid` | Linux socket test and numeric ownership. Guard ownership with `r.stat.exists` or a successful socket test. A missing path gives false for `r.stat.issock \| default(false)`. With these fields, mode is the four-digit text returned by the same call |
 | `r.stat.size`, `r.stat.mode == "0644"` | `r.output.size`, `r.output.permissions == 0o644`, after a test of `exists` |
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |

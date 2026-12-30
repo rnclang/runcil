@@ -64,14 +64,16 @@ that it accepts, in `runcil.yaml`:
 
 ```yaml
 language: 1
-tool: "^0.3"
+tool: "^0.1"
 ```
 
-Every command that reads this file then fails with `RCL2111` if its version is
-not in the range, before it reports any other error. `runcil --version` prints
-the version. `"^0.3"` accepts every 0.3 release, and `"0.3.1"` only this one. A
-`runcil` that was built from source has the version 0.0.0, which neither of them
-accepts.
+Every command that reads this file reports `RCL2111` before any other
+error if the CLI version falls outside the range. `"^0.1"` accepts every
+0.1 release. `"0.1.0"` accepts only 0.1.0.
+
+Run `runcil --version` to check the version. A build from source uses
+the workspace version in [Cargo.toml](../Cargo.toml). A project pinned to
+`"0.0.0"` rejects 0.1.0 even when you build it from source.
 
 `runcil run` with a program that was built before does not look at the key. The
 record of a run and `--describe` name the version that built the program.

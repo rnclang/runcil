@@ -230,7 +230,7 @@ impl Play<'_> {
                 continue;
             }
             let more = self
-                .text_parts(std::slice::from_ref(piece), line)
+                .text_parts(std::slice::from_ref(piece), line, false)
                 .map_err(|r| self.about(text, r))?;
             parts.extend(more);
         }

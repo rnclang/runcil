@@ -193,7 +193,7 @@ declare void @rcl_v_unknown(ptr)
 @s.14 = private unnamed_addr constant [6 x i8] c"report"
 @s.15 = private unnamed_addr constant [5 x i8] c"prune"
 @s.16 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.17 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.17 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @module.3 = private constant { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { ptr @s.0, i64 9, ptr @s.1, i64 13, ptr @params.m0, i64 1, ptr @seq.2, i64 0, i64 0, i64 0, i64 0 }
 @args.4 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [

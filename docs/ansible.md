@@ -1,5 +1,7 @@
 # Using playbooks and roles of Ansible without conversion
 
+See [Linux deployment acceptance](deployments.md) for how complete deployments are checked across hosts.
+
 A scenario can import a role of Ansible, or a file of tasks, as it is. `runcil
 run` can also start a playbook, a role or a file of tasks: see "Running a
 playbook". Runcil reads the YAML when it builds the program, and writes no `.rcl`

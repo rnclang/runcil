@@ -1,0 +1,4 @@
+- name: Install a release
+  hosts: all
+  gather_facts: false
+  roles: [release]

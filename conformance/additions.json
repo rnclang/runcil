@@ -1,0 +1,16 @@
+{
+  "run/std-systemd-openssh.yaml\tsystemd.mask accepts a linked unit with a nonzero status": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask fails when systemd cannot write the mask": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask fails when there is no state": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask in a dry run reads the state and does not mask the unit": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask keeps an enabled service unmasked": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask keeps an existing persistent mask": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask leaves a temporary mask alone when a persistent mask is not wanted": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask makes a temporary mask persistent": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask masks a disabled unit without enabling it": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask masks a missing unit before installation": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask refuses a path": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask refuses an option as a unit": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask rejects contradictory answers": null,
+  "run/std-systemd-openssh.yaml\tsystemd.mask removes a persistent mask": null
+}

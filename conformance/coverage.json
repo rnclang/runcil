@@ -1,0 +1,55 @@
+{
+  "stages": {
+    "check": {
+      "count": 1290,
+      "sha256": "8262ac5e1098598a96176ab9b801c442184c4bcba7d3ac4ece1269f5c970c626"
+    },
+    "convert": {
+      "count": 39,
+      "sha256": "173ad85a70f82b92e4ad57346a83bc2c7e67f3bc8684506f991c1157de8c1440"
+    },
+    "doc": {
+      "count": 15,
+      "sha256": "1a4c5d72a653b6b68cd2427fa32c0e163618bbeebc518f2ca1cfe7a6c4f5d2fa"
+    },
+    "evaluate": {
+      "count": 469,
+      "sha256": "39f8e5d38de8504994356b52a10d768eb2e9069940f6f8d2df217bd91600aafc"
+    },
+    "history": {
+      "count": 29,
+      "sha256": "cf130afcc0dae4c3f8b9195e13e43958e5fed422039bf6c727b458203d8315e5"
+    },
+    "lint": {
+      "count": 115,
+      "sha256": "1302d1be1a6ddc76c6b9ea2d35d6fa678f861b65f025d11183fa8db3896d322a"
+    },
+    "run": {
+      "count": 1131,
+      "sha256": "fa0016b942994be6027b26ba702cc142e2355530e6f22f482bab1c3933b793d0"
+    },
+    "syntax": {
+      "count": 938,
+      "sha256": "d649dc736275e25a144a14ba595aabfd7e4515d17c59af8ee670ebf8a345781b"
+    },
+    "test": {
+      "count": 10,
+      "sha256": "d6e18591ed04cb8353f48d59aef8cd4da309ef91c665f6a72363916031a4bdd9"
+    },
+    "tool": {
+      "count": 199,
+      "sha256": "731a26f747653a0176404f69084623732bff00e8a842ec22b3dd42a20d2e65c3"
+    }
+  },
+  "targets": {
+    "evaluate/build.yaml\tDarwin on amd64": "darwin/amd64",
+    "evaluate/build.yaml\tDarwin on arm64": "darwin/arm64",
+    "evaluate/build.yaml\tLinux on amd64": "linux/amd64",
+    "evaluate/build.yaml\tLinux on arm64": "linux/arm64",
+    "evaluate/build.yaml\ttwo parameters of one name for disjoint targets": "linux/amd64",
+    "run/build.yaml\ta group and its step on Linux for arm64": "linux/arm64",
+    "run/build.yaml\ta removed step has no event, a false guard skips its step": "darwin/amd64",
+    "run/build.yaml\tthe module for Darwin installs the package": "darwin/arm64",
+    "run/build.yaml\tthe module for Linux installs the package": "linux/amd64"
+  }
+}

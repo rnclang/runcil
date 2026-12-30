@@ -180,7 +180,7 @@ declare void @rcl_v_unknown(ptr)
 @s.1 = private unnamed_addr constant [9 x i8] c"list[int]"
 @s.2 = private unnamed_addr constant [1 x i8] c"k"
 @s.3 = private unnamed_addr constant [8 x i8] c"main.rcl"
-@s.4 = private unnamed_addr constant [12 x i8] c"runcil 0.0.0"
+@s.4 = private unnamed_addr constant [12 x i8] c"runcil 0.1.0"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 3, ptr null, ptr null, ptr null }
 @type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 9, ptr @type.0, ptr null, ptr null }

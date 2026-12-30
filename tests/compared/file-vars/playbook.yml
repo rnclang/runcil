@@ -1,0 +1,17 @@
+- hosts: localhost
+  name: Deploy configuration from two files
+  connection: local
+  gather_facts: false
+  vars:
+    flavor: original
+    greeting: "Hello {{ flavor }}"
+  vars_files:
+    - config/base.yaml
+    - config/site.yaml
+  roles:
+    - banner
+  tasks:
+    - name: Save the resolved configuration
+      copy:
+        dest: "{{ out }}/app.conf"
+        content: "{{ greeting }} on {{ defaults.port }} via {{ endpoint }}\n"

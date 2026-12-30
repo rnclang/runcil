@@ -43,8 +43,7 @@ several changes are in progress. Do not touch changes that are not yours.
 ## Packs and kits
 
 - `toolchain.lock` names the archives of the packs and kits that `runcil`
-  accepts, each by its SHA-256, and the build compiles it in. It holds its
-  comment line only until the first releases of the runtime and of the kits.
+  accepts, each by its SHA-256, and the build compiles it in.
   `cargo xtask lock --runtime <tag> --kits <tag>` writes it from a release of
   the runtime and a release of the kits, and refuses parts that do not belong
   together. `cargo xtask lock --from <dir>` writes it from archives on the
