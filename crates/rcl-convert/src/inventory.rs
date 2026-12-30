@@ -6,6 +6,8 @@
 //! groups, and Runcil by their names. Where the two orders give another
 //! value, the host gets the value of Ansible itself.
 
+mod references;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -665,6 +667,10 @@ impl Inventory<'_> {
             }
             merged.insert(name.clone(), vars);
         }
+        // A group template can have a different value on each host. Move
+        // each effective instance to its host, including unresolved instances
+        // so that no failed reference disappears with the group default.
+        let mut moved = BTreeSet::new();
         let mut hosts = Vec::new();
         for (host, (own, line)) in self.hosts.clone() {
             let place = Var {
@@ -721,11 +727,37 @@ impl Inventory<'_> {
                 runcil.extend(merged[g].clone());
             }
             for (name, var) in &ansible {
-                if runcil.get(name) != Some(var) {
+                let address = ADDRESS.contains(&name.as_str());
+                if (address || !name.starts_with("ansible_"))
+                    && !self.secrets.contains(name)
+                    && references::has_template(&var.value)
+                {
+                    moved.insert((name.clone(), var.file.clone(), var.line));
+                    let mut entry = var.clone();
+                    if let Some(value) = references::resolve(&var.value, &ansible, &self.secrets)
+                        && (!address || references::is_address(&value))
+                    {
+                        entry.value = value;
+                    }
+                    own.insert(name.clone(), entry);
+                } else if runcil.get(name) != Some(var) {
                     own.insert(name.clone(), var.clone());
                 }
             }
+            // The address is read from the complete inventory, not from
+            // the list of ordinary variables written for this host.
+            for key in ADDRESS {
+                if let Some(entry) = own.get(key) {
+                    ansible.insert(key.into(), entry.clone());
+                }
+            }
             hosts.push((host, own, groups, ansible));
+        }
+        for vars in merged.values_mut() {
+            vars.retain(|name, var| {
+                !references::has_template(&var.value)
+                    || !moved.contains(&(name.clone(), var.file.clone(), var.line))
+            });
         }
         self.text(project, &merged, hosts)
     }

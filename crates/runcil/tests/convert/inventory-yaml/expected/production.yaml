@@ -4,7 +4,12 @@ hosts:
   control-2: {user: admin, groups: [all, cluster, control]}
   control-3: {user: admin, groups: [all, cluster, control]}
   jump.example.com: {user: admin, groups: [all]}
-  old_1: {address: "192.0.2.7", user: root, groups: [all, legacy]}
+  old_1:
+    address: "192.0.2.7"
+    user: root
+    groups: [all, legacy]
+    vars:
+      motd: "Region eu-1"
   worker-1:
     user: admin
     groups: [all, cluster, workers]

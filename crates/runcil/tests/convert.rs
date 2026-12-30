@@ -9956,3 +9956,171 @@ fn other_expressions_are_reported() {
     let _ = fs::remove_dir_all(&dir);
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }
+
+fn converted_inventory(name: &str, text: &str) -> (i32, String, String) {
+    let (dir, status, _, report) = convert_text(name, text);
+    let output = fs::read_to_string(dir.join("out/a.yaml")).expect("inventory");
+    fs::remove_dir_all(dir).expect("cleanup");
+    (status, output, report)
+}
+
+#[test]
+fn inventory_references_use_each_hosts_final_values() {
+    let (status, output, report) = converted_inventory(
+        "references",
+        r#"all:
+  vars:
+    port: 8080
+    base: "{{ domain }}:{{ port }}"
+    url: "http://{{ base }}/"
+    settings: {ports: ["{{ port }}"], active: "{{ enabled }}"}
+    enabled: true
+    alias: "{{ settings }}"
+  children:
+    web:
+      vars:
+        domain: web.example.test
+      hosts:
+        first:
+        second:
+          port: 9090
+          enabled: false
+          domain: second.example.test
+          welcome: "At {{ url }}"
+"#,
+    );
+    assert_eq!(status, 0, "{report}");
+    assert!(!output.contains("{{"), "{output}");
+    let (first, rest) = output.split_once("  second:").expect("second");
+    let second = rest.split_once("\ngroups:").expect("groups").0;
+    for (host, address, port, enabled) in [
+        (first, "web.example.test", 8080, true),
+        (second, "second.example.test", 9090, false),
+    ] {
+        let url = format!("http://{address}:{port}/");
+        assert!(host.contains(&format!("url: \"{url}\"")), "{output}");
+        for key in ["settings", "alias"] {
+            let map = format!("{key}: {{ports: [{port}], active: {enabled}}}");
+            assert!(host.contains(&map), "{output}");
+        }
+    }
+    assert!(
+        second.contains("welcome: \"At http://second.example.test:9090/\""),
+        "{output}"
+    );
+}
+
+#[test]
+fn inventory_references_do_not_expand_unknown_or_secret_values() {
+    let (status, output, report) = converted_inventory(
+        "unresolved",
+        r#"all:
+  vars:
+    missing: "{{ undefined_value }}"
+    a: "{{ b }}"
+    b: "prefix {{ a }}"
+    password: !vault encrypted_payload
+    hidden: "value={{ password }}"
+    nested: {data: "{{ hidden }}"}
+    env: "{{ lookup('env', 'USER') }}"
+    alias: "{{ ansible_password }}"
+    override: "{{ inventory_hostname }}"
+    ok: "safe"
+    path: "{{ ok }}/leaf"
+  hosts:
+    foo:
+      ansible_password: do_not_copy
+      ansible_host: "{{ unknown_address }}"
+      inventory_hostname: ignored
+"#,
+    );
+    assert_eq!(status, 1, "{report}");
+    for name in [
+        "missing",
+        "a",
+        "b",
+        "hidden",
+        "nested",
+        "env",
+        "alias",
+        "override",
+        "ansible_host",
+    ] {
+        assert!(
+            report.contains(&format!("the value of {name} is not converted")),
+            "{report}"
+        );
+        assert!(!output.contains(&format!("{name}: ")), "{output}");
+    }
+    assert!(output.contains("path: safe/leaf"), "{output}");
+    for bad in ["do_not_copy", "encrypted_payload", "address:"] {
+        assert!(
+            !output.contains(bad) && !report.contains(bad),
+            "{output}\n{report}"
+        );
+    }
+}
+
+#[test]
+fn inventory_references_in_an_address_never_guess_a_destination() {
+    let (status, output, report) = converted_inventory(
+        "addresses",
+        r#"all:
+  vars:
+    suffix: example.test
+    ansible_host: "api.{{ suffix }}"
+  hosts:
+    blue:
+    green:
+      suffix: internal.example.test
+    v6:
+      ip: "2001:db8::1"
+      ansible_host: "{{ ip }}"
+    blank:
+      dest: ""
+      ansible_host: "{{ dest }}"
+    bad:
+      dest: "two words"
+      ansible_host: "{{ dest }}"
+    missing:
+      ansible_host: "{{ does_not_exist }}"
+    secret:
+      key: !vault encrypted_payload
+      ansible_host: "{{ key }}"
+"#,
+    );
+    assert_eq!(status, 1, "{report}");
+    assert!(report.contains("not converted"), "{report}");
+    assert_eq!(output.matches("address:").count(), 3, "{output}");
+    for (name, address) in [
+        ("blue", "api.example.test"),
+        ("green", "api.internal.example.test"),
+        ("v6", "\"2001:db8::1\""),
+    ] {
+        let start = output.split_once(&format!("  {name}:")).expect("host").1;
+        let end = start
+            .lines()
+            .skip(1)
+            .take_while(|line| line.starts_with("    "))
+            .collect::<String>();
+        let host = format!("{}{end}", start.lines().next().unwrap_or_default());
+        assert!(host.contains(&format!("address: {address}")), "{output}");
+    }
+    assert!(!output.contains("encrypted_payload"), "{output}");
+}
+
+#[test]
+fn inventory_references_bound_the_expansion() {
+    let mut source = String::from("all:\n  hosts: {foo: {}}\n  vars:\n    n0: root\n");
+    for i in 1..=24 {
+        let prev = format!("{{{{ n{} }}}}", i - 1);
+        source.push_str(&format!("    n{i}: \"{prev}{prev}\"\n"));
+    }
+    let (status, output, report) = converted_inventory("bounded", &source);
+    assert_eq!(status, 1);
+    assert!(
+        report.contains("the value of n24 is not converted"),
+        "{report}"
+    );
+    assert!(!output.contains("n24:") && output.len() < 100_000);
+}
