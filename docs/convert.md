@@ -111,6 +111,11 @@ This is every keyword of a play, a role, a block and a task:
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
+A variable in a role's `vars` can read a result registered by a task in the
+role. The converter reads the result where the role uses the variable,
+including through other variables. A use before the first registration can
+still require a parameter. Reading the variable after a second registration
+uses the second result.
 
 ## Tags
 

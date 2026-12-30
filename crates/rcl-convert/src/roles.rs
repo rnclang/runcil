@@ -1099,6 +1099,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         let own = p.listeners_of(role);
         p.outer.listeners = p.listeners(own, roles_of(project, role), &[]);
     }
+    p.st.task_names.extend(sets.iter().cloned());
     let file = p.role(role, &read);
     let entries = role.vars.iter().filter_map(|(_, node)| node.entries());
     let vars = entries.flatten().filter_map(|(k, _)| k.text());

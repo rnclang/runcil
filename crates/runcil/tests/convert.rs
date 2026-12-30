@@ -10321,6 +10321,57 @@ fn inventory_references_do_not_expand_unknown_or_secret_values() {
 }
 
 #[test]
+fn a_role_reads_registered_values_in_task_order() {
+    for (i, (before, order)) in [
+        (
+            false,
+            "label: 'value={{ text }}'\ntext: '{{ reading.stdout }}'\n",
+        ),
+        (
+            false,
+            "text: '{{ reading.stdout }}'\nlabel: 'value={{ text }}'\n",
+        ),
+        (
+            true,
+            "text: '{{ reading.stdout }}'\nlabel: 'value={{ text }}'\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("later-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("show/tasks")).unwrap();
+        fs::create_dir_all(dir.join("show/vars")).unwrap();
+        fs::write(dir.join("show/vars/main.yml"), order).unwrap();
+        let initial = if *before {
+            "- debug: {msg: '{{ label }}'}\n"
+        } else {
+            ""
+        };
+        let tasks = r#"- command: printf amber
+  register: reading
+  changed_when: false
+- debug: {msg: '{{ label }}:{{ suffix }}'}
+- command: printf green
+  register: reading
+  changed_when: false
+- debug: {msg: '{{ label }}:{{ suffix }}'}
+"#;
+        fs::write(dir.join("show/tasks/main.yml"), format!("{initial}{tasks}")).unwrap();
+        let (status, report) = runcil(&dir, &["convert", "show", "-o", "out"]);
+        assert_eq!(status, 0, "{report}");
+        let result = fs::read_to_string(dir.join("out/show.rcl")).unwrap();
+        assert_eq!(result.contains("param reading:"), *before, "{result}");
+        assert_eq!(result.matches("param suffix:").count(), 1, "{result}");
+        assert!(result.contains("reading_2.text"), "{result}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/show.rcl"]);
+        assert_eq!(code, 0, "{log}\n{result}");
+    }
+}
+
+#[test]
 fn inventory_references_in_an_address_never_guess_a_destination() {
     let (status, output, report) = converted_inventory(
         "addresses",
