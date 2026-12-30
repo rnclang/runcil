@@ -207,14 +207,19 @@ impl Play<'_> {
 
     /// An expression of the type `bool` for an option of a module.
     pub fn boolean(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        Ok(self.bool_value(a, line)?.code)
+    }
+
+    /// Keep the precedence and negation when the option guards just one step.
+    pub fn bool_value(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
         let t = self.open_arg(a, Some(&Ty::Bool), line)?.present()?;
         match (&t.ty, &t.known) {
-            (Ty::Bool, _) => Ok(t.code),
-            (Ty::Int, _) if t.code == "1" => Ok("true".into()),
-            (Ty::Int, _) if t.code == "0" => Ok("false".into()),
+            (Ty::Bool, _) => Ok(t),
+            (Ty::Int, _) if t.code == "1" => Ok(Typed::bool(true)),
+            (Ty::Int, _) if t.code == "0" => Ok(Typed::bool(false)),
             (Ty::Str, Some(s)) => match s.to_ascii_lowercase().as_str() {
-                "yes" | "true" | "on" | "1" | "y" => Ok("true".into()),
-                "no" | "false" | "off" | "0" | "n" => Ok("false".into()),
+                "yes" | "true" | "on" | "1" | "y" => Ok(Typed::bool(true)),
+                "no" | "false" | "off" | "0" | "n" => Ok(Typed::bool(false)),
                 _ => Err(format!("{s:?} is not a Boolean")),
             },
             _ => Err("a Boolean is expected".into()),
