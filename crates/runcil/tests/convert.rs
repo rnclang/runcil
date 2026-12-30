@@ -2910,13 +2910,11 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "fail \"Assertion failed: port < 1024\":\n    title: \"The port\"\n    when: port >= 1024\n",
-            "fail \"Assertion failed: port != 22\":\n    when: port == 22\n",
-            "a.yml:4: note: run_once of an assertion is left out",
-            "a.yml:7: note: run_once of an assertion is left out",
+            "a.yml:3: not converted: run_once is not converted",
+            "a.yml:6: not converted: run_once is not converted",
             "a.yml:8: not converted: run_once is not converted",
         ],
-        lacks: &[],
+        lacks: &["when: port >= 1024", "when: port == 22"],
     },
     Row {
         name: "merge keys",
@@ -12147,6 +12145,88 @@ fn passwd_home_is_read_from_the_target_after_the_query() {
             let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
             assert_eq!(code, 0, "{input}\n{log}\n{scenario}");
         }
+    }
+}
+
+#[test]
+fn once_is_per_host_only_for_false_or_one_local_host() {
+    for (i, (hosts, once, allowed)) in [
+        ("all", "false", true),
+        ("all", "no", true),
+        ("localhost", "true", true),
+        ("[localhost]", "yes", true),
+        ("'::1'", "true", true),
+        ("127.0.0.1", "true", true),
+        ("all", "true", false),
+        ("web", "true", false),
+        ("[localhost, web]", "true", false),
+        ("localhost", "'{{ enabled }}'", false),
+        ("localhost", "1", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {hosts}\n  gather_facts: false\n  connection: local\n  tasks:\n    - assert: {{that: port == 443}}\n      run_once: {once}\n    - block:\n        - debug: {{msg: kept}}\n      run_once: {once}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("once-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        if *allowed {
+            assert_eq!(status, 0, "{i} {report}");
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(
+                scenario.contains("port != 443") && scenario.contains("message \"kept\""),
+                "{i} {scenario}"
+            );
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{log}");
+        } else {
+            assert_eq!(status, 1, "{i} {report}");
+            assert_eq!(direct, 3, "{i} {text}");
+            assert_eq!(
+                report.matches("not converted: run_once").count(),
+                2,
+                "{i} {report}"
+            );
+            assert!(!scenario.contains("port != 443"), "{i} {scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn once_in_a_child_role_depends_on_the_calling_play() {
+    for (i, (first, second)) in [("localhost", "all"), ("all", "localhost")]
+        .iter()
+        .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("once-child-{i}-{}", std::process::id()));
+        for (role, content) in [
+            ("outer", "- include_role: {name: inner}\n"),
+            ("inner", "- assert: {that: port == 443}\n  run_once: true\n"),
+        ] {
+            let tasks = dir.join("roles").join(role).join("tasks");
+            fs::create_dir_all(&tasks).unwrap();
+            fs::write(tasks.join("main.yml"), content).unwrap();
+        }
+        fs::write(
+            dir.join("site.yml"),
+            format!("- hosts: {first}\n  roles: [outer]\n- hosts: {second}\n  roles: [outer]\n"),
+        )
+        .unwrap();
+        let (code, text) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 3, "{text}");
+        let (code, text) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{text}");
+        assert_eq!(text.matches("not converted: run_once").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("note: run_once on a single local host")
+                .count(),
+            1,
+            "{text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

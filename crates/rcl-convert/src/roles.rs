@@ -727,6 +727,8 @@ pub struct Hint {
 pub(crate) struct SourceScope {
     /// The directory of the play that made this call.
     pub(crate) book: Option<PathBuf>,
+    /// Whether this play names exactly one loopback host.
+    pub(crate) one_local_host: bool,
     /// A short name can designate different roles in different directories.
     pub(crate) role: Option<(String, PathBuf)>,
 }
@@ -735,6 +737,7 @@ impl SourceScope {
     fn in_role(&self, name: &str, dir: &Path) -> Self {
         Self {
             book: self.book.clone(),
+            one_local_host: self.one_local_host,
             role: Some((name.to_owned(), dir.to_owned())),
         }
     }
@@ -2182,6 +2185,10 @@ impl Play<'_> {
                 for (k, v) in entries {
                     let key = k.text().unwrap_or_default();
                     if KEYS.contains(&key) {
+                        continue;
+                    }
+                    if key == "run_once" {
+                        self.per_host(v)?;
                         continue;
                     }
                     if crate::play::is_keyword(key) {
