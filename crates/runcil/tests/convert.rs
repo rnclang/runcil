@@ -13378,3 +13378,33 @@ fn inventory_references_bound_the_expansion() {
     );
     assert!(!output.contains("n24:") && output.len() < 100_000);
 }
+
+#[test]
+fn list_indices_honor_inventory_shadowing_of_range() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-indices-shadow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("hosts.yml"),
+        "all:\n  vars: { range: 2 }\n  hosts: { web: {} }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        r#"- hosts: all
+  vars: { names: [red, blue] }
+  tasks:
+    - debug: {msg: "{{ names[item] }}"}
+      loop: "{{ range(0, names | length) | list }}"
+"#,
+    )
+    .unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "hosts.yml", "-o", "out"]);
+    assert_eq!(status, 1, "{report}");
+    assert!(
+        report.contains("hides") && report.contains("range"),
+        "{report}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

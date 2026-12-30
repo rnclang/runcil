@@ -2036,7 +2036,10 @@ impl<'a> Play<'a> {
             .filter(|_| keyword == "loop");
         let list = match (input.as_ref(), &Arg::of(l)) {
             _ if let Some(source) = positions => {
-                if self.lookup("range").is_some() || source == name {
+                if self.lookup("range").is_some()
+                    || self.project.in_inventory("range")
+                    || source == name
+                {
                     return Err("a variable hides range or the list it numbers".into());
                 }
                 let base = Expr::Name(source.into());
