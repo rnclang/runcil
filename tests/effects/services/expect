@@ -3,6 +3,11 @@
 1 has unit app.service is enabled
 1 has unit old.service is disabled
 1 has unit later.service is enabled
+1 has unit wake.service is enabled
+1 has unit wake.service loaded active exited
+1 has unit retire.service is masked
 2 succeeds
+2 has unit wake.service is enabled
+2 has unit retire.service is masked
 2 keeps /etc/web.conf
 2 calls note 0

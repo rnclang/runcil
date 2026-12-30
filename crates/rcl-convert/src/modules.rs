@@ -887,18 +887,14 @@ fn service(
     {
         return Err("daemon_reexec is not converted".into());
     }
+    let mut masked = None;
     if module == "systemd" {
         if let Some(s) = args.get(&["scope"])
             && s.literal_text() != Some("system")
         {
             return Err("a scope other than system is not converted".into());
         }
-        if let Some(masked) = opt_bool(p, args, &["masked"], line)? {
-            let name = if masked { "mask" } else { "unmask" };
-            return Err(format!(
-                "masked is not converted: write a step for systemctl {name}, and the others without masked"
-            ));
-        }
+        masked = opt_bool(p, args, &["masked"], line)?;
         if opt_bool(p, args, &["no_block"], line)? == Some(true) {
             p.note(
                 line,
@@ -917,7 +913,7 @@ fn service(
         ops.push(op);
     }
     let Some(name) = name else {
-        if args.has(&["state", "enabled"]) {
+        if masked.is_some() || args.has(&["state", "enabled"]) {
             return Err(format!("{module} without name is not converted"));
         }
         if ops.is_empty() {
@@ -948,6 +944,28 @@ fn service(
         Some(a) => Some(p.boolean(&a, line)?),
         None => None,
     };
+    // Like systemd_service, check the mask before the enabled state.
+    // A masked unit already answers no to is-enabled, even if an old
+    // wants link would enable it again after removing the mask.
+    if let Some(masked) = masked {
+        if masked
+            && (computed.is_some()
+                || state.as_deref().is_some_and(|s| s != "stopped")
+                || enabled.as_deref().is_some_and(|e| e != "false"))
+        {
+            return Err(
+                "masked: true needs a stopped or unchanged service with no request to enable it"
+                    .into(),
+            );
+        }
+        let alias = p.import("std/systemd");
+        let mut step = Step::new(&format!("{alias}.mask"), Some(name.clone()));
+        step.prop("masked", masked.to_string());
+        ops.push(Op {
+            counts: true,
+            ..Op::host(step)
+        });
+    }
     let mut first = Step::new("service", Some(name.clone()));
     // service knows started and stopped, so each of the other words of Ansible
     // has a step of its own.

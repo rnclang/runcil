@@ -1,0 +1,43 @@
+## A play of site.yml
+##
+## Converted from site.yml:1. Ansible ran the play on the hosts all.
+
+import "std/systemd" as systemd
+
+values:
+    retire: true
+
+systemd.mask "ingress.service" as admitted_2:
+    title: "Admit service"
+    masked: false
+
+service "ingress.service" as admitted:
+    title: "Admit service"
+    state: "started"
+    enabled: true
+
+file "/etc/active":
+    title: "Record change"
+    when: admitted_2.changed == true or admitted.changed == true
+    content: "ready"
+
+systemd.mask "legacy.service" as retired_2:
+    title: "Stop and mask"
+    masked: true
+
+service "legacy.service" as retired:
+    title: "Stop and mask"
+    state: "stopped"
+    enabled: false
+
+message "retired":
+    when: retired_2.changed == true or retired.changed == true
+
+systemd.mask item:
+    title: "Mask timers"
+    when: retire
+    each: item in ["stale.timer", "other.timer"]
+    masked: true
+
+systemd.mask "worker.service":
+    masked: false

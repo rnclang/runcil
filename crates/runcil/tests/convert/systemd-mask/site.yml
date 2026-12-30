@@ -1,0 +1,38 @@
+- hosts: all
+  gather_facts: false
+  vars:
+    retire: true
+  tasks:
+    - name: Admit service
+      ansible.builtin.systemd_service:
+        name: ingress.service
+        masked: false
+        enabled: true
+        state: started
+      register: admitted
+    - name: Record change
+      copy:
+        dest: /etc/active
+        content: "ready"
+      when: admitted is changed
+    - name: Stop and mask
+      systemd:
+        name: legacy.service
+        state: stopped
+        enabled: false
+        masked: true
+      register: retired
+    - debug:
+        msg: retired
+      when: retired is changed
+    - name: Mask timers
+      systemd:
+        name: "{{ item }}"
+        masked: true
+      loop:
+        - stale.timer
+        - other.timer
+      when: retire
+    - systemd:
+        name: worker.service
+        masked: false
