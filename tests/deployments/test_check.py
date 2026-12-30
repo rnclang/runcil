@@ -204,6 +204,53 @@ class Acceptance(unittest.TestCase):
             self.multi[path] = {"node-0": self.multi[path]["node-0"]}
         self.verify()
 
+    def forecast(self):
+        # The controller skips a command in check mode. Its output enables
+        # the last change during apply. Both Runcil paths must do the same.
+        case = next(c for c in self.cases if c["id"] == "p0445")
+        case["hosts"] = ["server"]
+        preview = "Perform dist upgrade\nAutoremove unused packages\n"
+        apply = preview + "Purge residual kernel packages\n"
+        for side in ("ansible", "direct", "converted"):
+            host = case[side].pop("node-0")
+            case[side]["server"] = host
+            host["preview"][2] = digest(preview)
+            host["apply"][2] = digest(apply)
+        return case
+
+    def test_reference_forecast_is_checked_per_phase(self):
+        self.forecast()
+        self.verify(passed=True)
+
+    def test_a_documented_difference_cannot_hide_a_mismatch(self):
+        for side in ("direct", "converted"):
+            for phase in ("preview", "apply", "repeat"):
+                with self.subTest(side=side, phase=phase):
+                    self.setUp()
+                    host = self.forecast()[side]["server"]
+                    host[phase][2] = digest("a different change")
+                    self.verify()
+
+    def test_a_difference_needs_its_own_host_and_ordered_changes(self):
+        for fault in ("project", "host", "preview", "apply", "empty"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                case = self.forecast()
+                if fault == "host":
+                    case["hosts"] = ["other"]
+                other = next(c for c in self.cases if c is not case and len(c["hosts"]) == 1)
+                for side in ("ansible", "direct", "converted"):
+                    host = case[side]["server"]
+                    if fault == "project":
+                        other[side]["node-0"] = copy.deepcopy(host)
+                    elif fault == "host":
+                        case[side]["other"] = case[side].pop("server")
+                    elif fault == "empty":
+                        host["preview"][2] = digest("")
+                    else:
+                        host[fault][2] = digest("Autoremove unused packages\nPerform dist upgrade\n")
+                self.verify()
+
     def test_observations(self):
         for phase, index, value in [
             ("preview", 1, digest("written")),

@@ -77,17 +77,42 @@ def same_keys(data, keys, message):
     require(isinstance(data, dict) and set(data) == set(keys), message)
 
 
+def change_log(actions):
+    require(isinstance(actions, list) and all(
+        isinstance(s, str) and s.strip() and "\n" not in s and "\r" not in s for s in actions
+    ), "invalid list of changes")
+    return hashlib.sha256("".join(s + "\n" for s in actions).encode()).hexdigest()
+
+
+def forecast(item, host, plan, changes):
+    """Match the two distinct reference logs to a reviewed, tested forecast."""
+    if plan == changes:
+        return
+    folder = HERE / "forecasts"
+    note = folder / (item + ".json")
+    test = folder / (item + ".yml")
+    require(not folder.is_symlink() and all(
+        f.is_file() and not f.is_symlink() and f.stat().st_size for f in (note, test)
+    ), "the Ansible forecast needs a review and a test")
+    notes = json.loads(note.read_bytes(), object_pairs_hook=unique)
+    require(isinstance(notes, dict) and host in notes, "unreviewed host forecast")
+    entry = notes[host]
+    same_keys(entry, ("reason", "preview", "apply"), "incomplete forecast review")
+    require(isinstance(entry["reason"], str) and entry["reason"].strip(), "missing forecast reason")
+    require(change_log(entry["preview"]) == plan and change_log(entry["apply"]) == changes,
+            "the Ansible forecast differs from the reviewed example")
+
+
 def host_run(phases):
     same_keys(phases, ("preview", "apply", "repeat"), "incomplete run")
     for observation in phases.values():
         require(isinstance(observation, list) and len(observation) == 4, "incomplete observation")
         require(all(digest(s) for s in observation[:3]), "invalid digest")
         require(type(observation[3]) is int and observation[3] == 0, "failed command")
-    start, preview, plan, _ = phases["preview"]
+    start, preview, _, _ = phases["preview"]
     before, end, changes, _ = phases["apply"]
     again, final, repeated, _ = phases["repeat"]
     require(start == preview == before, "preview wrote to the host or apply started elsewhere")
-    require(plan == changes, "the plan and the changes differ")
     require(end == again == final and repeated == EMPTY, "repeat changed the host")
     require((start == end) == (changes == EMPTY), "state and change log disagree")
     return start != end
@@ -108,6 +133,8 @@ def workflow(record, project):
         changed = [host_run(record[side][h]) for h in hosts]
         require(any(changed), "nothing was deployed")
         require(record[side] == record["ansible"], "the host observations differ from Ansible")
+    for host, phases in record["ansible"].items():
+        forecast(project["id"], host, phases["preview"][2], phases["apply"][2])
 
 
 def score(projects, report, traces):
