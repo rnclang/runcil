@@ -218,6 +218,17 @@ and the environment in the place of `$HOME` in a path and in the words of
 runs. Runcil does none of this, so such a path or word is reported, also
 where an item of a loop or the default of a parameter holds it.
 
+A YAML integer already carries the permission bits. For example, `mode: 384`
+gives `0o600` and `mode: 400` gives `0o620`, including group write. The
+conversion report shows the octal value of a nonzero number given without
+octal notation. A numeric mode with special bits needs explicit octal notation.
+For example, the decimal number `644` would give `0o1204`, including the sticky
+bit. The converter reports that value and leaves the task for review.
+
+An octal integer such as `0400`, a string such as `"400"` and the free-form
+argument `mode=400` all give `0o400`. These rules apply to literal mode
+arguments. The operation must also support the requested permissions.
+
 A symbolic `mode` can set the permissions of each class exactly once.
 Use `u`, `g` and `o`, separately or together, or `a` for all three.
 After `=`, give any combination of `r`, `w` and `x` or leave it empty.

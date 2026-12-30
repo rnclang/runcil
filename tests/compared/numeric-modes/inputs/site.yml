@@ -1,0 +1,10 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - file: {path: "{{ out }}/private", state: directory, mode: 384}
+    - file: {path: "{{ out }}/ordinary", state: directory, mode: 400}
+    - file: {path: "{{ out }}/octal", state: directory, mode: 0400}
+    - file: {path: "{{ out }}/string", state: directory, mode: "400"}
+    - file: path={{ out }}/inline state=directory mode=400
+    - copy: {dest: "{{ out }}/note", content: "same", mode: 420}
+    - file: {path: "{{ out }}/drop", state: directory, mode: "1770"}

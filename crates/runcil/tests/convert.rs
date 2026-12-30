@@ -11812,6 +11812,81 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn numeric_modes_keep_the_yaml_integer_and_report_its_octal_value() {
+    for (i, (source, octal, warn)) in [
+        ("384", "600", true),
+        ("400", "620", true),
+        ("420", "644", true),
+        ("448", "700", true),
+        ("511", "777", true),
+        ("1", "1", true),
+        ("+400", "620", true),
+        ("3_84", "600", true),
+        ("0", "0", false),
+        ("0400", "400", false),
+        ("'400'", "400", false),
+        ("\"0644\"", "644", false),
+        ("'u=rw,g=,o='", "600", false),
+        ("01204", "1204", false),
+        ("'1204'", "1204", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n  tasks:\n    - file: {{path: /srv/state, state: directory, mode: {source}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("decimal-{i}"), &book);
+        assert_eq!(status, 0, "{book}\n{report}");
+        assert!(
+            scenario.contains(&format!("fullMode: 0o{octal}\n")),
+            "{scenario}"
+        );
+        assert_eq!(report.contains("numeric mode"), *warn, "{report}");
+        if *warn {
+            assert!(
+                report.contains(&format!("numeric mode {source} means 0o{octal}")),
+                "{report}"
+            );
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{file}\n{log}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn numeric_modes_cannot_grant_special_bits_implicitly() {
+    for (i, (source, reason)) in [
+        ("512", "0o1000"),
+        ("600", "0o1130"),
+        ("644", "0o1204"),
+        ("755", "0o1363"),
+        ("4095", "0o7777"),
+        ("4096", "outside 0o0 to 0o7777"),
+        ("-1", "outside 0o0 to 0o7777"),
+        ("'384'", "is not converted"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n  tasks:\n    - file: {{path: /srv/state, state: directory, mode: {source}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("special-{i}"), &book);
+        assert_eq!(status, 1, "{book}\n{report}");
+        assert!(report.contains(reason), "{source}\n{report}");
+        assert!(!scenario.contains("fullMode:"), "{scenario}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{log}");
+        assert!(log.contains(reason), "{log}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn urlencode_keeps_text_paths_separate_from_query_parameters() {
     let source = r#"- hosts: all
   vars:

@@ -56,7 +56,7 @@ sudo.fs.stat "/run/app.sock" as sock:
 #   file:
 #     path: /srv/data/readme
 #     mode: 644
-fail "Not converted: the mode 644 is a decimal number; write it as \"0644\" (config-files.yml:63)"
+fail "Not converted: numeric mode 644 means 0o1204 and includes special bits. Give those bits explicitly in octal (config-files.yml:63)"
 
 sudo.file "/srv/data/stale.pid":
     title: "Remove a stale file"
