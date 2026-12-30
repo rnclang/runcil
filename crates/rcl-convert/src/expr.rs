@@ -601,7 +601,7 @@ impl Play<'_> {
                         return Err(crate::play::CYCLE.into());
                     }
                     self.st.depth += 1;
-                    let out = self.arg(&v, want, line);
+                    let out = self.variable_value(&v, want, line);
                     self.st.depth -= 1;
                     out
                 }
@@ -899,7 +899,13 @@ impl Play<'_> {
         assertion: bool,
     ) -> Result<Typed, Reason> {
         let around = std::mem::take(&mut self.st.sensitive);
-        let parts = self.text_parts(pieces, line, assertion);
+        let parts = if !text.contains(['\n', '\r'])
+            && let Some(nodes) = crate::tree::repeated_text(pieces)
+        {
+            self.inline(&nodes, line)
+        } else {
+            self.text_parts(pieces, line, assertion)
+        };
         let secret = std::mem::replace(&mut self.st.sensitive, around);
         self.st.sensitive |= secret;
         Ok(Typed {

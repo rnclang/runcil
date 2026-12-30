@@ -101,6 +101,29 @@ pub(crate) fn expressions(pieces: Vec<Piece>, breaks: usize) -> Vec<Piece> {
         .unwrap_or(pieces)
 }
 
+/// A loop in a one-line string with some literal text outside the loop.
+/// A bare loop can produce no value. A line break taken by a tag can
+/// depend on the last iteration.
+pub(crate) fn repeated_text(pieces: &[Piece]) -> Option<Vec<Node>> {
+    if !pieces.iter().any(|piece| matches!(piece, Piece::Tag(..))) {
+        return None;
+    }
+    let numbered = pieces.iter().cloned().map(|piece| (piece, 1)).collect();
+    let nodes = tree(numbered, Blocks::default(), &|_| None).ok()?;
+    let plain = |node: &Node| matches!(node, Node::Text(..) | Node::Insert(..));
+    let supported = nodes.iter().all(|node| match node {
+        Node::For {
+            key: None, body, ..
+        } => body.iter().all(plain),
+        _ => plain(node),
+    });
+    let text = nodes
+        .iter()
+        .any(|node| matches!(node, Node::Text(t, _) if !t.trim().is_empty()));
+    let loops = nodes.iter().any(|node| matches!(node, Node::For { .. }));
+    (supported && text && loops).then_some(nodes)
+}
+
 /// [`expressions`] of the nodes, or `None` for a string that is not converted.
 fn in_line(mut nodes: Vec<Node>, breaks: usize) -> Option<Vec<Piece>> {
     // Jinja2 does not read the last line break of a string.

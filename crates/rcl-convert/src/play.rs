@@ -137,6 +137,9 @@ pub struct State {
     pub(crate) used: HashSet<String>,
     pub(crate) vars: Vec<(String, Arg)>,
     pub(crate) item: Option<(String, Binding)>,
+    /// Template loops inside the task. Their names take precedence even over
+    /// the task item. Other names still see the enclosing task.
+    local_depth: usize,
     /// The names of all loops of the file. No import can have one of them.
     pub(crate) loops: HashSet<String>,
     /// The tags of the file: the symbol and the text of the input.
@@ -898,6 +901,11 @@ impl<'a> Play<'a> {
             || self.st.used.contains(&candidate)
             || self
                 .st
+                .item
+                .as_ref()
+                .is_some_and(|(_, item)| item.ident == candidate)
+            || self
+                .st
                 .render
                 .as_ref()
                 .is_some_and(|render| render.has_name(&candidate))
@@ -935,11 +943,13 @@ impl<'a> Play<'a> {
         self.st
             .scopes
             .push(HashMap::from([(name.to_owned(), binding)]));
+        self.st.local_depth += 1;
     }
 
     /// Ends the scope of the last loop of a template.
     pub(crate) fn pop_local(&mut self) {
         self.st.scopes.pop();
+        self.st.local_depth -= 1;
     }
 
     /// The expression that reads a name of the scenario.
@@ -1039,10 +1049,37 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// Evaluate task and play variables in their own scope. A template
+    /// loop shadows names in its body, but not inside a referenced variable.
+    /// The task item remains visible and the value can contain its own loop.
+    pub(crate) fn variable_value(
+        &mut self,
+        value: &Arg,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let depth = std::mem::take(&mut self.st.local_depth);
+        let locals = self.st.scopes.split_off(self.st.scopes.len() - depth);
+        let result = self.arg(value, want, line);
+        self.st.scopes.extend(locals);
+        self.st.local_depth = depth;
+        result
+    }
+
     /// What `name` means here, in the order of precedence of Ansible: the
     /// loop variable, what `register` and `set_fact` gave, the `vars` of the
     /// task and its blocks, and the variables of the play.
     pub(crate) fn lookup(&self, name: &str) -> Option<Found> {
+        if let Some(b) = self
+            .st
+            .scopes
+            .iter()
+            .rev()
+            .take(self.st.local_depth)
+            .find_map(|s| s.get(name))
+        {
+            return Some(Found::Bound(b.clone()));
+        }
         if let Some((n, b)) = &self.st.item
             && n == name
         {

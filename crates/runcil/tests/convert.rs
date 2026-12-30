@@ -9520,6 +9520,179 @@ fn command_arguments_can_come_from_a_list_expression() {
 }
 
 #[test]
+fn an_inline_loop_has_its_own_scope() {
+    for (i, (text, control)) in [
+        ("x{% for n in [] %}{{ n }}{% endfor %}y", ""),
+        ("x{% for n in ['a', 'b'] %}{{ n }}{% endfor %}{{ n }}", ""),
+        (
+            "x{% for item in ['a', 'b'] %}{{ item }}{% endfor %}/{{ item }}",
+            "      loop: [outer]\n",
+        ),
+        (
+            "x{% for result in ['a', 'b'] %}{{ result }}{% endfor %}/{{ result }}",
+            "      loop: [outer]\n      loop_control: {loop_var: result}\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: /tmp/labels\n        content: \"{text}\"\n{control}"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("inline-scope-{i}"), &play);
+        assert_eq!(status, 0, "{text}: {report}\n{scenario}");
+        if i == 0 {
+            assert!(scenario.contains("content: \"xy\""), "{scenario}");
+        }
+        if !control.is_empty() {
+            let outer = scenario
+                .split_once("each: ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            let inner = scenario
+                .split_once(" for ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            assert_ne!(inner, outer, "{scenario}");
+            assert!(
+                scenario.contains(&format!("join([{inner} for {inner} in ")),
+                "{scenario}"
+            );
+            assert!(scenario.contains(&format!("/${outer}")), "{scenario}");
+        }
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(code, 0, "{entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn task_variables_do_not_capture_inner_template_names() {
+    for name in ["item", "result"] {
+        let control = if name == "item" {
+            ""
+        } else {
+            "      loop_control: {loop_var: result}\n"
+        };
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: /srv/message\n        content: \"x{{% for {name} in ['a','b'] %}}{{{{ label }}}}{{% endfor %}}/{{{{ {name} }}}}\"\n      vars:\n        label: '{{{{ {name} }}}}'\n      loop: [outer]\n{control}"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("inline-alias-{name}"), &play);
+        assert_eq!(code, 0, "{report}\n{scenario}");
+        let outer = scenario
+            .split_once("each: ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(
+            scenario.contains(&format!("join([{outer} for ")),
+            "{scenario}"
+        );
+        assert!(scenario.contains(&format!("/${outer}")), "{scenario}");
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(code, 0, "{entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_list_cannot_supply_a_mapping_loop() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mapping-loop-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("templates")).unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        "- hosts: all\n  tasks:\n    - template: {src: entry.j2, dest: /srv/message}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("templates/entry.j2"),
+        "x{% for k, v in [].items() %}{{ v }}{% endfor %}y",
+    )
+    .unwrap();
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains("not converted:"), "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
+    for (i, (text, accepted)) in [
+        (
+            "--{% for item in names %}{{ item }}+{% endfor %}{{ item }}",
+            true,
+        ),
+        (
+            "labels: {% for n in names if n != 'bad' %}{{ n }}{% endfor %}",
+            true,
+        ),
+        ("[{% for n in ['a', 'b'] %}x{% endfor %}]", true),
+        ("[{% for n in names %}{{ loop.index }}{% endfor %}]", false),
+        ("[{% for n in item %}{{ n }}{% endfor %}]", false),
+        ("[{% for n in names %}{{ n }}", false),
+        (
+            "[{% for n in names %}{% for k in names %}{{ k }}{% endfor %}{% endfor %}]",
+            false,
+        ),
+        ("{% for n in names %}{{ n }}{% endfor %}", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    names: [first, last]\n    item: outside\n  tasks:\n    - set_fact:\n        value: \"{text}\"\n      no_log: true\n    - copy:\n        dest: /tmp/labels\n        content: \"{{{{ value }}}}\"\n      no_log: true\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("inline-loop-{i}"), &play);
+        assert_eq!(status, i32::from(!accepted), "{text}: {report}\n{scenario}");
+        if *accepted {
+            assert!(scenario.contains("join(["), "{scenario}");
+            assert!(scenario.contains("sensitive: true"), "{scenario}");
+            assert!(!scenario.contains("param "), "{scenario}");
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        } else {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!report.contains(text), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    for (i, text) in [
+        "labels: {% for n in names %}{{ secret_result.stdout }}{% endfor %}",
+        "labels: {% for n in secret_result.stdout_lines %}{{ n }}{% endfor %}",
+        "labels: {% for n in names if n in secret_result.stdout %}{{ n }}{% endfor %}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    names: [first, last]\n  tasks:\n    - command: echo marker-sensitive\n      register: secret_result\n      no_log: true\n    - debug:\n        msg: \"{text}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("hidden-loop-{i}"), &play);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(status, 1, "{text}: {report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!report.contains("marker-sensitive"));
+        assert!(!scenario.contains("message \"labels:"), "{scenario}");
+    }
+}
+
+#[test]
 fn computed_argv_keeps_known_expansions_through_list_expressions() {
     for (i, (value, extra)) in [
         ("['cat', item ~ '/file']", "      loop: ['~', '/tmp']\n"),

@@ -1,0 +1,66 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    colors: [blue, red, blue, 'warm gold', 'ß$1']
+    shapes: [round, triangle]
+    style: plain
+    width: "42"
+    token: outside
+  tasks:
+    - name: Assemble labels
+      ansible.builtin.set_fact:
+        labels: >-
+          style={{ style }} size={{ width }}
+          {% for token in colors %} --color={{ token }} {% endfor %}
+          {% for token in shapes %} --shape={{ token }} {% endfor %}
+      no_log: true
+    - name: Write the selected labels
+      ansible.builtin.copy:
+        dest: "{{ out }}/labels"
+        content: "{{ labels }}"
+        mode: "0600"
+      no_log: true
+    - name: Keep the outer name and empty list
+      ansible.builtin.copy:
+        dest: "{{ out }}/outside"
+        content: "start:{{ token }}[{% for token in colors if token == 'absent' %}{{ token }}{% endfor %}]{{ token }}:end"
+        mode: "0600"
+    - name: The inner default name hides the current task item
+      ansible.builtin.copy:
+        dest: "{{ out }}/default-{{ item }}"
+        content: "x{% for item in ['a', 'b'] %}{{ item }}{% endfor %}/{{ item }}"
+        mode: "0600"
+      loop: [outer]
+    - name: The inner custom name hides the current task item
+      ansible.builtin.copy:
+        dest: "{{ out }}/custom-{{ result }}"
+        content: "x{% for result in ['a', 'b'] %}{{ result }}{% endfor %}/{{ result }}"
+        mode: "0600"
+      loop: [outer]
+      loop_control:
+        loop_var: result
+    - name: Skip an empty literal
+      ansible.builtin.copy:
+        dest: "{{ out }}/empty"
+        content: "left{% for n in [] %}{{ n }}{% endfor %}right"
+        mode: "0600"
+    - name: A variable reads the outer item, even inside a loop with that name
+      ansible.builtin.copy:
+        dest: "{{ out }}/alias-{{ item }}"
+        content: "x{% for item in ['a', 'b'] %}{{ label }}{% endfor %}/{{ item }}"
+        mode: "0600"
+      vars:
+        label: "{{ item }}"
+      loop: [outer]
+    - name: An indirect reference reads the original custom name
+      ansible.builtin.copy:
+        dest: "{{ out }}/indirect-{{ result }}"
+        content: "x{% for result in ['a', 'b'] %}{{ result }}:{{ label }};{% endfor %}/{{ result }}"
+        mode: "0600"
+      vars:
+        label: "{{ via }}"
+        via: "{{ result }}"
+      loop: [outer]
+      loop_control:
+        loop_var: result

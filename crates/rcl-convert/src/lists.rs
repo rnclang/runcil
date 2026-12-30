@@ -251,15 +251,7 @@ impl Play<'_> {
             return Err("a value that is no list has no elements".into());
         };
         let element = ((**ty).clone(), list.given.element());
-        if self.st.render.is_some() {
-            return self.with_local(ELEMENT, element, |p, own| Ok((f(p)?, own.to_owned())));
-        }
-        let own = self.free_ident("x");
-        self.push_local(ELEMENT, &own, element.0, element.1);
-        let out = f(self);
-        self.pop_local();
-        self.st.used.remove(&own);
-        Ok((out?, own))
+        self.with_local(ELEMENT, element, |p, own| Ok((f(p)?, own.to_owned())))
     }
 
     /// The order of a map can differ from the input order.
