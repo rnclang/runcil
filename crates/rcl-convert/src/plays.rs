@@ -17,6 +17,8 @@ use crate::{Error, Hosts, Kind, Line, Playbook, Use, disk, holds_tasks, hosts, y
 pub(crate) struct Joined {
     /// The module of each play, and where the play runs.
     pub plays: Vec<(PathBuf, Hosts)>,
+    /// Public argument file for an explicitly local run.
+    pub local_arguments: Option<String>,
     /// What the steps of all plays need.
     pub asks: Vec<Ask>,
     /// The types that the plays can agree on, for another conversion. It is
@@ -318,6 +320,7 @@ pub(crate) fn join(
     text: &str,
     use_: Use<'_>,
     refused: &mut Vec<Line>,
+    local: Option<&crate::inventory::Local>,
 ) -> Result<Joined, Error> {
     let mut reading = Reading {
         project,
@@ -340,12 +343,17 @@ pub(crate) fn join(
         .map(|(book, i)| hosts(&books[*book].shown, &books[*book].plays[*i]))
         .collect();
     let here = |hosts: &Hosts| project.is_run() && hosts.local;
-    if !matches!(use_, Use::Over(_)) && !places.iter().all(here) {
+    if !matches!(use_, Use::Over(_) | Use::Local(_)) && !places.iter().all(here) {
         crate::variable_files(project, path);
     }
     let several = plays.len() > 1;
+    if local.is_some() && (several || books.len() != 1) {
+        return Err(Error::new(
+            "--allow-local-inventory needs one play without imports",
+        ));
+    }
     let mut entry = Entry::default();
-    for (number, ((book, i), hosts)) in (1..).zip(plays.iter().zip(places)) {
+    for (number, ((book, i), mut hosts)) in (1..).zip(plays.iter().zip(places)) {
         let book = &books[*book];
         let file = if several {
             PathBuf::from(format!("{stem}-{number}.rcl"))
@@ -354,6 +362,10 @@ pub(crate) fn join(
         };
         let before = project.facts();
         let mut done = book.play(project, *i, &file)?;
+        if let Some(args) = local {
+            out.local_arguments = Some(args.arguments(project, Some(&done))?);
+            hosts.local = true;
+        }
         if several && done.steps {
             // sudo of the hosts does not reach a play on this machine.
             done.asks

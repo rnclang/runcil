@@ -3,7 +3,8 @@
 //! into the build cache, and replace this process with it.
 
 use std::fs::File;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
@@ -69,6 +70,8 @@ struct Options<'a> {
     offline: bool,
     no_cache: bool,
     project: rcl_project::Options,
+    /// The encrypted YAML file named by the caller, never by the project.
+    sops: Option<&'a Path>,
     /// The path of the scenario, as given.
     path: &'a str,
     /// The options of the program that stand before the path, as given.
@@ -101,6 +104,37 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         Request::Version => return crate::version(&[]),
     };
     let path = Path::new(options.path);
+    if options.sops.is_some() && (options.remote.is_some() || is_program(path)) {
+        return Err(Failure::Usage(
+            "--sops-file needs source on this machine".to_owned(),
+        ));
+    }
+    let local = options.project.allow_local_inventory;
+    if local {
+        if options.remote.is_some() || !rcl_project::is_ansible(path) || is_program(path) {
+            return Err(Failure::Usage(
+                "--allow-local-inventory needs an Ansible playbook on this machine".to_owned(),
+            ));
+        }
+        options.hosts.unused(false, &options.program)?;
+        if inventory::find(&options.program)?.is_none() {
+            return Err(Failure::Usage(
+                "--allow-local-inventory needs --inventory before the playbook".to_owned(),
+            ));
+        }
+        for args in [options.program.as_slice(), options.scenario] {
+            for name in ["--args-file", "--limit", "--forks", "--max-failures"] {
+                if inventory::has_option(args, name) {
+                    return Err(Failure::Usage(format!(
+                        "--allow-local-inventory does not take {name}"
+                    )));
+                }
+            }
+        }
+        if inventory::has_option(options.scenario, "--inventory") {
+            return Err(Failure::Usage("--inventory is given twice".to_owned()));
+        }
+    }
     if is_program(path) {
         return built(path, &options);
     }
@@ -125,7 +159,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         options.project.inventory = Some(hosts.given(&given)?);
     }
     let run = source::Run {
-        login: inventory.then_some(&hosts.login),
+        login: (inventory && !local).then_some(&hosts.login),
         shows: only_shows(&options.program, options.scenario),
     };
     let Some(input) = checked_plan(path, &language, &options.project, Some(&run))? else {
@@ -167,14 +201,24 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
             crate::secrets::gather(&interface, &input.manifest, &input.root, &args)
         });
     }
-    // The program gets the inventory that the tool read in the place of its
-    // option.
-    let file = input
-        .inventory
-        .as_deref()
-        .map(inventory::file)
-        .transpose()?;
-    let number = file.as_ref().map(inventory::option);
+    // A single, explicitly local host gives only public arguments. Keep
+    // the same file open through validation and execution. A remote run
+    // still gets the inventory of the wrapper.
+    let text = if local {
+        Some(input.local_arguments.as_deref().ok_or_else(|| {
+            Failure::Input("--allow-local-inventory needs one local host and one play".to_owned())
+        })?)
+    } else {
+        input.inventory.as_deref()
+    };
+    let file = text.map(inventory::file).transpose()?;
+    let number = file.as_ref().map(|file| {
+        if local {
+            format!("--args-file=/dev/fd/{}", file.as_raw_fd())
+        } else {
+            inventory::option(file)
+        }
+    });
     let mut args = given.clone();
     if let Some(option) = &number
         && let Some((place, _)) = inventory::find(&given)?
@@ -182,6 +226,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         args.splice(place, [option.as_str()]);
     }
     args.splice(0..0, added.iter().map(String::as_str));
+    let rewound = number.as_deref().filter(|_| local);
     Program {
         target,
         link: options.link,
@@ -195,7 +240,19 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         &args,
         show.then_some(path),
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
-        |check| Sources::obtain(&interface, &input.manifest, &input.root, &args, check),
+        |check| match options.sops {
+            Some(path) => {
+                Sources::from_sops(&interface, &input.manifest, path, &args, rewound, check)
+            }
+            None => Sources::obtain(
+                &interface,
+                &input.manifest,
+                &input.root,
+                &args,
+                rewound,
+                check,
+            ),
+        },
     )
 }
 
@@ -324,7 +381,10 @@ fn replace(
     crate::descriptors::restore();
     let mut command = crate::vault::scenario_command(program);
     command.arg0(arg0).args(&secrets.options).args(args);
-    if let Some(file) = file {
+    if let Some(mut file) = file {
+        if let Err(e) = file.rewind() {
+            return Failure::Error(format!("the public input file: {e}"));
+        }
         crate::descriptors::inherit(&mut command, file);
     }
     not_started(program, &command.exec())
@@ -395,7 +455,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         });
     }
     let arg0 = format!("runcil run {}", options.path);
-    let secrets = Sources::obtain(&interface, &manifest, &root, &args, &|| {
+    let secrets = Sources::obtain(&interface, &manifest, &root, &args, None, &|| {
         check(&program, &arg0, &args, None)
     })?;
     Err(replace(&program, &arg0, &secrets, &args, None))
@@ -405,7 +465,9 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
 /// (design/architecture.md, section 3.3). The option is no option for users.
 fn check(program: &Path, arg0: &str, args: &[&str], file: Option<&File>) -> Result<(), Failure> {
     let mut command = crate::vault::scenario_command(program);
-    if let Some(file) = file {
+    if let Some(mut file) = file {
+        file.rewind()
+            .map_err(|e| Failure::Error(format!("the public input file: {e}")))?;
         crate::descriptors::inherit(&mut command, file);
     }
     let output = command
@@ -448,6 +510,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut hosts = inventory::Options::default();
     let mut remote = None;
     let mut remote_dir = None;
+    let mut sops = None;
     let mut builds = None;
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
@@ -470,6 +533,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 offline,
                 no_cache,
                 project,
+                sops,
                 path: arg,
                 program,
                 scenario: &args[i + 1..],
@@ -495,11 +559,24 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
         match name {
             "--help" | "-h" => return Ok(Request::Help),
             "--version" => return Ok(Request::Version),
+            "--allow-local-inventory" if inline.is_none() => {
+                if project.allow_local_inventory {
+                    return Err(Failure::Usage(
+                        "--allow-local-inventory is given twice".to_owned(),
+                    ));
+                }
+                project.allow_local_inventory = true;
+            }
             "--no-cache" if inline.is_none() => no_cache = true,
             "--offline" if inline.is_none() => offline = true,
             "--link" => link = Some(parse_link(value()?)?),
             "--remote" => remote = Some(value()?),
             "--remote-dir" => remote_dir = Some(value()?),
+            "--sops-file" => {
+                if sops.replace(Path::new(value()?)).is_some() {
+                    return Err(Failure::Usage("--sops-file is given twice".to_owned()));
+                }
+            }
             key if crate::source::PROJECT_OPTIONS.contains(&key) => {
                 crate::source::project_option(&mut project, key, value()?)?
             }

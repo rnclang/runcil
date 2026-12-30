@@ -75,6 +75,8 @@ pub struct Options {
     /// The inventory of a run, for an entry that is a file of Ansible
     /// (inventory.md, section 8). It wins over `runs_here`.
     pub inventory: Option<Given>,
+    /// The caller allows an Ansible inventory to name this machine.
+    pub allow_local_inventory: bool,
 }
 
 impl Options {
@@ -249,6 +251,7 @@ impl Project {
         let mut converted = Converted::default();
         converted.runs_here = options.runs_here;
         converted.given.clone_from(&options.inventory);
+        converted.allow_local_inventory = options.allow_local_inventory;
         let mut project = Self::read(root, name, source, reader, target, converted, manifest)
             .map_err(LoadError::Entry)?;
         let accept = &project.manifest.accept;
@@ -720,6 +723,11 @@ impl Project {
     /// cannot have it. `None` for an entry that is no file of Ansible.
     pub fn inventory(&self) -> Option<Result<&Inventory, &rcl_convert::Error>> {
         self.converted.inventory.as_ref().map(Result::as_ref)
+    }
+
+    /// The public arguments of the one explicitly local host of the entry.
+    pub fn local_arguments(&self) -> Option<&str> {
+        self.converted.local_arguments.as_deref()
     }
 
     /// The inventory as the options give it.

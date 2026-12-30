@@ -113,7 +113,8 @@ those of the playbook after it.
   scenario, with one value for all hosts: give it with `--secret-file` or another
   option of [Run](run.md). For a file that is under a vault as a whole, name a
   copy in plain text.
-- **What the inventory cannot say.** `ansible_connection` and other variables
+- **What the inventory cannot say.** Except for [one explicitly local
+  host](#one-host-on-this-computer), `ansible_connection` and other variables
   without a form in Runcil are errors with their line. Accept the inventory in
   `runcil.yaml` if they do not matter, as in the next section. Every run then
   prints what it leaves out.
@@ -132,6 +133,28 @@ unless the options say the same for all hosts: `--become`, `--become-user`,
 `--ask-password`, `--ask-become-password` and `--identity-file`.
 `ansible_become_user` is also an error if a task has `become_user` with another
 user, because the variable wins with Ansible.
+
+### One host on this computer
+
+Use `--allow-local-inventory` when a play names one host and the inventory
+explicitly selects the local connection. The flag authorizes tasks to run on
+the computer that starts Runcil. Review the play and its public arguments
+first. The inventory alone cannot grant this permission.
+
+```sh
+runcil run --allow-local-inventory --inventory hosts.yml site.yml --dry-run
+```
+
+Put both options before the playbook. The inventory must have exactly one
+host with `ansible_connection: local`. The play can select the host by name,
+a group that contains it or `all`. Runcil supplies the public values the
+play uses with their original types. It runs once without opening an SSH
+connection to that host.
+
+Use a single play. A remote destination, a nonlocal connection, another
+inventory or an argument file, `--limit`, `--forks` and `--max-failures`
+are errors. To use a SOPS file as well, grant that permission separately
+with [`--sops-file`](run.md#one-encrypted-file).
 
 ## What cannot be converted
 

@@ -107,6 +107,29 @@ impl Given {
         }
     }
 
+    /// A named local host requires explicit consent and an unambiguous
+    /// inventory of Ansible. Never reinterpret a remote host as local.
+    pub(crate) fn local(
+        &self,
+        project: &Project,
+        dirs: &[PathBuf],
+    ) -> Result<inventory::Local, Error> {
+        if self.path == Path::new("-")
+            || is_sealed(&self.text)
+            || self.text.starts_with("#!")
+            || !self.is_of_ansible()
+        {
+            return Err(Error::new(
+                "--allow-local-inventory needs a static Ansible inventory file",
+            ));
+        }
+        inventory::convert(project, &self.path, &self.text, dirs)?.ok_or_else(|| {
+            Error::new(
+                "--allow-local-inventory needs exactly one host with ansible_connection: local",
+            )
+        })
+    }
+
     /// The inventory for a run of the playbooks in the directories `dirs`,
     /// which have plays on this machine for the hosts `local`.
     pub(crate) fn read(

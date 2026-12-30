@@ -141,6 +141,66 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// With an explicit file the caller supplies the complete set of
+    /// string secrets. No fallback provider or command gets a chance to run.
+    pub fn from_sops(
+        program: &Interface,
+        manifest: &Manifest,
+        path: &Path,
+        args: &[&str],
+        rewound: Option<&str>,
+        check: &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<Sources, Failure> {
+        let line = CommandLine::with_rewound(program, args, rewound);
+        if line.prints {
+            return Ok(Self::default());
+        }
+        let conflict = || {
+            Failure::Usage(
+                "--sops-file needs one source for every protected string and no competing sources"
+                    .to_owned(),
+            )
+        };
+        if program.secrets.is_empty()
+            || program
+                .values
+                .iter()
+                .any(|v| v.bytes || v.question.is_some())
+            || line.options.iter().any(|(_, name, _)| {
+                matches!(
+                    *name,
+                    "secret-file" | "secret-env" | "secret-fd" | "secrets-fd"
+                )
+            })
+            || program.secrets.iter().any(|n| {
+                manifest.secrets.contains_key(n)
+                    || std::env::var_os(format!("{VARIABLE}{n}")).is_some()
+            })
+        {
+            return Err(conflict());
+        }
+        if line.once {
+            return Err(Failure::Usage(
+                "--sops-file needs arguments that can be checked before the run".to_owned(),
+            ));
+        }
+        check()?;
+        let text = crate::sops::values(path, &program.secrets)?;
+        if text.len() > LARGEST {
+            return Err(Failure::Refused(
+                "runcil: --sops-file: the bound values exceed 16 KiB".to_owned(),
+            ));
+        }
+        let pipe = held(&text).map_err(|_| {
+            Failure::Refused("runcil: --sops-file: a pipe cannot hold the bound values".to_owned())
+        })?;
+        Ok(Sources {
+            options: vec!["--secrets-fd".into(), pipe.as_raw_fd().to_string().into()],
+            pipes: vec![pipe],
+            ..Self::default()
+        })
+    }
+
     /// Runs the commands of the manifest, asks Vault, and gives the options
     /// for the secrets of a program. `args` is the command line of the program. The
     /// errors are reported together, in the order of the declarations.
@@ -152,10 +212,11 @@ impl Sources {
         manifest: &Manifest,
         root: &Path,
         args: &[&str],
+        rewound: Option<&str>,
         check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<Sources, Failure> {
         let mut sources = Sources::default();
-        let line = CommandLine::of(program, args);
+        let line = CommandLine::with_rewound(program, args, rewound);
         if line.prints {
             return Ok(sources);
         }
@@ -434,7 +495,7 @@ pub fn gather(
             return wrong("is given twice");
         }
     }
-    let sources = Sources::obtain(interface, manifest, root, args, &|| Ok(()))?;
+    let sources = Sources::obtain(interface, manifest, root, args, None, &|| Ok(()))?;
     let mut values = serde_json::Map::new();
     let mut errors = Vec::new();
     // The wrapper of a run over an inventory has the secrets of the scenario
@@ -664,6 +725,16 @@ impl<'a> CommandLine<'a> {
     /// Reads the arguments as the program does (tool.md, section "The
     /// command line of a scenario"). The program reports the errors.
     fn of(program: &Interface, args: &[&'a str]) -> CommandLine<'a> {
+        Self::with_rewound(program, args, None)
+    }
+
+    /// The tool rewinds its own local argument file after validation.
+    /// A caller's file or pipe is still subject to the usual check.
+    fn with_rewound(
+        program: &Interface,
+        args: &[&'a str],
+        rewound: Option<&str>,
+    ) -> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
@@ -718,6 +789,7 @@ impl<'a> CommandLine<'a> {
                         line.secrets.entry(secret).or_insert((name, source));
                     }
                 }
+                "args-file" if Some(arg) == rewound => {}
                 "args-file" | "inventory" => line.once |= value.is_some_and(read_once),
                 "events" => line.json = value == Some("json"),
                 _ => {}
@@ -763,6 +835,15 @@ mod tests {
         );
         assert!(!line.prints);
         assert!(CommandLine::of(&program, &["--release", "x", "--help"]).prints);
+        // Only the generated option can be replayed. A second input
+        // from the caller may still be a stream with no second read.
+        let generated = "--args-file=/dev/fd/17";
+        let read = |args: &[&str]| CommandLine::with_rewound(&program, args, Some(generated)).once;
+        assert!(!read(&[generated]));
+        assert!(read(&[generated, "--args-file=-"]));
+        assert!(read(&["--inventory", "-", generated]));
+        assert!(CommandLine::of(&program, &["--args-file=-"]).once);
+
         // A value can be `--`, which then ends nothing.
         for (args, json) in [
             (&["--release", "--", "--events=json"][..], true),

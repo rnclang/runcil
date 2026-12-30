@@ -400,6 +400,8 @@ pub struct Input {
     /// The inventory for the program, if the tool read it for a file of
     /// Ansible.
     pub inventory: Option<String>,
+    /// Values of the local host, for the argument file of a single run.
+    pub local_arguments: Option<String>,
     pub manifest: rcl_project::Manifest,
     /// The number of the notes about files of Ansible.
     pub notes: usize,
@@ -596,6 +598,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
             manifest: project.manifest().clone(),
             notes: project.notes().len(),
             files: project.files().map(str::to_owned).collect(),
+            local_arguments: project.local_arguments().map(str::to_owned),
             store: project.into_resources(),
             wrapper: None,
             inventory: None,
