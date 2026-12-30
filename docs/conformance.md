@@ -91,3 +91,57 @@ names the pin, the input, the expected and the actual result. The pinned commit 
 without the file has nothing to compare. [Known failures of the corpus](../conformance/grammar-corpus-failures.txt)
 name each input by its root and its source as a JSON string, with the same
 rules as the other list.
+
+## Release coverage
+
+Every release rehearsal and tagged build runs the pinned suite on Linux
+and macOS, each on amd64 and arm64. The stage harness uses the host pack
+and kit from the full archive. For scripted operations it uses a test pack
+built from the runtime revision in CI. A case is identified by its stage,
+file and exact name. The release accepts no expected failures.
+
+The release workflow uploads a separate JSON file for each stage on each
+native host. The [aggregator](../tests/coverage/check.py) runs before the
+workflow signs anything. It checks both source revisions, all four hosts
+and each complete set of case names. A host must pass every applicable
+case. The only other permitted result is `other-target` for a case that
+names a different platform. A pass elsewhere cannot hide a local failure.
+The total counts each case once across hosts.
+
+To generate the reports locally, start in a checkout with the usual test
+packs and kit. Run the following on each native machine at the same commit.
+
+```sh
+unset RUN RUNCIL_SPEC_DIR
+cargo xtask spec check
+RUNCIL_CASE_COMMIT=$(git rev-parse HEAD)
+RUNCIL_CASE_REPORT=$(mktemp -d)
+export RUNCIL_CASE_COMMIT RUNCIL_CASE_REPORT
+cargo test --locked -p rcl-conformance --test stages -- --nocapture
+```
+
+Keep each result directory separately under `reports/`. Run
+`python3 tests/coverage/check.py reports --commit "$(git rev-parse HEAD)"`
+to verify the complete set. The checker uses only the standard library.
+Run `python3 tests/coverage/test_check.py` for its negative controls.
+
+[The original inventory](../conformance/coverage.json) freezes the 4,235
+cases at specification commit `62353502255bd16e0ab370724d97e3e2418a8669`.
+Its hashes cover the sorted identities of each stage, including the final
+line feed. Its target map lists the platform-specific evaluations and runs.
+Keep this file unchanged. A new case cannot replace a missing original.
+
+After updating the specification, compare the pinned files with a checkout
+of that original revision. The following commands need Python with PyYAML.
+
+```sh
+python3 tests/coverage/snapshot.py ../original | cmp - conformance/coverage.json
+python3 tests/coverage/snapshot.py rnclang --baseline ../original > candidate.json
+diff -u conformance/additions.json candidate.json
+```
+
+Review the differences against the specification before updating
+[the additions](../conformance/additions.json). Each entry maps one new
+identity to its host, or to `null` for all hosts. A rename, a deletion or
+a change of target of an original case fails this comparison. The release
+requires the original set and every addition and reports them separately.

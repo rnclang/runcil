@@ -41,6 +41,7 @@ struct Results {
     total: usize,
     failed: usize,
     other_target: usize,
+    observed: Vec<(String, &'static str)>,
 }
 
 impl Results {
@@ -95,12 +96,19 @@ impl Results {
             total: 0,
             failed: 0,
             other_target: 0,
+            observed: Vec::new(),
         }
     }
 
     fn observe(&mut self, file: &str, name: &str, outcome: Outcome) {
         let id = format!("{file}\t{name}");
         self.total += 1;
+        let status = match &outcome {
+            Outcome::Passed => "passed",
+            Outcome::Failed(_) => "failed",
+            Outcome::OtherTarget => "other-target",
+        };
+        self.observed.push((id.clone(), status));
         let known = self.pending.remove(&id);
         let mismatch = match outcome {
             Outcome::Passed => None,
@@ -192,7 +200,48 @@ fn stage_files<T>(
             results.observe(&file, &name, outcome);
         }
     }
+    if let Some(dir) = std::env::var_os("RUNCIL_CASE_REPORT") {
+        record_stage(Path::new(&dir), part, &results.observed);
+    }
     results.finish(part);
+}
+
+/// Release builds run this suite natively on each host. A report lists every
+/// identity, even when the case runs on another machine or is a known failure.
+fn record_stage(dir: &Path, stage: &str, cases: &[(String, &str)]) {
+    use std::env::{self, consts};
+    assert!(
+        env::var_os("RUNCIL_SPEC_DIR").is_none(),
+        "use the pinned specification"
+    );
+    assert!(
+        env::var_os("RUN").is_none(),
+        "use the native host without emulation"
+    );
+    let os = match consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let spec = include_str!("../../../../spec.lock")
+        .lines()
+        .find_map(|line| line.strip_prefix("commit "))
+        .expect("pinned specification");
+    let commit = env::var("RUNCIL_CASE_COMMIT").expect("the checkout of the test suite");
+    let report = serde_json::json!({
+        "stage": stage,
+        "host": format!("{os}/{arch}"),
+        "spec": spec,
+        "commit": commit,
+        "cases": cases,
+    });
+    let target =
+        fs::File::create_new(dir.join(format!("{stage}.json"))).expect("a new stage report");
+    serde_json::to_writer(target, &report).expect("write the stage report");
 }
 
 fn diagnostic(want: Option<&Expected>, got: Option<&Diagnostic>) -> Option<String> {

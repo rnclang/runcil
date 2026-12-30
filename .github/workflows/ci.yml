@@ -69,6 +69,9 @@ jobs:
           --skip streams::
           --skip no_output_of_a_program_shows_a_secret
 
+      - name: Test the release case checks
+        run: python3 tests/coverage/test_check.py
+
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
       # and cargo and rcl-spec are told not to use the network.
