@@ -268,6 +268,49 @@ jobs:
           fi
           bash tests/check-archive.sh "$FULL"
 
+      - name: Check out the runtime for the scripted host
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rnclang/runtime
+          ref: ${{ needs.plan.outputs.runtime }}
+          path: runtime
+          persist-credentials: false
+
+      - name: Build the test pack for this native host
+        working-directory: runtime
+        run: |
+          rustup toolchain install
+          cargo xtask spec
+          cargo xtask pack --target "$TARGET" --variant test
+
+      - name: Check the pinned cases with the bundled pack and kit
+        env:
+          RUNCIL_HISTORY: "off"
+          RUNCIL_CASE_REPORT: ${{ runner.temp }}/cases
+        run: |
+          cargo xtask spec check
+          RUNCIL_CASE_COMMIT=$(git rev-parse HEAD)
+          export RUNCIL_CASE_COMMIT
+          test "$RUNCIL_CASE_COMMIT" = "$GITHUB_SHA"
+          system=${TARGET//\//-}
+          digest=$(awk -v file="pack-$system.tar.zst" '$1=="pack" && $3==file {print $2}' toolchain.lock)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          test -f "$FULL/lib/runcil/$digest/pack.json"
+          test -f "runtime/target/packs/$system-test/pack.json"
+          mkdir "$RUNCIL_CASE_REPORT" "$RUNNER_TEMP/case-parts"
+          ln -s "$FULL/lib/runcil/$digest" "$RUNNER_TEMP/case-parts/host"
+          ln -s "$PWD/runtime/target/packs/$system-test" "$RUNNER_TEMP/case-parts/host-test"
+          export RUNCIL_TOOLCHAIN="$RUNNER_TEMP/case-parts:$FULL/lib/runcil"
+          cargo test --locked -p rcl-conformance --test stages -- --nocapture
+
+      - name: Upload the case results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases-${{ matrix.os }}
+          path: ${{ runner.temp }}/cases/*.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload the files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -284,6 +327,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Check out the case inventory
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the four reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cases-*
+          path: reports
+
+      - name: Require every case on each applicable host before signing
+        run: |
+          python3 tests/coverage/test_check.py
+          python3 tests/coverage/check.py reports --commit "$GITHUB_SHA" > case-summary.txt
+          cat case-summary.txt
+          cat case-summary.txt >> "$GITHUB_STEP_SUMMARY"
+
       - name: Download the files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
