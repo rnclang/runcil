@@ -1640,11 +1640,13 @@ impl<'a> Play<'a> {
         if matches!(short, "template" | "copy")
             && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors)?
         {
-            let mut out = Vec::new();
-            for task in &tasks {
-                out.extend(self.task(task, end, outer)?);
-            }
-            return Ok(out);
+            let register = node.get("register").and_then(Node::text).filter(|_| {
+                binding.is_some()
+                    && tasks
+                        .iter()
+                        .all(|t| !LOOPS.iter().any(|k| t.get(k).is_some()))
+            });
+            return self.source_steps(&tasks, register, end, outer);
         }
         let delegate = inh.local;
         let mut args = Args::of(
