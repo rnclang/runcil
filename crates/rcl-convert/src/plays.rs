@@ -242,10 +242,10 @@ pub(crate) fn has_variables(playbook: &Path) -> bool {
 }
 
 impl Reading<'_> {
-    fn read(&mut self, path: &Path, text: &str) -> Result<(), Error> {
+    fn read(&mut self, path: &Path, text: &str, vars: Option<&yaml::Node>) -> Result<(), Error> {
         let real = disk::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.open.push(real);
-        let book = Playbook::read(self.project, path, text, self.books.is_empty())?;
+        let book = Playbook::read(self.project, path, text, self.books.is_empty(), vars)?;
         let index = self.books.len();
         let entries = book.plays.clone();
         let shown = book.shown.clone();
@@ -270,15 +270,8 @@ impl Reading<'_> {
     fn import(&mut self, from: &Path, node: &yaml::Node) -> Result<Result<(), String>, Error> {
         let value = node.get("import_playbook");
         let name = value.and_then(yaml::Node::text).unwrap_or_default().trim();
-        let mut keys = node.entries().unwrap_or_default().iter();
-        let other = keys.find_map(|(key, _)| {
-            let key = key.text().unwrap_or_default();
-            (!matches!(key, "import_playbook" | "name")).then_some(key)
-        });
-        if let Some(key) = other {
-            return Ok(Err(format!(
-                "{key} on import_playbook is not converted: write it into the playbook {name}"
-            )));
+        if let Err(reason) = crate::var_files::import_options(node, name) {
+            return Ok(Err(reason));
         }
         if name.contains("{{") {
             let text = "import_playbook with a computed name is not converted";
@@ -308,7 +301,7 @@ impl Reading<'_> {
         if !playbook || holds_tasks(&path, &text, 0)? {
             return Ok(Err(format!("the file {name} is no playbook")));
         }
-        self.read(&path, &text).map(Ok)
+        self.read(&path, &text, node.get("vars")).map(Ok)
     }
 }
 
@@ -329,7 +322,7 @@ pub(crate) fn join(
         open: Vec::new(),
         refused,
     };
-    reading.read(path, text)?;
+    reading.read(path, text, None)?;
     let Reading { books, plays, .. } = reading;
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let name = PathBuf::from(format!("{stem}.rcl"));

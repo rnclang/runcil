@@ -9856,6 +9856,284 @@ fn a_secret_stands_only_where_a_run_protects_it() {
 }
 
 #[test]
+fn an_import_keeps_numbered_play_names_distinct_in_either_order() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("import-numbered-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| fs::write(dir.join(name), data).unwrap();
+    let leaf = "- hosts: localhost\n  gather_facts: false\n  vars: {place: base}\n  tasks:\n    - debug: {msg: 'first={{ place }}'}\n";
+    put(
+        "leaf.yml",
+        &format!("{leaf}{}", leaf.replace("first=", "second=")),
+    );
+    put("leaf-1.yml", &leaf.replace("base", "solo"));
+    put("leaf_2-2.yml", &leaf.replace("base", "nearby"));
+    for (i, (source, explicit, expected)) in [
+        (
+            "leaf",
+            "leaf-1",
+            [
+                ("leaf_3-1", "first=bound"),
+                ("leaf_3-2", "second=bound"),
+                ("leaf-1", "first=solo"),
+            ],
+        ),
+        (
+            "leaf-1",
+            "leaf",
+            [
+                ("leaf-1_2", "first=bound"),
+                ("leaf-1", "first=base"),
+                ("leaf-2", "second=base"),
+            ],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(
+            "site.yml",
+            &format!("- ansible.builtin.import_playbook: {source}.yml\n  vars: {{place: bound}}\n"),
+        );
+        let selected = format!("{explicit}.yml");
+        for (out, inputs) in [
+            ("first", ["site.yml", selected.as_str()]),
+            ("last", [selected.as_str(), "site.yml"]),
+        ] {
+            let out = format!("{i}-{out}");
+            let (code, log) = runcil(
+                &dir,
+                &["convert", inputs[0], inputs[1], "leaf_2-2.yml", "-o", &out],
+            );
+            assert_eq!(code, 0, "{i}: {log}");
+            for &(file, value) in expected.iter().chain([("leaf_2-2", "first=nearby")].iter()) {
+                let name = format!("{out}/{file}.rcl");
+                let got = fs::read_to_string(dir.join(&name)).unwrap();
+                let (task, binding) = value.split_once('=').unwrap();
+                assert!(
+                    got.contains(&format!("message \"{task}=$place\"")),
+                    "{name}: {got}"
+                );
+                assert!(
+                    got.contains(&format!("place: \"{binding}\"")),
+                    "{name}: {got}"
+                );
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", &name]);
+                assert_eq!(code, 0, "{log}");
+            }
+        }
+        assert_eq!(
+            tree(&dir.join(format!("{i}-first"))),
+            tree(&dir.join(format!("{i}-last")))
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_import_keeps_the_scenario_names_of_explicit_inputs_free() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("import-stems-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| fs::write(dir.join(name), data).unwrap();
+    let leaf = "- hosts: localhost\n  gather_facts: false\n  vars: {place: base}\n  tasks:\n    - debug: {msg: 'place={{ place }}'}\n";
+    put(
+        "site.yml",
+        "- import_playbook: leaf.yml\n  vars: {place: override}\n",
+    );
+    put("leaf.yml", leaf);
+    put("leaf_2.yml", &leaf.replace("base", "neighbor"));
+    for (out, inputs) in [
+        ("first", ["site.yml", "leaf.yml"]),
+        ("last", ["leaf.yml", "site.yml"]),
+    ] {
+        let (code, log) = runcil(&dir, &["convert", inputs[0], inputs[1], "-o", out]);
+        assert_eq!(code, 0, "{log}");
+        for (file, value) in [("leaf", "base"), ("leaf_2", "override")] {
+            let path = format!("{out}/{file}.rcl");
+            let got = fs::read_to_string(dir.join(&path)).unwrap();
+            assert!(got.contains(value), "{got}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", &path]);
+            assert_eq!(code, 0, "{log}");
+        }
+    }
+    for file in ["leaf.rcl", "leaf_2.rcl"] {
+        assert_eq!(
+            fs::read(dir.join("first").join(file)).unwrap(),
+            fs::read(dir.join("last").join(file)).unwrap()
+        );
+    }
+    let (code, log) = runcil(
+        &dir,
+        &[
+            "convert",
+            "site.yml",
+            "leaf.yml",
+            "leaf_2.yml",
+            "-o",
+            "three",
+        ],
+    );
+    assert_eq!(code, 0, "{log}");
+    for (file, value) in [
+        ("leaf", "base"),
+        ("leaf_2", "neighbor"),
+        ("leaf_3", "override"),
+    ] {
+        let got = fs::read_to_string(dir.join(format!("three/{file}.rcl"))).unwrap();
+        assert!(got.contains(value), "{got}");
+    }
+    let check = ["check", "--os", "linux", "site.yml"];
+    for (i, vars) in ["null", "", "{}"].iter().enumerate() {
+        put("leaf.yml", &leaf.replace("{place: base}", vars));
+        let (code, log) = runcil(&dir, &check);
+        assert_eq!(code, 0, "{log}");
+        let out = format!("empty-{i}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(code, 0, "{log}");
+        let got = fs::read_to_string(dir.join(out).join("leaf.rcl")).unwrap();
+        assert!(got.contains("override"), "{got}");
+    }
+    put("leaf.yml", &leaf.replace("{place: base}", "[bad]"));
+    for args in [&check[..], &["convert", "site.yml", "-o", "bad"][..]] {
+        let (code, log) = runcil(&dir, args);
+        assert_ne!(code, 0, "{log}");
+        assert!(log.contains("must be a mapping"), "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn import_variables_apply_to_each_play_and_refuse_unsupported_forms() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("import-vars-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let put = |name: &str, data: &str| fs::write(dir.join(name), data).unwrap();
+    let check = ["check", "--os", "linux", "site.yml"];
+    let play =
+        "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: 'number={{ n + 4 }}'}\n";
+    put("child.yml", &format!("{play}{play}"));
+    put("site.yml", "- import_playbook: child.yml\n  vars: {n: 2}\n");
+    let (code, log) = runcil(&dir, &check);
+    assert_eq!(code, 0, "{log}");
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "valid"]);
+    assert_eq!(code, 0, "{log}");
+    for entry in ["valid/child-1.rcl", "valid/child-2.rcl"] {
+        let scenario = fs::read_to_string(dir.join(entry)).unwrap();
+        assert!(
+            scenario.contains("n: 2") && !scenario.contains("param n:"),
+            "{scenario}"
+        );
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+        assert_eq!(code, 0, "{log}");
+    }
+
+    put("extra.yml", "n: 2\n");
+    for (i, key) in ["import_playbook", "ansible.builtin.import_playbook"]
+        .iter()
+        .enumerate()
+    {
+        put(
+            "site.yml",
+            &format!("- {key}: child.yml\n  vars_files: [extra.yml]\n"),
+        );
+        let out = format!("directive-{i}");
+        for (args, expected) in [
+            (&check[..], 3),
+            (&["convert", "site.yml", "-o", &out][..], 1),
+        ] {
+            let (code, report) = runcil(&dir, args);
+            assert_eq!(code, expected, "{report}");
+            assert!(report.contains("vars_files on import_playbook"), "{report}");
+        }
+        assert!(!dir.join(out).join("child-1.rcl").exists());
+    }
+    for (i, options) in [
+        "bad: ['a']",
+        "vars: {tags: outer}",
+        "vars: {inventory_hostname: override}",
+        "vars: {ansible_connection: local}",
+        "vars: {flavor: '{{ selected }}'}",
+        "vars: {flavor: '{{ ansible_host }}'}",
+        "vars: {flavor: !vault EXCLUDE}",
+        "vars: {flavor: 'ENC[EXCLUDE]'}",
+        "vars: [[a]]",
+        "vars: {flavor: [one, two]}",
+        "vars: {flavor: {name: x}}",
+        "vars: {active: true}\n  when: approved",
+        "vars: {active: true}\n  tags: [work]",
+        "vars: {1: bad}",
+        "vars: {'bad-name': 'bad'}",
+        "vars: {active: true}\n  vars_files: [extra.yml]",
+        "vars: {active: true}\n  become: yes",
+        "vars: {active: true}\n  connection: local",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(
+            "site.yml",
+            &format!("- import_playbook: child.yml\n  {options}\n"),
+        );
+        let (code, report) = runcil(&dir, &check);
+        assert_eq!(code, 3, "{options}: {report}");
+        assert!(!report.contains("EXCLUDE"), "{report}");
+        let out = format!("refused-{i}");
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(code, 1, "{options}: {report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!report.contains("EXCLUDE"), "{report}");
+        assert!(!dir.join(out).join("child-1.rcl").exists());
+    }
+    put("site.yml", "- import_playbook: child.yml\n  vars: {n: 2}\n");
+    put(
+        "inner.yml",
+        "- hosts: all\n  tasks:\n    - debug: {msg: '{{ n }}'}\n",
+    );
+    for (i, value) in [
+        "'{{ choice }}'",
+        "!vault EXCLUDE",
+        "'ENC[EXCLUDE]'",
+        "[1, 2]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(
+            "child.yml",
+            &format!("- import_playbook: inner.yml\n  vars: {{n: {value}}}\n"),
+        );
+        let out = format!("shadowed-{i}");
+        for (args, expected) in [
+            (&check[..], 3),
+            (&["convert", "site.yml", "-o", &out][..], 1),
+        ] {
+            let (code, log) = runcil(&dir, args);
+            assert_eq!(code, expected, "{log}");
+            assert!(log.contains("vars on import_playbook"), "{log}");
+            assert!(!log.contains("EXCLUDE"), "{log}");
+        }
+        assert!(!dir.join(out).join("inner.rcl").exists());
+    }
+    put(
+        "child.yml",
+        "- import_playbook: ./site.yml\n  vars: {n: 4}\n",
+    );
+    for (args, expected) in [
+        (&check[..], 3),
+        (&["convert", "site.yml", "-o", "cycle"][..], 1),
+    ] {
+        let (code, log) = runcil(&dir, args);
+        assert_eq!(code, expected, "{log}");
+        assert!(log.contains("imports itself"), "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn play_variable_files_are_inputs_of_the_selected_project() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("play-settings-{}", std::process::id()));

@@ -1,0 +1,26 @@
+- name: First import
+  ansible.builtin.import_playbook: leaf.yml
+  vars:
+    flavor: first
+    port: 8100
+    active: false
+    tier: upper
+    edition: imported
+
+- import_playbook: leaf.yml
+  vars: {flavor: second, port: 8200}
+
+- import_playbook: parent.yml
+  vars: {flavor: third, tier: outer}
+
+- import_playbook: leaf.yml
+
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    flavor: sibling
+  tasks:
+    - copy:
+        dest: "{{ out }}/sibling"
+        content: "{{ flavor }}\n"
