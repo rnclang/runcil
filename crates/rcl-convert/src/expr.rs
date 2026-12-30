@@ -18,6 +18,70 @@ use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
 use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
 
+/// Ansible requires the final result of a task condition to be Boolean.
+/// Jinja's and/or return the selected operand. An intermediate operand
+/// must therefore be Boolean only on a branch that returns it.
+#[derive(Clone, Copy)]
+struct Outcome {
+    when_true: bool,
+    when_false: bool,
+}
+
+impl Outcome {
+    const CONDITION: Self = Self {
+        when_true: true,
+        when_false: true,
+    };
+    const TEST: Self = Self {
+        when_true: false,
+        when_false: false,
+    };
+
+    fn decoded(self, value: Typed) -> Result<Typed, Reason> {
+        if value.secret {
+            return Err("a condition on a protected document is not converted".into());
+        }
+        // A missing field without an explicit default must fail. Use a
+        // string in the conversion so it can never turn into a Boolean.
+        let (raw, present) = match &value.absent {
+            Absent::Never => (value.code.clone(), None),
+            Absent::Skipped(_) => (
+                format!("default({}, \"\")", value.code),
+                Some(format!("{} is present", value.at(level::SUM))),
+            ),
+            _ => (value.clone().present()?.code, None),
+        };
+        let boolean = format!("convert[bool]({raw})");
+        // JSON and YAML under any have exactly these falsy values. Integer
+        // and floating-point zero have distinct dynamic types.
+        let empty = r#"json.decode[list[any]]('[false,null,0,0.0,"",[],{}]')"#;
+        let truth = format!("{raw} not in {empty}");
+        let guarded = |test: String| match &present {
+            Some(p) => format!("{p} and {test}"),
+            None => test,
+        };
+        let (code, prec) = match (self.when_true, self.when_false) {
+            (true, true) => (boolean, level::ATOM),
+            (false, true) => (format!("{} or {boolean}", guarded(truth)), level::OR),
+            (true, false) => (
+                format!(
+                    "not ({}) and {boolean}",
+                    guarded(format!("{raw} in {empty}"))
+                ),
+                level::AND,
+            ),
+            (false, false) => match present {
+                Some(p) => (format!("{truth} if {p} else {boolean}"), level::ELSE),
+                None => (truth, level::TEST),
+            },
+        };
+        Ok(Typed {
+            secret: value.secret,
+            ..Typed::new(code, Ty::Bool, prec)
+        })
+    }
+}
+
 /// The tests that ask how a task ended.
 pub(crate) const OF_RESULTS: [&str; 9] = [
     "changed",
@@ -428,26 +492,45 @@ impl Play<'_> {
         }
     }
 
-    fn and(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
-        let a = self.truth(a, line)?;
-        let b = self.under(&a.yes, |p| p.truth(b, line))?;
-        Ok(both(a, b))
-    }
-
-    fn or(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
-        let a = self.truth(a, line)?;
-        let b = self.under(&a.no, |p| p.truth(b, line))?;
-        Ok(either(a, b))
-    }
-
-    /// The condition that is true where Jinja2 counts the value as true.
+    /// A Jinja test only needs truthiness. A task guard additionally
+    /// checks the type of the operand selected by short-circuit evaluation.
     pub(crate) fn truth(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        self.truth_in(e, line, Outcome::TEST)
+    }
+
+    fn truth_in(&mut self, e: &Expr, line: usize, outcome: Outcome) -> Result<Typed, Reason> {
         match e {
-            Expr::And(a, b) => self.and(a, b, line),
-            Expr::Or(a, b) => self.or(a, b, line),
+            Expr::And(a, b) => {
+                let left = self.truth_in(
+                    a,
+                    line,
+                    Outcome {
+                        when_true: false,
+                        ..outcome
+                    },
+                )?;
+                let right = self.under(&left.yes, |p| p.truth_in(b, line, outcome))?;
+                Ok(both(left, right))
+            }
+            Expr::Or(a, b) => {
+                let left = self.truth_in(
+                    a,
+                    line,
+                    Outcome {
+                        when_false: false,
+                        ..outcome
+                    },
+                )?;
+                let right = self.under(&left.no, |p| p.truth_in(b, line, outcome))?;
+                Ok(either(left, right))
+            }
             _ => {
                 let t = self.expr(e, Some(&Ty::Bool), line)?;
-                self.truth_of(t)
+                if t.ty == Ty::Any {
+                    outcome.decoded(t)
+                } else {
+                    self.truth_of(t)
+                }
             }
         }
     }
@@ -3145,7 +3228,11 @@ impl Play<'_> {
                     secret: t.secret || d.secret,
                     given: t.given.clone().or(d.given.clone()),
                     ..Typed::new(
-                        format!("{} ?? {}", t.at(level::OR), d.beside().at(level::ELSE)),
+                        if ty == Ty::Any {
+                            format!("default({}, {})", t.code, d.code)
+                        } else {
+                            format!("{} ?? {}", t.at(level::OR), d.beside().at(level::ELSE))
+                        },
                         ty,
                         level::ELSE,
                     )
@@ -3233,12 +3320,15 @@ impl Play<'_> {
                 Scalar::Bool(b) => Ok(Typed::bool(*b)),
                 Scalar::Str(s) => {
                     let e = jinja::parse(s).map_err(|e| unread(s, &e))?;
-                    self.truth(&e, line).map_err(|r| self.about(s, r))
+                    self.truth_in(&e, line, Outcome::CONDITION)
+                        .map_err(|r| self.about(s, r))
                 }
                 Scalar::Template(t) => {
                     let pieces = jinja::file_pieces(t).map_err(|e| unread(t, &e))?;
                     match pieces.as_slice() {
-                        [Piece::Insert(e)] => self.truth(e, line).map_err(|r| self.about(t, r)),
+                        [Piece::Insert(e)] => self
+                            .truth_in(e, line, Outcome::CONDITION)
+                            .map_err(|r| self.about(t, r)),
                         _ => Err(format!(
                             "the condition {t:?} has marks of Jinja2 inside an expression: write the expression without them"
                         )),
@@ -3489,7 +3579,8 @@ pub(crate) fn both(a: Typed, b: Typed) -> Typed {
         return a;
     }
     let code = match (a.constant(), b.constant()) {
-        (Some(false), _) | (_, Some(false)) => return Typed::bool(false),
+        // The left operand can fail even when the right fixes the result.
+        (Some(false), _) => return Typed::bool(false),
         (Some(true), _) => return b,
         (_, Some(true)) => return a,
         _ => format!("{} and {}", a.at(level::AND), b.at(level::NOT)),
@@ -3526,7 +3617,8 @@ fn opposite(a: &Typed, b: &Typed, word: &str, at: u8) -> Option<(String, u8)> {
 pub(crate) fn either(a: Typed, b: Typed) -> Typed {
     // a or b is not (not a and not b).
     let code = match (a.constant(), b.constant()) {
-        (Some(true), _) | (_, Some(true)) => return Typed::bool(true),
+        // The left operand can fail even when the right fixes the result.
+        (Some(true), _) => return Typed::bool(true),
         (Some(false), _) => return b,
         (_, Some(false)) => return a,
         _ => format!("{} or {}", a.at(level::OR), b.at(level::AND)),

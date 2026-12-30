@@ -270,6 +270,11 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/packages.sh "$PWD/target/debug/runcil"
 
+      - name: Check guards on decoded data in playbooks and exported scenarios
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/check-decoded.sh "$PWD/target/debug/runcil"
+
       - name: Run a program that was built before
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
