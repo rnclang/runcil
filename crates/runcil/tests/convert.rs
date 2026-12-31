@@ -16120,7 +16120,42 @@ fn a_role_of_a_collection_is_never_another_one_than_in_ansible() {
                 ("roles/h/tasks/main.yml", shows.into()),
             ],
             "a.yml",
-            Some("the role x names collections in its metadata"),
+            Some("the role x names the collection fresh.base in its metadata"),
+        ),
+        // These lists add no collection to the search.
+        (
+            "own-metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/meta/main.yml",
+                    "collections: [fresh.own, community.general, ansible.builtin]\n".into(),
+                ),
+                ("own/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            None,
+        ),
+        // No name of a collection can mean a directory with a dot.
+        (
+            "dotted",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "author.web")),
+                ("own/roles/author.web/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path-inside",
+            vec![
+                ("own/plays/a.yml", site.replace("ROLE", "../roles/h")),
+                ("own/roles/h/tasks/main.yml", "- debug: {msg: x}\n".into()),
+            ],
+            "own/plays/a.yml",
+            None,
         ),
         (
             "import",
@@ -16210,6 +16245,42 @@ fn a_role_of_a_collection_is_never_another_one_than_in_ansible() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn an_entry_role_reports_the_collections_in_its_metadata() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("own/galaxy.yml", "{namespace: fresh, name: own}\n"),
+        ("own/roles/h/tasks/main.yml", "- debug: {msg: right}\n"),
+        ("roles/h/tasks/main.yml", "- debug: {msg: wrong}\n"),
+        ("roles/p/tasks/main.yml", "- include_role: {name: h}\n"),
+        ("roles/p/meta/main.yml", "---\ncollections: [fresh.own]\n"),
+        ("main.rcl", "import \"./roles/p\" as p\n\np\n"),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let options = ["--project-root", ".", "--collection", "own"];
+    let mut args = vec!["convert"];
+    args.extend(options);
+    args.extend(["roles/p", "-o", "out"]);
+    let (code, report) = runcil(&dir, &args);
+    assert_eq!(code, 1, "{report}");
+    assert!(
+        report.contains("roles/p/meta/main.yml:2: not converted:"),
+        "{report}"
+    );
+    let mut args = vec!["check", "--os", "linux"];
+    args.extend(options);
+    args.push("main.rcl");
+    let (code, log) = runcil(&dir, &args);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("RCL2110"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(unix)]

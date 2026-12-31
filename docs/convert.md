@@ -811,10 +811,12 @@ The file `galaxy.yml` in the directory says the namespace and the name. The
 role is then `roles/paint` of this directory. A short name is looked up in the
 collection of the calling role first, then in the one that holds the playbook,
 and then in `roles/` beside the playbook, as in Ansible. These cases are
-reported, because Ansible searches in another way there: a role that names
-`collections` in its metadata, a role of a collection that a relative path or
-`--role-dir` finds without the name of the collection, and an import of a
-playbook that is not in the same collection. A name with a hyphen is
+reported, because Ansible searches in another way there: a role whose metadata
+names another given collection in `collections`, a role of a collection that a
+playbook outside of it finds by a relative path or by `--role-dir`, and an
+import of a playbook that is not in the same collection. A role whose
+directory has a dot in its name, such as `roles/author.nginx`, belongs to no
+collection, because a dot separates directories in the name of a role there. A name with a hyphen is
 no full name there, and Ansible does not find such a role either. A module of
 the collection is not converted. If it has the short name of another module,
 such as `stat`, or if `meta/runtime.yml` sends this name elsewhere, a task with

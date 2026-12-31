@@ -275,15 +275,28 @@ fn real(path: &Path) -> Option<PathBuf> {
     canonicalize(path).ok()
 }
 
+/// The collection that holds the role in `dir`, a path without links. A dot
+/// in a name separates directories there, so no name of a collection can mean
+/// a directory with one, such as `author.nginx`. Ansible finds it only as an
+/// ordinary role.
+fn role_collection(all: &[Collection], root: &Path, dir: &Path) -> Option<Collection> {
+    let found = innermost(all, root, dir, "roles")?;
+    let below = dir.strip_prefix(root.join(&found.dir).join("roles")).ok()?;
+    let mut parts = below.iter();
+    (!parts.any(|part| part.to_string_lossy().contains('.'))).then_some(found)
+}
+
 /// The collections in which a caller finds roles and modules by a short name:
-/// the one whose `roles/` holds the calling role in `caller`, and then the one
-/// around the playbook in `book`, or around an entry without a playbook.
-fn collections_of(caller: Option<&Path>, book: Option<&Path>) -> Vec<Collection> {
+/// the one of the calling role, whose nearest directory for roles is
+/// `nearby[0]`, and then the one around the playbook in `book`, or around an
+/// entry without a playbook.
+fn collections_of(nearby: &[PathBuf], book: Option<&Path>) -> Vec<Collection> {
     let Some((root, _, all)) = collections() else {
         return Vec::new();
     };
+    let caller = nearby.first().and_then(|dir| dir.parent());
     let role = caller.and_then(real);
-    let role = role.and_then(|place| innermost(&all, &root, &place, "roles"));
+    let role = role.and_then(|place| role_collection(&all, &root, &place));
     let entry = book.or(caller).and_then(real);
     let entry = entry.and_then(|place| innermost(&all, &root, &place, ""));
     let entry = entry.filter(|e| role.as_ref().is_none_or(|r| r.name != e.name));
@@ -300,12 +313,12 @@ pub(crate) fn collection_of_book(book: &Path) -> Option<String> {
 /// The name of the collection of the project whose role is in `dir`.
 pub(crate) fn collection_of(dir: &Path) -> Option<String> {
     let (root, _, all) = collections()?;
-    innermost(&all, &root, &canonicalize(dir).ok()?, "roles").map(|c| c.name)
+    role_collection(&all, &root, &canonicalize(dir).ok()?).map(|c| c.name)
 }
 
-/// Whether the caller of the tool names collections of the project.
-pub(crate) fn has_collections() -> bool {
-    collections().is_some()
+/// Whether the caller of the tool gave a collection with this name.
+pub(crate) fn is_collection(name: &str) -> bool {
+    collections().is_some_and(|(_, _, all)| all.iter().any(|c| c.name == name))
 }
 
 /// The role `name` in a collection of the project: by its full name, or by a
@@ -324,10 +337,7 @@ pub(crate) fn collection_role(
             let found = all.into_iter().filter(|c| c.name == collection);
             (found.collect(), rest)
         }
-        None => (
-            collections_of(nearby.get(1).map(PathBuf::as_path), book),
-            name,
-        ),
+        None => (collections_of(nearby, book), name),
     };
     let rest = rest.replace('.', "/");
     if rest.split('/').any(str::is_empty) {
@@ -353,9 +363,8 @@ pub(crate) fn collection_module(
     nearby: &[PathBuf],
     book: Option<&Path>,
 ) -> io::Result<Option<String>> {
-    let caller = nearby.get(1).map(PathBuf::as_path);
     let (root, ..) = collections().unwrap_or_default();
-    for collection in collections_of(caller, book) {
+    for collection in collections_of(nearby, book) {
         for kind in ["modules", "action"] {
             let dir = collection.dir.join("plugins").join(kind);
             if !plain_dir(&root, &dir)? {
@@ -377,10 +386,13 @@ pub(crate) fn collection_module(
 
 /// Whether the file sends a module with this short name to another one.
 fn routes(file: &Path, name: &str) -> io::Result<bool> {
-    let text = match fs::read_to_string(file) {
+    match file.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        text => text?,
-    };
+        Err(e) => return Err(e),
+        Ok(about) if about.is_file() => {}
+        Ok(_) => return Err(io::Error::other("meta/runtime.yml is no regular file")),
+    }
+    let text = fs::read_to_string(file)?;
     let about = crate::yaml::parse(&text)
         .map_err(|e| io::Error::other(format!("meta/runtime.yml, line {}", e.line)))?;
     let routing = about.get("plugin_routing");
