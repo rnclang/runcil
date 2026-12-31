@@ -10,8 +10,9 @@ use crate::source::{Item, Operation, Param, Prop, Step, Value};
 use crate::typed::{Absent, Ty};
 
 /// Collect possible reads, including insertions in text but excluding plain
-/// text, field selections and property keys. All generated bindings have
-/// unique names. Only names visible in the caller can become parameters.
+/// text, field selections and property keys. `args.name` reads a parameter.
+/// All generated bindings have unique names. Only names visible in the caller
+/// can become parameters.
 fn reads<'a>(file: &'a Lexed, tokens: &[Token], out: &mut BTreeSet<&'a str>) {
     for (i, token) in tokens.iter().enumerate() {
         let literal = match &token.kind {
@@ -21,7 +22,10 @@ fn reads<'a>(file: &'a Lexed, tokens: &[Token], out: &mut BTreeSet<&'a str>) {
                     previous,
                     Some(Kind::Indent | Kind::Dedent | Kind::Newline | Kind::LBrace | Kind::Comma)
                 ) && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(Kind::Colon));
-                if !key && previous != Some(&Kind::Dot) {
+                let argument = previous == Some(&Kind::Dot)
+                    && i.checked_sub(2)
+                        .is_some_and(|p| file.text(tokens[p].span) == "args");
+                if !key && (previous != Some(&Kind::Dot) || argument) {
                     out.insert(file.text(token.span));
                 }
                 continue;
@@ -42,6 +46,23 @@ fn reads<'a>(file: &'a Lexed, tokens: &[Token], out: &mut BTreeSet<&'a str>) {
             }
         }
     }
+}
+
+/// The names that the steps bind themselves: results after `as`, and keys,
+/// among them those of `values`.
+fn bound(file: &Lexed) -> BTreeSet<&str> {
+    let mut out = BTreeSet::new();
+    for (i, token) in file.tokens.iter().enumerate() {
+        let text = file.text(token.span);
+        let named = i
+            .checked_sub(1)
+            .is_some_and(|p| file.text(file.tokens[p].span) == "as");
+        let key = matches!(file.tokens.get(i + 1).map(|t| &t.kind), Some(Kind::Colon));
+        if matches!(token.kind, Kind::Ident) && (named || key) {
+            out.insert(text);
+        }
+    }
+    out
 }
 
 impl Play<'_> {
@@ -76,9 +97,16 @@ impl Play<'_> {
         {
             inputs.insert(name.clone(), ("HostFacts".into(), false));
         }
+        // A parameter that the caller leaves out is left out here too.
+        let mut defaults = BTreeMap::new();
         for p in &self.st.file.params {
             if names.contains(p.name.as_str()) {
                 inputs.insert(p.name.clone(), (p.ty.clone(), p.secret));
+                if self.st.omitted.contains(&p.name)
+                    && let Some(default) = &p.default
+                {
+                    defaults.insert(p.name.clone(), default.clone());
+                }
             }
         }
         let mut variables = BTreeMap::new();
@@ -95,6 +123,21 @@ impl Play<'_> {
             }
             variables.insert(b.ident.clone(), b.ty.clone());
         }
+        // Every other name of the scenario stays outside of the operation.
+        let own = bound(&file);
+        let file = &self.st.file;
+        for name in &names {
+            let known = inputs.contains_key(*name)
+                || variables.contains_key(*name)
+                || own.contains(name)
+                || self.st.loops.contains(*name)
+                || file.imports.iter().any(|(_, alias)| alias == name)
+                || file.sessions.iter().any(|(session, _)| session == name)
+                || file.templates.iter().any(|t| t.name == *name);
+            if !known && self.st.used.contains(*name) {
+                return Err(unavailable(name));
+            }
+        }
         for (name, ty) in variables {
             let param_type = self.type_text(&ty, &name).map_err(|_| unavailable(&name))?;
             inputs.insert(name, (param_type, false));
@@ -102,11 +145,11 @@ impl Play<'_> {
         Ok(inputs
             .into_iter()
             .map(|(name, (ty, secret))| Param {
+                default: defaults.get(&name).cloned(),
                 name,
                 ty,
                 secret,
                 doc: Vec::new(),
-                default: None,
             })
             .collect())
     }
@@ -132,6 +175,8 @@ impl Play<'_> {
                 .map(|p| {
                     let source = if self.st.facts.as_ref() == Some(&p.name) {
                         format!("{}.output", p.name)
+                    } else if self.st.omitted.contains(&p.name) {
+                        format!("args.{}", p.name)
                     } else {
                         p.name.clone()
                     };

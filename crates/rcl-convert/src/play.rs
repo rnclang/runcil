@@ -194,6 +194,9 @@ pub struct State {
     pub(crate) tags: HashMap<String, String>,
     /// The task that is converted has the tag `never`.
     on_request: bool,
+    /// A module that the file invokes can fail after it has notified handlers
+    /// of its own.
+    pub(crate) loses: bool,
     /// A step of the file, or of a module that it invokes, has a tag of its
     /// own, and one has `never`.
     pub(crate) tagged: bool,
@@ -323,6 +326,9 @@ struct Lazy {
     reads: Vec<(String, String)>,
 }
 
+/// A limit for a list whose size nothing can show. No list is that long.
+const NO_LIMIT: &str = "1000000000";
+
 /// The binding of a repeated step and a limit that no list of this size
 /// can reach, even when every item fails.
 struct Repetition {
@@ -358,6 +364,9 @@ pub(crate) struct Inherit {
     pub last: bool,
     /// A block or a file of tasks around the task has a condition.
     pub conditional: bool,
+    /// A block around the task has `rescue`, so the play goes on after a
+    /// failure.
+    pub rescued: bool,
     /// `no_log`: nothing shows what the task gets and gives.
     pub hidden: bool,
     pub env: Vec<(String, Arg)>,
@@ -391,6 +400,41 @@ impl Inherit {
     pub fn on_request(&self) -> bool {
         self.tags.iter().any(|t| t == "never")
     }
+}
+
+/// Whether a step can fail after another one has notified a handler. The
+/// scope of the handlers fails with it, and they stay pending.
+pub(crate) fn fails_later(items: &[Item]) -> bool {
+    let notifies = |props: &[Prop]| {
+        let mut keys = props.iter().map(|p| p.key.as_str());
+        keys.any(|key| matches!(key, "notify" | crate::flush::DEFER))
+    };
+    let mut notified = false;
+    for item in items {
+        let (now, inside) = match item {
+            Item::Step(step) => (notifies(&step.props), false),
+            Item::Group(group) => {
+                let inside = fails_later(&group.steps);
+                let mut steps = group.steps.iter();
+                let any = steps.any(|i| matches!(i, Item::Step(s) if notifies(&s.props)));
+                (any || inside || notifies(&group.props), inside)
+            }
+            _ => continue,
+        };
+        if notified || inside {
+            return true;
+        }
+        notified = now;
+    }
+    false
+}
+
+/// Whether a group with handlers of its own, as `flush_handlers` makes it,
+/// can fail after a notification.
+fn loses_handlers(item: &Item) -> bool {
+    matches!(item, Item::Group(group)
+        if !group.handlers.is_empty() && fails_later(&group.steps)
+            || group.steps.iter().any(loses_handlers))
 }
 
 /// The loop keywords that bind an item during conversion.
@@ -1810,6 +1854,15 @@ impl<'a> Play<'a> {
         if matches!(short, "template" | "copy")
             && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
+            let looped = |t: &Node| LOOPS.iter().any(|k| t.get(k).is_some());
+            if (inh.ignore_errors.is_some() || inh.rescued)
+                && node.get("notify").is_some()
+                && looped(node)
+                && !tasks.iter().any(looped)
+                && tasks.len() > 1
+            {
+                return Err("a file loop that notifies and whose failure does not end the play is not converted: Ansible notifies nothing if an item fails, and each file has its own step here".into());
+            }
             let register = node.get("register").and_then(Node::text).filter(|_| {
                 binding.is_some()
                     && tasks
@@ -2225,8 +2278,13 @@ impl<'a> Play<'a> {
         };
         self.st.used.remove(&binding.ident);
         self.st.item = Some((name.to_owned(), binding));
+        // The limit is public, so it cannot be the size of a protected list.
+        let mut words = Vec::new();
+        names_in(&code, &mut words);
+        let hidden = |w: &String| self.st.protected.contains(w) || self.st.private.contains(w);
         let limit = match size {
             Some(n) => (n + 1).to_string(),
+            None if list.secret || words.iter().any(hidden) => NO_LIMIT.to_owned(),
             None => format!("len({code}) + 1"),
         };
         Ok(Repetition {
@@ -2292,12 +2350,6 @@ impl<'a> Play<'a> {
         if grouped && node.get("register").is_some() && ops.iter().any(|op| op.process) {
             return Err(
                 "register of a loop with a command and additional steps is not converted".into(),
-            );
-        }
-        if grouped && inh.hidden {
-            return Err(
-                "no_log of a loop that needs more than one step for an item is not converted"
-                    .into(),
             );
         }
         let mut notify = match node.get("notify") {
@@ -2756,9 +2808,17 @@ impl<'a> Play<'a> {
                 self.st.registered.insert(alias.clone(), task);
                 let mut binding = Binding::new(alias.clone(), Ty::Result(typed::Kind::Loop));
                 binding.fact = true;
+                // A skipped group has not succeeded, and a tolerated failure
+                // of an item does not make it fail.
+                if when.constant() != Some(true) || tolerated {
+                    binding.absent = Absent::Skipped("-1");
+                }
                 self.bind(name, binding);
                 if self.st.fed {
                     self.st.protected.insert(alias.clone());
+                }
+                if inh.hidden {
+                    self.st.private.insert(alias.clone());
                 }
             }
             items = vec![Item::Group(Group {
@@ -3157,7 +3217,14 @@ impl<'a> Play<'a> {
                 inner.tags.clear();
             }
             let gaps = self.st.gaps;
+            inner.rescued |= part == 0 && rescue.is_some();
+            let loses = std::mem::take(&mut self.st.loses);
             let items = self.tasks(list, part_end, &inner);
+            if part == 0 && rescue.is_some() && (self.st.loses || items.iter().any(loses_handlers))
+            {
+                self.note(node.line, "if a task fails in a role of the block, or before a flush_handlers of the block, the handlers that were notified there before do not run, and Ansible runs them at the end of the play: the end of the run lists them as pending".into());
+            }
+            self.st.loses |= loses;
             match part {
                 0 => {
                     group.steps = items;

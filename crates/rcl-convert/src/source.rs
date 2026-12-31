@@ -515,7 +515,9 @@ impl File {
             let _ = writeln!(s, "operation {}:", op.name);
             for p in &op.params {
                 let word = if p.secret { "secret" } else { "param" };
-                let _ = writeln!(s, "    {word} {}: {}", p.name, p.ty);
+                let default = p.default.as_ref().map(|d| format!(" = {d}"));
+                let default = default.unwrap_or_default();
+                let _ = writeln!(s, "    {word} {}: {}{default}", p.name, p.ty);
             }
             if !op.params.is_empty() {
                 s.push('\n');

@@ -475,7 +475,9 @@ impl Play<'_> {
         }
         // A literal needs no parameter.
         let number = t.code.bytes().all(|b| b.is_ascii_digit());
-        if t.constant().is_some() || number || (t.known.is_some() && t.parts.is_some()) {
+        let text = |parts: &Vec<Part>| parts.iter().all(|p| matches!(p, Part::Text(_)));
+        let literal = t.known.is_some() && t.parts.as_ref().is_some_and(text);
+        if t.constant().is_some() || number || literal {
             return Ok(t);
         }
         let ty = match t.ty {

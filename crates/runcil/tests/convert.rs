@@ -8911,9 +8911,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "            file \"/a/$item\":\n                when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n                mode: 0o644\n",
             "@tags(conf)\nrunItems:\n    args:\n        go: go\n    notify: again\n",
             "a.yml:9: not converted: register of a loop with a command and additional steps is not converted",
-            "a.yml:12: not converted: no_log of a loop that needs more than one step for an item is not converted",
+            "        fs.stat \"/c/$item\" as found_2:\n            sensitive: true\n",
         ],
-        lacks: &[],
+        lacks: &["a.yml:12: not converted"],
     },
     Row {
         name: "attributes behind a link and the owner of a download",
@@ -15671,6 +15671,153 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
         assert!(host.contains(&format!("address: {address}")), "{output}");
     }
     assert!(!output.contains("encrypted_payload"), "{output}");
+}
+
+#[test]
+fn loops_keep_their_failures_handlers_and_protected_lists() {
+    let handler = "  handlers:\n    - name: h\n      debug: {msg: h}\n";
+    let secret =
+        "    - command: ask\n      register: r\n      no_log: true\n      changed_when: false\n";
+    // The tasks, the exit code, and texts of the scenario and of the report.
+    type Case<'a> = (&'a str, String, i32, &'a [&'a str], &'a [&'a str]);
+    let cases: [Case<'_>; 12] = [
+        (
+            "tolerated",
+            "    - copy: {content: x, dest: '/srv/{{ item }}', mode: '0600', force: false}\n      loop: [a, b/c]\n      ignore_errors: true\n      register: r\n    - debug: {msg: x}\n      when: r is succeeded\n".into(),
+            0,
+            &["when: len([i for i in r.iterations when i.failed]) == 0"],
+            &["r.succeeded"],
+        ),
+        (
+            "protected",
+            format!("{secret}    - copy: {{content: '{{{{ item }}}}', dest: /srv/a, mode: '0600'}}\n      loop: '{{{{ r.stdout_lines }}}}'\n      no_log: true\n"),
+            0,
+            &["maxFailures: 1000000000"],
+            &["maxFailures: len("],
+        ),
+        (
+            "omitted",
+            format!("    - copy: {{content: x, dest: '/srv/{{{{ item }}}}', mode: '{{{{ m | default(omit) }}}}'}}\n      loop: [a, b]\n      notify: h\n{handler}"),
+            0,
+            &["    param m: int = 0", "        m: args.m", "mode: args.m"],
+            &[],
+        ),
+        (
+            "two-steps",
+            "    - mysql_user: {name: '{{ item.name }}', password: '{{ item.password }}', priv: 'app.*:ALL'}\n      loop: [{name: a, password: b}, {name: c, password: d}]\n      no_log: true\n".into(),
+            0,
+            &["maxFailures: 3", "sensitive: true"],
+            &[],
+        ),
+        (
+            "files",
+            format!("    - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [one, two]\n      ignore_errors: true\n      notify: h\n{handler}"),
+            1,
+            &["a file loop that notifies and whose failure does not end the play"],
+            &[],
+        ),
+        (
+            "files-rescue",
+            format!("    - block:\n        - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n          loop: [one, two]\n          notify: h\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            1,
+            &["a file loop that notifies and whose failure does not end the play"],
+            &[],
+        ),
+        // Without either, a failure ends the play, and no handler runs.
+        (
+            "files-plain",
+            format!("    - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [one, two]\n      notify: h\n{handler}"),
+            0,
+            &["notify: h"],
+            &[],
+        ),
+        (
+            "rescued-role",
+            "    - block:\n        - include_role: {name: web}\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        // The block can fail after this role, and then its handler still runs.
+        (
+            "rescued-last",
+            "    - block:\n        - include_role: {name: last}\n        - command: b\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["deferHandlers: true"],
+            &["lists them as pending"],
+        ),
+        (
+            "rescued-flush",
+            format!("    - block:\n        - command: a\n          notify: h\n        - command: b\n        - meta: flush_handlers\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        (
+            "rescued-task",
+            format!("    - block:\n        - command: a\n          notify: h\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            0,
+            &["notify: h"],
+            &["lists them as pending"],
+        ),
+        (
+            "text-around",
+            "    - template: {src: part.j2, dest: /srv/t, mode: '0600'}\n      vars: {vv: 'a-{{ word }}'}\n".into(),
+            0,
+            &["a-$word"],
+            &[],
+        ),
+    ];
+    for (name, tasks, status, has, lacks) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("loop-review-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let play =
+            format!("- hosts: all\n  gather_facts: false\n  vars: {{word: wd}}\n  tasks:\n{tasks}");
+        for (path, text) in [
+            ("a.yml", play.as_str()),
+            ("templates/one.j2", "one\n"),
+            ("templates/two.j2", "two\n"),
+            ("templates/part.j2", "{{ vv }}\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: a\n  notify: own\n- command: b\n",
+            ),
+            ("roles/last/tasks/main.yml", "- command: a\n  notify: own\n"),
+            (
+                "roles/last/handlers/main.yml",
+                "- name: own\n  debug: {msg: x}\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: own\n  debug: {msg: x}\n",
+            ),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, status, "{name}: {report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).expect("the scenario");
+        let all = format!("{scenario}\n{report}");
+        for text in has {
+            assert!(all.contains(text), "{name}: {text}\n{all}");
+        }
+        for text in lacks {
+            assert!(!all.contains(text), "{name}: {text}\n{all}");
+        }
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            let expected = if status == 1 && entry == "a.yml" {
+                3
+            } else {
+                0
+            };
+            assert_eq!(code, expected, "{name} {entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
