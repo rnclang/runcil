@@ -14886,11 +14886,11 @@ fn list_indices_bind_the_position_and_the_corresponding_value() {
 fn a_compose_project_keeps_its_options_or_is_reported() {
     let task = |args: &str| {
         format!(
-            "- hosts: all\n  gather_facts: false\n  vars: {{when_to_pull: policy, some_files: [a.yml, '~/b.yml'], no_files: []}}\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {args}}}\n      register: app\n      notify: tell\n    - debug: {{msg: '{{{{ app.changed }}}}'}}\n  handlers:\n    - name: tell\n      command: tell\n"
+            "- hosts: all\n  gather_facts: false\n  vars: {{when_to_pull: policy, some_files: [a.yml, '~/b.yml'], no_files: [], two: 'a.yml,b.yml'}}\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {args}}}\n      register: app\n      notify: tell\n    - debug: {{msg: '{{{{ app.changed }}}}'}}\n  handlers:\n    - name: tell\n      command: tell\n"
         )
     };
     // The options, what the scenario has, and what is reported.
-    let cases: [(&str, &[&str], &str); 31] = [
+    let cases: [(&str, &[&str], &str); 33] = [
         (
             "state: present",
             &["compose.project \"/srv/app\"", "notify: tell"],
@@ -14910,6 +14910,12 @@ fn a_compose_project_keeps_its_options_or_is_reported() {
         (
             "files: 'a.yml,b.yml'",
             &["files: [\"a.yml\", \"b.yml\"]"],
+            "",
+        ),
+        ("files: '{{ two }}'", &["files: split(two, \",\")"], ""),
+        (
+            "services: '{{ when_to_pull }}'",
+            &["services: split(when_to_pull, \",\")"],
             "",
         ),
         (

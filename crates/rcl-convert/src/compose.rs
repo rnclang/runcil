@@ -174,7 +174,8 @@ fn names(
         true => value.given.element().texts,
         false => shown_texts(&value).iter().flat_map(commas).collect(),
     };
-    if list || value.known.is_some() {
+    // A text in the task is split here. Any other can get commas from outside.
+    if list || option.literal_text().is_some() {
         return Ok((p.list(option, line, true)?, texts, list));
     }
     let text = p.string(option, line)?;
