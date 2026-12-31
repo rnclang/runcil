@@ -244,6 +244,13 @@ An octal integer such as `0400`, a string such as `"400"` and the free-form
 argument `mode=400` all give `0o400`. These rules apply to literal mode
 arguments. The operation must also support the requested permissions.
 
+For a local `copy` or `template`, a directory in place of a regular
+source file stops the search. If both `files/tool/` and `tool` exist,
+the converter reports the directory. It cannot replace a recursive
+copy with a copy of the other file. An absent `files/tool` still allows
+the playbook to use `tool` beside it. The same rule applies under
+`templates/` and in roles.
+
 For a local `copy` or `template` with `mode: preserve`, the converter
 reads the Unix permissions from the file that supplies the bytes. A
 template uses its own permissions before rendering. The exported `file`
