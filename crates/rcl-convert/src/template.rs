@@ -955,8 +955,9 @@ impl Play<'_> {
                 let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
                 // Jinja2 counts only the items that pass a loop filter.
                 // A section counts every item, even if its when skips one.
+                // The list expression already includes any transformations.
+                // Only list sections supply items here. Mapping loops do not.
                 if test.is_none()
-                    && matches!(list, Expr::Name(_))
                     && let Some(items) = items
                 {
                     p.st.render.as_mut().ok_or("no template")?.position = Some(Position {

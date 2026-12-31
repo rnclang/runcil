@@ -1,0 +1,12 @@
+{% for word in words | default([]) %}
+{{ loop.index }}:{{ word }}:{{ loop.last }}
+{% endfor %}
+{% for loop_index in words | sort %}
+{{ loop.index }}:{{ loop_index }}{{ '.' if loop.last else ',' }}
+{% endfor %}
+{% for word in ['x', 'x'] %}
+{{ loop.index }}:{{ word }}:{{ loop.last }}
+{% endfor %}
+{% for word in extra | default([]) %}
+unexpected-{{ loop.index }}:{{ word }}:{{ loop.last }}
+{% endfor %}

@@ -1,0 +1,9 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    words: [green, blue, blue]
+  tasks:
+    - template:
+        src: words.j2
+        dest: "{{ out }}/words"
+        mode: "0600"

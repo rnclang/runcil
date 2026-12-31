@@ -1245,11 +1245,13 @@ template.
   or for a field of a `namespace` is reported, and so are a value that changes
   with a method such as `append`, a value that reads a name which a loop uses
   again, and one that grows too long.
-- A loop over a named list that forms a section can read `loop.index`
-  and `loop.last`. For example, in `{% for site in sites %}`, the index
-  starts at one and only the last position has `loop.last` set to true,
-  even when two sites have the same value. These fields are reported
-  for a loop with a filter such as `for site in sites if site.enabled`,
+- A loop over a list that forms a section can read `loop.index` and
+  `loop.last`. The index starts at one and only the last position has
+  `loop.last` set to true, even when two sites have the same value.
+  The list can be a name, a literal or a supported expression such as
+  `sites | default([])`. In `{% for site in sites | sort %}`, positions
+  refer to the sorted list. These fields are reported for a condition
+  on the loop such as `for site in sites if site.enabled`,
   a loop inside a line or another loop, or a loop over a mapping.
 - `{% for key, value in options.items() %}` and `options | dictsort` become a
   section with `each: key, value in options` for a map, and with a list of the
