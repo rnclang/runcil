@@ -1483,11 +1483,163 @@ fn into_directory(dest: Arg, name: Option<&str>) -> Arg {
     }
 }
 
+/// Keep both paths in the same session. A dry run never reads a stream,
+/// so compare the files and the requested attributes on that host.
+fn host_copy(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    dest: &Arg,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let src = args.get(&["src"]).ok_or("remote_src needs src")?;
+    if args.has(&["content"]) {
+        return Err("remote_src with content is not converted".into());
+    }
+    for path in [&src, dest] {
+        if path.raw().is_some_and(|s| s.is_empty() || s.ends_with('/')) {
+            return Err("remote_src needs two file paths, without a trailing slash".into());
+        }
+    }
+    let src = p.path(&src, line)?;
+    let dest = p.path(dest, line)?;
+    let replace = opt_bool(p, args, &["force"], line)?.unwrap_or(true);
+    let owner = args
+        .get(&["owner"])
+        .map(|a| p.string(&a, line))
+        .transpose()?;
+    let group = args
+        .get(&["group"])
+        .map(|a| p.string(&a, line))
+        .transpose()?;
+    if replace && (owner.is_none() || group.is_none()) {
+        // Ansible can give a replacement file the identity of the caller.
+        // Runcil would instead keep the previous owner and group.
+        return Err("remote_src with replacement needs explicit owner and group".into());
+    }
+    let mode = args
+        .get(&["mode"])
+        .ok_or("remote_src needs mode or mode: preserve")?;
+    let original = p.free_ident("original");
+    let existing = p.free_ident("existing");
+    let payload = p.free_ident("payload");
+    let mode = if mode.literal_text() == Some("preserve") {
+        // The source check fails before a missing source can reach the write.
+        format!("{original}.output.permissions if {original}.output has value else 0o600")
+    } else {
+        p.mode(&mode, line)?
+    };
+
+    let inspect = |path: &str, alias: &str, test: &str| {
+        let mut step = Step::new("fs.stat", Some(path.to_owned()));
+        step.alias = Some(alias.to_owned());
+        let invalid = format!(
+            "result.failed or not startsWith({path}, \"/\") or endsWith({path}, \"/\") or ({test})"
+        );
+        Op {
+            looks: true,
+            required: true,
+            policy: vec![Prop::expr("failedWhen", invalid)],
+            ..Op::host(step)
+        }
+    };
+    let mut ops = vec![
+        inspect(
+            &src,
+            &original,
+            "result.output is null or result.output.kind != \"file\"",
+        ),
+        inspect(
+            &dest,
+            &existing,
+            "result.output has value and result.output.kind != \"file\"",
+        ),
+    ];
+    // A skipped write still requires a readable source on the target.
+    let readable = Step::new("exec.read", Some(format!("[\"test\", \"-r\", {src}]")));
+    ops.push(Op {
+        looks: true,
+        ..Op::host(readable)
+    });
+    let none = format!("{existing}.output is null");
+    let some = format!("{existing}.output has value");
+    let mut file = Step::new("file", Some(dest.clone()));
+    file.prop("content", format!("{payload}.output"));
+    file.prop("mode", &mode);
+    if let Some(user) = &owner {
+        file.prop("owner", user);
+    }
+    if let Some(name) = &group {
+        file.prop("group", name);
+    }
+    let mut write = Op::host(file);
+    if let (true, Some(user), Some(name)) = (replace, owner, group) {
+        // A preview cannot read the stream. During a real write, use the
+        // result of the operation itself to decide whether to notify.
+        let present = both(
+            Typed::test(
+                "run.dryRun".into(),
+                level::ATOM,
+                "not run.dryRun".into(),
+                level::NOT,
+            ),
+            Typed::test(some.clone(), level::TEST, none, level::TEST),
+        );
+        let compare = p.free_ident("comparison");
+        let mut bytes = Step::new(
+            "exec.read",
+            Some(format!("[\"cmp\", \"-s\", {src}, {dest}]")),
+        );
+        bytes.alias = Some(compare.clone());
+        bytes.prop("okCodes", "[0, 1]");
+        ops.push(Op {
+            when: Some(present.clone()),
+            looks: true,
+            ..Op::host(bytes)
+        });
+        // find works with names and numeric IDs on Linux and macOS. Never
+        // descend into the path, even if it changes after the initial stat.
+        let identity = p.free_ident("ownership");
+        let mut attrs = Step::new(
+            "exec.read",
+            Some(format!(
+                "[\"find\", {dest}, \"-prune\", \"-user\", {user}, \"-group\", {name}, \"-print\"]"
+            )),
+        );
+        attrs.alias = Some(identity.clone());
+        ops.push(Op {
+            when: Some(present),
+            looks: true,
+            ..Op::host(attrs)
+        });
+        write.changed = Some(format!(
+            "(({existing}.output.permissions if {some} else -1) != ({mode}) or ({compare}.exitCode ?? 1) != 0 or ({identity}.stdout ?? \"\") == \"\") if run.dryRun else (result.changed ?? false)"
+        ));
+    } else {
+        write.when = Some(Typed::test(none, level::TEST, some, level::TEST));
+        write.changed = Some("true".into());
+    }
+    let mut stream = Step::new("fs.stream", Some(src));
+    stream.alias = Some(payload);
+    ops.push(Op {
+        looks: true,
+        ..Op::host(stream)
+    });
+    ops.push(write);
+    p.note(line, "remote_src expects a regular source and a regular or absent destination on the same host. A link or directory stops the task".into());
+    Ok(ops)
+}
+
 /// `copy` and `template`: a file with a content.
 fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let dest = args
         .get(&["dest", "path"])
         .ok_or_else(|| format!("{module} needs dest"))?;
+    if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
+        if module != "copy" {
+            return Err("remote_src is only supported for copy".into());
+        }
+        return host_copy(p, args, &dest, line);
+    }
     let src = args.get(&["src"]);
     let name = src.as_ref().and_then(crate::sources::source_leaf);
     let slash = dest.clone();
@@ -1501,9 +1653,6 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
         return Err(format!(
             "{module} into a directory is not converted: give the path of the file"
         ));
-    }
-    if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
-        return Err("remote_src is not converted".into());
     }
     if opt_bool(p, args, &["follow"], line)? != Some(true) {
         p.note(line, THROUGH_LINKS.into());

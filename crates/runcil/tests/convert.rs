@@ -13356,6 +13356,205 @@ fn guarded_dictionary_loops_skip_only_the_missing_input() {
 }
 
 #[test]
+fn remote_copy_uses_one_session_and_checks_before_writing() {
+    for (i, (module, args, policy, want)) in [
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', owner: root, group: root",
+            "",
+            "mode: 0o640",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, owner: root, group: root",
+            "",
+            "original.output.permissions",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', force: false",
+            "",
+            "when: existing.output is null",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "original.output.permissions",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', group: root",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', owner: root",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: relative, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: relative, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model/, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out/, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, follow: true",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, backup: yes",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, validate: 'check %s'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, content: text",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "content: text, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: '{{ replace }}'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, checksum: bad",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "ignore_errors: yes",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "failed_when: false",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "retries: 3",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "check_mode: false",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "changed_when: true",
+            "",
+        ),
+        (
+            "template",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {module}: {{remote_src: true, {args}}}\n      {policy}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("host-copy-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(want.is_empty()),
+            "{play}: {report}\n{scenario}"
+        );
+        if want.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("fs.stream"), "{scenario}");
+        } else {
+            assert!(scenario.contains(want), "{play}: {scenario}");
+            assert!(report.contains("regular source"), "{report}");
+            let (before, after) = scenario.split_once("fs.stream \"/tmp/model\"").unwrap();
+            assert!(before.contains("fs.stat \"/tmp/model\""), "{before}");
+            assert!(before.contains("fs.stat \"/srv/out\""), "{before}");
+            assert!(
+                before.contains("[\"test\", \"-r\", \"/tmp/model\"]"),
+                "{before}"
+            );
+            assert!(
+                !scenario.contains("@embed") && !scenario.contains("fs.read"),
+                "{scenario}"
+            );
+            assert!(
+                after.contains("file \"/srv/out\"") && after.contains("content: payload.output"),
+                "{after}"
+            );
+            if !args.contains("force: false") {
+                assert!(before.contains("okCodes: [0, 1]"), "{before}");
+            }
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn the_controller_directory_is_a_portable_input() {
     struct Converted(PathBuf);
 
