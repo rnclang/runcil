@@ -696,13 +696,34 @@ runcil check --project-root . --os linux playbooks/site.yml
 runcil convert --project-root . playbooks/site.yml -o converted
 ```
 
+Projects can keep several directories of roles. Give one `--role-dir` per
+directory, in order. Relative directories start at the project root.
+Absolute directories must be under the same root. Without `--project-root`,
+`convert` uses the project of the first input when given this option.
+The directories must already exist. Parent components, symbolic links
+below the root and the `.runcil` store are outside this search. The tool
+validates every directory before conversion.
+
+```sh
+runcil check --project-root . --role-dir services --role-dir shared playbooks/site.yml
+runcil run --project-root . --role-dir services --role-dir shared playbooks/site.yml --dry-run
+runcil convert --project-root . --role-dir services --role-dir shared playbooks/site.yml -o out
+```
+
+These commands look for `web` in `playbooks/roles/web`, then `services/web`,
+then `shared/web`, then beside the calling role if there is one, and finally
+in `playbooks/web`. Dependencies and nested calls keep the search of the
+playbook. The first matching directory wins, even if the role has an error.
+To include the project's top-level `roles/`, give `--role-dir roles` at
+the desired position. The exported files need no search option.
+
 A literal path that starts with `../` uses the same nearby directories
 in order. For example, `../roles/web` from `playbooks/site.yml` can select
 `playbooks/roles/web` first and then `roles/web` in the project. Give
 `--project-root` for conversion. Write all parent components first. A
 symbolic link in a role path of this form stops the search.
 
-The paths on the command line still start at the working directory.
+Input and output paths on the command line start at the working directory.
 Roles, imports, and input files must stay inside the selected project,
 including the targets of symbolic links. The output may be outside it.
 

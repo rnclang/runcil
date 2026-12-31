@@ -200,7 +200,7 @@ impl Play<'_> {
         let mut seen = HashSet::new();
         let mut handlers_seen = HashSet::new();
         while let Some((call, dirs)) = todo.pop() {
-            let Some(role) = call.follow(self.project, &dirs, &mut seen) else {
+            let Some(role) = call.follow(self, &dirs, &mut seen) else {
                 continue;
             };
             if handlers_seen.insert(key(&role.dir)) {

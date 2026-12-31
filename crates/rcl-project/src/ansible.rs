@@ -46,6 +46,8 @@ pub(super) struct Converted {
     pub given: Option<Given>,
     /// The caller explicitly permits one local host.
     pub allow_local_inventory: bool,
+    /// Search directories checked against the root of this project.
+    pub role_dirs: rcl_convert::RoleDirs,
     /// Its arguments for the entry, after the conversion.
     pub local_arguments: Option<String>,
     /// The plays of the entry.
@@ -153,7 +155,13 @@ impl Converted {
             None if self.runs_here => Use::Run,
             None => Use::Entry,
         };
-        let module = match rcl_convert::module(&root, &name.path, reader.limits(), use_) {
+        let module = match rcl_convert::module_with_roles(
+            &root,
+            &name.path,
+            reader.limits(),
+            use_,
+            &self.role_dirs,
+        ) {
             Ok(module) => module,
             Err(error) => {
                 let place = match error.place {

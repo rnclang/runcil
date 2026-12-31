@@ -168,14 +168,36 @@ impl Runner {
     pub fn convert(&self, case: &ConvertCase) -> Option<String> {
         let root = self.write_project("convert", &case.files);
         let mut command = self.command(&root);
+        // A leading dash is part of the name, never another CLI option.
+        let path = |name: &str| {
+            if name.starts_with('-') {
+                format!("./{name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        let mut options = Vec::new();
+        if !case.role_dirs.is_empty() {
+            options.extend(["--project-root".to_owned(), ".".to_owned()]);
+            for dir in &case.role_dirs {
+                options.extend(["--role-dir".to_owned(), path(dir)]);
+            }
+        }
         let mismatch = match &case.act {
             ConvertAct::Convert { paths, reported } => {
-                command.arg("convert").args(paths).args(["-o", "out"]);
+                command
+                    .arg("convert")
+                    .args(options)
+                    .args(paths.iter().map(|name| path(name)))
+                    .args(["-o", "out"]);
                 let output = command.output().expect("runcil convert");
                 self.compare_convert(case.status, reported.as_deref(), &root, &output)
             }
             ConvertAct::Check { entry, errors } => {
-                command.args(["check", "--os=linux", entry]);
+                command
+                    .args(["check", "--os=linux"])
+                    .args(options)
+                    .arg(path(entry));
                 let output = command.output().expect("runcil check");
                 compare_errors(case.status, errors, &output)
             }

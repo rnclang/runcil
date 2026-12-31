@@ -850,11 +850,11 @@ impl RoleCall {
 
     pub(crate) fn follow(
         &self,
-        project: &Project,
+        play: &Play<'_>,
         dirs: &[PathBuf],
         seen: &mut HashSet<PathBuf>,
     ) -> Option<Role> {
-        let dir = find_role(&self.name, dirs, "").ok()?;
+        let dir = find_role(&self.name, dirs, play.outer.sources.book.as_deref(), "").ok()?;
         let entry = self
             .selector
             .as_ref()
@@ -864,7 +864,7 @@ impl RoleCall {
         if !seen.insert(key(entry.as_deref().unwrap_or(&dir))) {
             return None;
         }
-        Role::load_from(project, &self.name, &dir, entry.as_deref())
+        Role::load_from(play.project, &self.name, &dir, entry.as_deref())
     }
 }
 
@@ -981,12 +981,21 @@ pub(crate) fn key(path: &Path) -> PathBuf {
 
 /// The directory of the role `name` in one of `dirs`. `place` says in the
 /// error where it should be.
-pub(crate) fn find_role(name: &str, dirs: &[PathBuf], place: &str) -> Result<PathBuf, Reason> {
+pub(crate) fn find_role(
+    name: &str,
+    dirs: &[PathBuf],
+    book: Option<&Path>,
+    place: &str,
+) -> Result<PathBuf, Reason> {
     let rel = Path::new(name);
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let found = if plain {
+    let found = if plain && disk::explicit_roles() {
+        return disk::named_role(rel, dirs, book)
+            .map_err(|error| format!("the role {name}: {error}"))?
+            .ok_or_else(|| format!("the role {name} is missing from the role search directories"));
+    } else if plain {
         dirs.iter()
             .map(|dir| dir.join(rel))
             .chain(disk::project_roles().map(|dir| dir.join(rel)))
@@ -1992,7 +2001,7 @@ impl Play<'_> {
         let mut seen = HashSet::new();
         while let Some((call, dirs)) = todo.pop() {
             self.project.ahead(|| {
-                if let Some(role) = call.follow(self.project, &dirs, &mut seen) {
+                if let Some(role) = call.follow(self, &dirs, &mut seen) {
                     words_of_role(&role, read);
                     let next = roles_of(self.project, &role);
                     todo.extend(next.into_iter().map(|call| (call, dirs_of(&role.dir))));
@@ -2286,7 +2295,12 @@ impl Play<'_> {
         } else {
             "in roles/ next to the playbook"
         };
-        find_role(name, &self.role_dirs, place)
+        find_role(
+            name,
+            &self.role_dirs,
+            self.outer.sources.book.as_deref(),
+            place,
+        )
     }
 
     /// The invocation of the module of a role.
@@ -3262,7 +3276,7 @@ impl Play<'_> {
             .collect();
         let mut shared = HashSet::new();
         while let Some((call, dirs)) = todo.pop_front() {
-            let Some(role) = call.follow(self.project, &dirs, &mut seen) else {
+            let Some(role) = call.follow(self, &dirs, &mut seen) else {
                 continue;
             };
             if !shared.insert(key(&role.dir)) {

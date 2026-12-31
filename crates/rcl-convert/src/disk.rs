@@ -18,6 +18,7 @@ pub(crate) struct Root {
     /// For convert, paths start at the working directory. Keep the spelling
     /// of the selected root for diagnostics. Imports use project paths.
     command_root: Option<PathBuf>,
+    roles: RoleDirs,
     limits: Limits,
     /// The files that were read, in their order.
     pub read: Vec<(PathBuf, Vec<u8>)>,
@@ -37,6 +38,7 @@ thread_local! {
 pub(crate) fn below<T>(
     dir: &Path,
     command_root: Option<&Path>,
+    roles: &RoleDirs,
     limits: Limits,
     f: impl FnOnce() -> T,
 ) -> (T, Root) {
@@ -50,6 +52,7 @@ pub(crate) fn below<T>(
     ROOT.set(Some(Root {
         dir: dir.to_owned(),
         command_root: command_root.map(Path::to_owned),
+        roles: roles.clone(),
         limits,
         ..Root::default()
     }));
@@ -101,6 +104,110 @@ pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     // Nothing needs a file outside of the project here.
     let bytes = inside(path).then(|| read(path).ok()).flatten()?;
     String::from_utf8(bytes).ok()
+}
+
+/// Explicit, ordered roots for named roles, stored relative to the project.
+#[derive(Clone, Debug, Default)]
+pub struct RoleDirs(Vec<PathBuf>);
+
+impl RoleDirs {
+    /// Check all directories up front, even the ones after a matching role.
+    /// The caller supplies the physical project root.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable or missing directory, an escape or a symbolic link.
+    pub fn new(root: &Path, dirs: &[PathBuf]) -> io::Result<Self> {
+        let mut paths = Vec::new();
+        for dir in dirs {
+            let path = dir.strip_prefix(root).unwrap_or(dir);
+            let error = || {
+                io::Error::other(format!(
+                    "--role-dir {} needs a directory in the project without symbolic links",
+                    dir.display()
+                ))
+            };
+            if dir.as_os_str().is_empty() || !plain_dir(root, path).map_err(|_| error())? {
+                return Err(error());
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(Self(paths))
+    }
+}
+
+/// A missing role lets the next directory try. An unsafe or unreadable
+/// candidate must never redirect a call to another implementation.
+fn plain_dir(base: &Path, path: &Path) -> io::Result<bool> {
+    use std::path::Component;
+
+    let mut at = base.to_owned();
+    for part in path.components() {
+        match part {
+            Component::CurDir => continue,
+            Component::Normal(name) if !name.eq_ignore_ascii_case(".runcil") => at.push(name),
+            _ => return Err(io::Error::other("expected a path in the project")),
+        }
+        match at.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+            _ => {
+                return Err(io::Error::other(
+                    "expected a directory without symbolic links",
+                ));
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn explicit_roles() -> bool {
+    ROOT.with_borrow(|root| root.as_ref().is_some_and(|r| !r.roles.0.is_empty()))
+}
+
+/// With explicit directories, a nested role keeps the search path of its
+/// playbook. The caller's sibling directory follows the configured list.
+pub(crate) fn named_role(
+    name: &Path,
+    nearby: &[PathBuf],
+    book: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
+    let (root, base, roles) = ROOT.with_borrow(|root| {
+        let root = root
+            .as_ref()
+            .expect("explicit role directories have a project");
+        (
+            root.dir.clone(),
+            root.command_root.clone(),
+            root.roles.clone(),
+        )
+    });
+    let logical = std::path::absolute(base.as_deref().unwrap_or(&root))?;
+    let local = book
+        .map(|dir| dir.join("roles"))
+        .or_else(|| nearby.first().cloned());
+    let configured = roles.0.into_iter().map(|dir| match &base {
+        Some(base) => base.join(dir),
+        None => dir,
+    });
+    for dir in local
+        .into_iter()
+        .chain(configured)
+        .chain(nearby.get(1).cloned())
+        .chain(book.map(Path::to_owned))
+    {
+        let candidate = dir.join(name);
+        let full = std::path::absolute(full(&candidate))?;
+        let relative = full
+            .strip_prefix(&logical)
+            .or_else(|_| full.strip_prefix(&root))
+            .map_err(|_| io::Error::other("role outside the project"))?;
+        if plain_dir(&root, relative)? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 /// Search the project's roles last, only when there is a project root.

@@ -14246,6 +14246,191 @@ fn inventory_references_bound_the_expansion() {
 }
 
 #[test]
+fn explicit_role_directories_follow_the_project_across_entries() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-dirs-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    let run = |cwd: &Path, args: &[&str], expected: i32| {
+        let (status, text) = runcil(cwd, args);
+        assert_eq!(status, expected, "{args:?} {text}");
+        text
+    };
+    let entry = "project/plays/app.yml";
+    put(
+        entry,
+        "- hosts: localhost\n  gather_facts: false\n  roles: [web]\n",
+    );
+    put("project/runcil.yaml", "language: 1\n");
+    put(
+        "project/plays/main.rcl",
+        "import \"./actions.yml\"\n\nactions\n",
+    );
+    put("project/plays/actions.yml", "- include_role: {name: web}\n");
+    put("project/roles/web/tasks/main.yml", "- does_not_exist: {}\n");
+    put(
+        "project/service roles/web/tasks/main.yml",
+        "- debug: {msg: selected-primary}\n",
+    );
+    put(
+        "project/other/web/tasks/main.yml",
+        "- debug: {msg: selected-secondary}\n",
+    );
+    put("project/ansible.cfg", "[defaults]\nroles_path=other\n");
+    put(
+        "outside/web/tasks/main.yml",
+        "- debug: {msg: outside-project}\n",
+    );
+    put(
+        "project/.runcil/private/web/tasks/main.yml",
+        "- debug: {msg: private}\n",
+    );
+    let abs = dir.join("project/service roles");
+    let abs = abs.to_str().unwrap();
+    let plays = dir.join("project/plays");
+    run(&dir, &["check", "--os", "linux", entry], 3);
+    for source in [entry, "project/plays/main.rcl"] {
+        run(
+            &dir,
+            &[
+                "check",
+                "--os",
+                "linux",
+                "--role-dir",
+                "service roles",
+                "--role-dir=other",
+                source,
+            ],
+            0,
+        );
+    }
+    run(
+        &plays,
+        &[
+            "check",
+            "--project-root=..",
+            "--os",
+            "linux",
+            "--role-dir",
+            abs,
+            "app.yml",
+        ],
+        0,
+    );
+    for (first, second, result, chosen, ignored) in [
+        ("service roles", "other", "one", "primary", "secondary"),
+        ("other", abs, "two", "secondary", "primary"),
+    ] {
+        run(
+            &dir,
+            &[
+                "convert",
+                "--role-dir",
+                first,
+                &format!("--role-dir={second}"),
+                entry,
+                "-o",
+                result,
+            ],
+            0,
+        );
+        let all: String = tree(&dir.join(result))
+            .values()
+            .map(|data| String::from_utf8_lossy(data).into_owned())
+            .collect();
+        assert!(all.contains(&format!("selected-{chosen}")), "{all}");
+        assert!(!all.contains(&format!("selected-{ignored}")), "{all}");
+        run(
+            &dir,
+            &["check", "--os", "linux", &format!("{result}/app.rcl")],
+            0,
+        );
+    }
+    run(
+        &plays,
+        &[
+            "convert",
+            "--project-root",
+            "..",
+            "--role-dir",
+            "other",
+            "app.yml",
+            "-o",
+            "beside",
+        ],
+        0,
+    );
+    assert!(plays.join("beside/app.rcl").is_file());
+    let outside = dir.join("outside");
+    for invalid in [
+        "",
+        "missing",
+        "../outside",
+        "other/../other",
+        "plays/app.yml",
+        ".runcil/private",
+        outside.to_str().unwrap(),
+    ] {
+        for command in ["check", "convert"] {
+            let option = format!("--role-dir={invalid}");
+            let mut args = vec![command, "--role-dir=other", &option, entry];
+            if command == "convert" {
+                args.extend(["-o", "invalid"]);
+            }
+            let msg = run(&dir, &args, 2);
+            assert!(msg.contains("--role-dir"), "{msg}");
+            assert!(!dir.join("invalid").exists());
+        }
+    }
+    run(
+        &dir,
+        &[
+            "convert",
+            "--role-dir=other",
+            entry,
+            "outside/web",
+            "-o",
+            "escape",
+        ],
+        2,
+    );
+    assert!(!dir.join("escape").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("other", dir.join("project/alias")).unwrap();
+        symlink("../outside", dir.join("project/elsewhere")).unwrap();
+        for path in ["alias", "elsewhere", "alias/web"] {
+            run(&dir, &["check", "--role-dir", path, entry], 2);
+            run(
+                &dir,
+                &["convert", "--role-dir", path, entry, "-o", "invalid"],
+                2,
+            );
+            assert!(!dir.join("invalid").exists());
+        }
+        let first = dir.join("project/early");
+        fs::create_dir(&first).unwrap();
+        symlink("../../outside/web", first.join("web")).unwrap();
+        for command in ["check", "convert"] {
+            let mut args = vec![command, "--role-dir=early", "--role-dir=other", entry];
+            if command == "convert" {
+                args.extend(["-o", "invalid"]);
+            }
+            let (code, msg) = runcil(&dir, &args);
+            assert!(matches!(code, 1..=3), "{command} {code} {msg}");
+            assert!(!msg.contains("outside-project"), "{msg}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("convert-indices-shadow-{}", std::process::id()));

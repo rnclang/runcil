@@ -60,6 +60,8 @@ impl Default for Limits {
 pub struct Options {
     /// Use this root instead of searching for the nearest manifest.
     pub root: Option<PathBuf>,
+    /// Project directories to search for named Ansible roles, in order.
+    pub role_dirs: Vec<PathBuf>,
     /// The largest size of one file, in bytes. It wins over the limit of
     /// the manifest, which wins over [`Limits::default`].
     pub max_file_size: Option<u64>,
@@ -77,6 +79,15 @@ pub struct Options {
     pub inventory: Option<Given>,
     /// The caller allows an Ansible inventory to name this machine.
     pub allow_local_inventory: bool,
+}
+
+/// Find the project root for conversion without loading or running the entry.
+///
+/// # Errors
+///
+/// As for [`Project::load`] when the entry path cannot be resolved.
+pub fn root_for(entry: &Path) -> Result<PathBuf, LoadError> {
+    path::root(entry, None).map(|(root, _)| root)
 }
 
 impl Options {
@@ -249,6 +260,8 @@ impl Project {
         );
         let source = wrapper.map(|wrapper| wrapper.source.as_str());
         let mut converted = Converted::default();
+        converted.role_dirs =
+            rcl_convert::RoleDirs::new(&root, &options.role_dirs).map_err(LoadError::Entry)?;
         converted.runs_here = options.runs_here;
         converted.given.clone_from(&options.inventory);
         converted.allow_local_inventory = options.allow_local_inventory;

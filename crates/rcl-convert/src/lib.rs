@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use become_user::Elevation;
+pub use disk::RoleDirs;
 pub use over::{Given, Inventory, Selected, Sudo, Why, Without};
 use roles::Project;
 pub use sops::sops_bindings;
@@ -174,6 +175,20 @@ impl Conversion {
 ///
 /// An input is outside the root, cannot be read, or cannot be converted.
 pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conversion, Error> {
+    convert_with_roles(root, paths, limits, &[])
+}
+
+/// Like [`convert_in`], with explicit role search directories.
+///
+/// # Errors
+///
+/// As for [`convert_in`], also if a directory is invalid.
+pub fn convert_with_roles(
+    root: &Path,
+    paths: &[PathBuf],
+    limits: Limits,
+    role_dirs: &[PathBuf],
+) -> Result<Conversion, Error> {
     let dir = root
         .canonicalize()
         .map_err(|e| Error::new(format!("{}: {e}", root.display())))?;
@@ -183,7 +198,8 @@ pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conv
             root.display()
         )));
     }
-    let (result, reads) = disk::below(&dir, Some(root), limits, || {
+    let roles = RoleDirs::new(&dir, role_dirs).map_err(|e| Error::new(e.to_string()))?;
+    let (result, reads) = disk::below(&dir, Some(root), &roles, limits, || {
         for path in paths {
             if !disk::inside(path) {
                 return Err(Error::new(format!(
@@ -422,13 +438,28 @@ pub struct Limits {
 /// in its path. A file above the limits is not read. An error with a place is
 /// one of the syntax of YAML.
 pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<Module, Error> {
-    let (first, types) = attempt(root, path, limits, use_, HashMap::new())?;
+    module_with_roles(root, path, limits, use_, &RoleDirs::default())
+}
+
+/// As [`module`], with the role directories of this project.
+///
+/// # Errors
+///
+/// As for [`module`].
+pub fn module_with_roles(
+    root: &Path,
+    path: &str,
+    limits: Limits,
+    use_: Use<'_>,
+    roles: &RoleDirs,
+) -> Result<Module, Error> {
+    let (first, types) = attempt(root, path, limits, use_, roles, HashMap::new())?;
     if types.is_empty() {
         return Ok(first);
     }
     // A play that says nothing about a variable takes the type of another one.
     let gaps = |module: &Module| module.report.iter().filter(|l| l.is_gap()).count();
-    let (second, _) = attempt(root, path, limits, use_, types)?;
+    let (second, _) = attempt(root, path, limits, use_, roles, types)?;
     let better = second.refused.len() < first.refused.len() && gaps(&second) <= gaps(&first);
     Ok(if better { second } else { first })
 }
@@ -440,6 +471,7 @@ fn attempt(
     path: &str,
     limits: Limits,
     use_: Use<'_>,
+    roles: &RoleDirs,
     types: HashMap<String, typed::Ty>,
 ) -> Result<(Module, HashMap<String, typed::Ty>), Error> {
     let mut refused = Vec::new();
@@ -467,7 +499,7 @@ fn attempt(
     } else {
         None
     };
-    let (out, root) = disk::below(root, None, limits, || {
+    let (out, root) = disk::below(root, None, roles, limits, || {
         let path = Path::new(path);
         if disk::is_dir(path) {
             let asks = roles::convert_role(&project, path, Path::new(""))?;

@@ -800,7 +800,8 @@ impl<'a> Play<'a> {
             hushed: HashSet::new(),
             closing: Vec::new(),
             texts: false,
-            scoped_source: false,
+            // Named dependencies can differ between calling playbooks.
+            scoped_source: crate::disk::explicit_roles(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),

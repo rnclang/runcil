@@ -14,13 +14,25 @@ use crate::print::{message, print};
 use crate::{Failure, output, status};
 
 /// Project options before the scenario path are consumed by the tool.
-pub const PROJECT_OPTIONS: [&str; 3] = ["--project-root", "--max-file-size", "--max-project-size"];
+pub const PROJECT_OPTIONS: [&str; 4] = [
+    "--project-root",
+    "--role-dir",
+    "--max-file-size",
+    "--max-project-size",
+];
 
 pub fn project_option(
     options: &mut rcl_project::Options,
     name: &str,
     value: &str,
 ) -> Result<(), Failure> {
+    if name == "--role-dir" {
+        if value.is_empty() || value.starts_with('-') {
+            return Err(Failure::Usage("--role-dir needs a directory".into()));
+        }
+        options.role_dirs.push(PathBuf::from(value));
+        return Ok(());
+    }
     if name == "--project-root" {
         if value.is_empty() {
             return Err(Failure::Usage("--project-root needs a directory".into()));
