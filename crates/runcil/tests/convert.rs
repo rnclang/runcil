@@ -10803,6 +10803,17 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
         source.contains("third-value") && !source.contains("second-value"),
         "{source}"
     );
+    play("['{{ playbook_dir }}/base.yml', '{{playbook_dir}}/../data/options.yaml']");
+    assert_ne!(runcil(&dir, &["check", "--os", "linux", entry]).0, 0);
+    assert_eq!(runcil(&dir, &check).0, 0);
+    let (status, log, source) = convert("anchored");
+    assert_eq!(status, 0, "{log}");
+    assert!(source.contains("third-value"), "{source}");
+    assert!(!source.contains("playbook_dir"), "{source}");
+    put("project/data/options.yaml", "label: changed-on-disk\n");
+    let (status, log, source) = convert("anchored-again");
+    assert_eq!(status, 0, "{log}");
+    assert!(source.contains("changed-on-disk"), "{source}");
     put("project/data/options.yaml", "label: [\n");
     assert_ne!(runcil(&dir, &check).0, 0);
     assert_eq!(
@@ -10825,6 +10836,13 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
         "../data/example.txt",
         "link.yml",
         "link/example.json",
+        "'{{ playbook_dir }}/link.yml'",
+        "'{{ playbook_dir }}/link/example.json'",
+        "'{{ playbook_dir }}/../../foreign.yml'",
+        "'{{ playbook_dir }}//base.yml'",
+        "'{{ playbook_dir }}/{{ name }}.yml'",
+        "'{{ playbook_dir | default(home) }}/base.yml'",
+        "'{{ role_name }}/base.yml'",
         "'{{ path }}'",
         "[[missing.yml, base.yml]]",
         &dir.join("project/plays/base.yml").display().to_string(),
@@ -10840,7 +10858,6 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
         assert_ne!(runcil(&dir, &check).0, 0, "{path}");
     }
 
-    play("[base.yml, ../data/options.yaml]");
     for (i, data) in [
         "label: [",
         "- not-a-map",
@@ -10855,13 +10872,22 @@ fn play_variable_files_are_inputs_of_the_selected_project() {
     .enumerate()
     {
         put("project/data/options.yaml", data);
-        let (status, log, source) = convert(&format!("bad-{i}"));
-        assert_eq!(status, 1, "case {i}: {log}");
-        assert!(log.contains("not converted:"), "{log}");
-        assert!(!source.contains("first-value"));
-        let (status, diagnostic) = runcil(&dir, &check);
-        assert_ne!(status, 0, "case {i}");
-        assert!(!format!("{log}{source}{diagnostic}").contains("sensitive-marker"));
+        for (prefix, files) in [
+            ("plain", "[base.yml, ../data/options.yaml]"),
+            (
+                "anchored",
+                "['base.yml', '{{ playbook_dir }}/../data/options.yaml']",
+            ),
+        ] {
+            play(files);
+            let (status, log, source) = convert(&format!("{prefix}-bad-{i}"));
+            assert_eq!(status, 1, "case {i}: {log}");
+            assert!(log.contains("not converted:"), "{log}");
+            assert!(!source.contains("first-value"));
+            let (status, diagnostic) = runcil(&dir, &check);
+            assert_ne!(status, 0, "case {i}");
+            assert!(!format!("{log}{source}{diagnostic}").contains("sensitive-marker"));
+        }
     }
     fs::remove_dir_all(&dir).unwrap();
 }
