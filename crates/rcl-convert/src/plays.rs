@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::become_user::Ask;
+use crate::flush::Waiting;
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Module, Project, Take};
 use crate::source::{self, File, Item, Param, Prop, Step, TypeField, Value};
@@ -162,7 +163,8 @@ impl Play<'_> {
     /// after the tasks that follow. What the handler sets itself is no such
     /// value.
     pub(crate) fn read_late(&mut self, name: String) {
-        let own = self.st.scopes.last().is_some_and(|s| s.contains_key(&name));
+        let item = self.st.item.as_ref().is_some_and(|(n, _)| *n == name);
+        let own = item || self.st.scopes.last().is_some_and(|s| s.contains_key(&name));
         if self.in_handler && !own {
             self.late.insert(name);
         }
@@ -170,14 +172,16 @@ impl Play<'_> {
 
     /// The error for a task or a module that sets one of `names` while the
     /// handlers of a role wait that read it. The module of the role has the
-    /// value of the time when it was invoked.
+    /// value of the time when it was invoked. `module` is the one that sets
+    /// them.
     pub(crate) fn not_awaited<'n>(
         &self,
         mut names: impl Iterator<Item = &'n String>,
+        module: Option<&Path>,
     ) -> Result<(), Reason> {
         let waits = |name: &&String| {
-            let mut waiting = self.st.notified.iter();
-            waiting.any(|w| w.late().is_some_and(|late| late.contains(*name)))
+            let mut waiting = self.st.notified.iter().filter_map(Waiting::late);
+            waiting.any(|late| Some(late.module.as_path()) != module && late.names.contains(*name))
         };
         match names.find(waits) {
             Some(name) => Err(format!(

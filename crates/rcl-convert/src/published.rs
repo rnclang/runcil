@@ -34,12 +34,14 @@ pub(crate) struct Output {
     pub(crate) code: String,
     ty: Ty,
     given: Given,
+    /// Every run of the module gives the same value.
+    fixed: bool,
 }
 
 impl Output {
-    /// The variable, if the output is the decision of a result.
-    pub(crate) fn decision(&self) -> Option<&String> {
-        (self.ty == Ty::Decision).then_some(&self.name)
+    /// The variable, if another run of the module can give it another value.
+    pub(crate) fn of_a_run(&self) -> Option<&String> {
+        (!self.fixed).then_some(&self.name)
     }
 }
 
@@ -92,6 +94,7 @@ impl Play<'_> {
                 continue;
             }
             if let Some((ty, given, code)) = self.output(&name) {
+                let fixed = self.st.fixed_facts.contains(&code);
                 // Two variables, such as x and _x, can give one identifier.
                 let base = ident(&name);
                 let mut field = base.clone();
@@ -106,6 +109,7 @@ impl Play<'_> {
                     code,
                     ty,
                     given,
+                    fixed,
                 });
             }
         }
@@ -189,7 +193,9 @@ impl Play<'_> {
         if !self.project.offered(reason) {
             return;
         }
-        for name in self.file_words(node) {
+        let words = self.file_words(node);
+        let decides = ["changed", "change"].iter().any(|w| words.contains(*w));
+        for name in words {
             let other = match self.lookup(&name) {
                 Some(Found::Hidden(other)) => Some(other),
                 None => self.foreign(&name),
@@ -197,6 +203,9 @@ impl Play<'_> {
             };
             if let Some(other) = other {
                 self.project.wants(&other);
+                if decides {
+                    self.project.ask(&other, true);
+                }
             }
         }
     }
@@ -225,6 +234,9 @@ impl Play<'_> {
                 given: output.given.clone(),
                 ..Typed::new(code.clone(), output.ty.clone(), level::ATOM)
             };
+            if output.fixed {
+                self.st.fixed_facts.insert(code.clone());
+            }
             self.bind(&output.name, Binding::fact(code, value));
         }
         step.alias = Some(result);

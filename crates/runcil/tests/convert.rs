@@ -15864,6 +15864,102 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             ],
             Some(again),
         ),
+        // A parameter of a role wins over a fact, also of a role inside it.
+        (
+            "nested-fact",
+            "  roles: [{role: b, x: param}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task of a role inside it"),
+        ),
+        (
+            "repeated-value",
+            "  vars: {base: /p}\n  roles: [b, c]\n",
+            vec![
+                (
+                    "roles/a/tasks/main.yml",
+                    "- set_fact: {x: '{{ base }}/x'}\n",
+                ),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {base: /new}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The second run gives the same text, and nothing else sets it since.
+        (
+            "repeated-text",
+            "  roles: [d, b, c]\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- set_fact: {x: early}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
+        (
+            "handler-variable",
+            "  vars: {x: play, text: 'm{{ x }}'}\n  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ text }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-parameter",
+            "  roles: [{role: b, x: given}, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-loop",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x }}'}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-twice",
+            "  roles: [{role: b, n: '1'}, {role: b, n: '2'}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: 'tool {{ n }}'\n  register: x\n  notify: h\n",
+                ),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x.stdout }}'}\n",
+                ),
+            ],
+            None,
+        ),
         (
             "protected-merge",
             "  vars: {flag: true}\n  roles: [a, b]\n",

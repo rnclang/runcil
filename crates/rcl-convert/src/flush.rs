@@ -47,10 +47,18 @@ pub(crate) enum Waiting {
     Own(String),
     /// Those of a role in `roles` or in the dependencies of a role, with the
     /// variables that they read.
-    Role(BTreeSet<String>),
+    Role(Late),
     /// A module that a task invokes, the note to emit if its handlers cannot
     /// follow the play handlers, and the variables that they read.
-    Included(String, Option<crate::Line>, BTreeSet<String>),
+    Included(String, Option<crate::Line>, Late),
+}
+
+/// The variables that the waiting handlers of a module read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Late {
+    /// The module. A second call of it notifies the same handlers.
+    pub(crate) module: PathBuf,
+    pub(crate) names: BTreeSet<String>,
 }
 
 impl Waiting {
@@ -63,7 +71,7 @@ impl Waiting {
     }
 
     /// What the handlers of a module read.
-    pub(crate) fn late(&self) -> Option<&BTreeSet<String>> {
+    pub(crate) fn late(&self) -> Option<&Late> {
         match self {
             Waiting::Own(_) => None,
             Waiting::Role(late) | Waiting::Included(_, _, late) => Some(late),

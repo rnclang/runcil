@@ -1405,7 +1405,8 @@ fn close(
     let gives = !p.st.notified.is_empty() && !p.st.flushed_last;
     let mut late = BTreeSet::new();
     for waiting in p.st.notified.iter().filter(|_| gives) {
-        late.extend(waiting.late().unwrap_or(&p.late).iter().cloned());
+        let names = waiting.late().map_or(&p.late, |late| &late.names);
+        late.extend(names.iter().cloned());
     }
     let offers = if handlers.is_some() && p.st.flushes && !gives {
         p.handlers
@@ -2424,6 +2425,11 @@ impl Play<'_> {
                 ),
             );
         }
+        let own = [key.clone()];
+        for dir in module.ran.iter().map(|(dir, _)| dir).chain(&own) {
+            let first = self.before_first.entry(dir.clone());
+            first.or_insert_with(|| earlier.clone());
+        }
         for role in &module.ran {
             if !self.st.ran.contains(role) {
                 self.st.ran.push(role.clone());
@@ -2454,11 +2460,15 @@ impl Play<'_> {
             };
             let mut names: Vec<_> = role.changes.setters.iter().collect();
             names.sort();
+            // What was set before its first run did not replace its value.
+            let first = self.before_first.get(dir);
             let other = |(name, files): &(&String, &BTreeSet<String>)| {
-                earlier.get(*name).is_some_and(|all| !all.is_subset(files))
+                let old = first.and_then(|first| first.get(*name));
+                let mut all = earlier.get(*name).into_iter().flatten();
+                all.any(|file| !files.contains(file) && !old.is_some_and(|old| old.contains(file)))
             };
             let replaced = names.into_iter().find(other).map(|(name, _)| name);
-            let read = role.outputs.iter().find_map(|o| o.decision());
+            let read = role.outputs.iter().find_map(|o| o.of_a_run());
             if let Some(name) = replaced.or(read) {
                 return Err(format!(
                     "the role {} runs {} again, which sets {name} again: Ansible runs a role once in a play with the same variables, and {name} keeps its value there",
@@ -2920,7 +2930,7 @@ impl Play<'_> {
             return Ok(());
         }
         let facts = &module.changes.facts;
-        self.not_awaited(facts.set.iter().chain(&facts.included))
+        self.not_awaited(facts.set.iter().chain(&facts.included), Some(&module.path))
     }
 
     /// The changes of this file, for its module. `vars` are the names in the
@@ -3000,6 +3010,15 @@ impl Play<'_> {
             self.read_late(name.clone());
         }
         self.settled(names, &module.replaces, &module.name)?;
+        // A module inside it sets the name, and the given value wins there.
+        let inner = module.changes.facts.set.iter();
+        let mut inner = inner.filter(|name| !module.sets.contains(name));
+        if let Some(name) = inner.find(|name| names.contains(name)) {
+            return Err(format!(
+                "{name} is given to {} and also set by a task of a role inside it: give one of them another name",
+                module.name
+            ));
+        }
         if let Some(name) = module
             .fixed
             .iter()
@@ -3268,8 +3287,19 @@ impl Play<'_> {
                     ),
                 );
             } else if !inh.handler {
-                let waiting = Waiting::Included(what, None, module.late.clone());
-                self.st.notified.push(waiting);
+                // The value of a variable can read others. A parameter of
+                // the role wins over what a later task sets.
+                let weak = match crate::play::evaluated_once(node) {
+                    true => Vec::new(),
+                    false => own_names(node),
+                };
+                let given = |name: &String| names.contains(name) && !weak.contains(name);
+                let read = self.reached(module.late.iter().cloned().collect());
+                let late = crate::flush::Late {
+                    module: module.path.clone(),
+                    names: read.into_iter().filter(|name| !given(name)).collect(),
+                };
+                self.st.notified.push(Waiting::Included(what, None, late));
                 self.order_note(line);
             }
         }

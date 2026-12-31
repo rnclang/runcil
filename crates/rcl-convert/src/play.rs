@@ -243,6 +243,8 @@ pub struct State {
     pub(crate) private: HashSet<String>,
     /// The values of `set_fact` with `no_log`, which stay in their module.
     pub(crate) unshown: HashSet<String>,
+    /// The facts whose value is a literal.
+    pub(crate) fixed_facts: HashSet<String>,
     /// Additional metadata keyed by the scoped alias of fs.stat.
     pub(crate) stat_details: HashMap<String, String>,
     /// The condition that is converted belongs to `assert`.
@@ -772,6 +774,8 @@ pub struct Play<'a> {
     pub(crate) in_handler: bool,
     /// The variables that the handlers of the file read.
     pub(crate) late: BTreeSet<String>,
+    /// What the files had set before each role ran for the first time.
+    pub(crate) before_first: HashMap<PathBuf, HashMap<String, BTreeSet<String>>>,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -838,6 +842,7 @@ impl<'a> Play<'a> {
             changes: crate::plays::Changes::default(),
             in_handler: false,
             late: BTreeSet::new(),
+            before_first: HashMap::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -1777,7 +1782,7 @@ impl<'a> Play<'a> {
         self.note_changes(node);
         if !inh.handler && node.get("block").is_none() {
             let (set, included) = self.names_below(node);
-            self.not_awaited(set.iter().chain(&included))?;
+            self.not_awaited(set.iter().chain(&included), None)?;
         }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
@@ -2965,6 +2970,12 @@ impl<'a> Play<'a> {
         }
         let mut out = Vec::new();
         let mut converted = Vec::new();
+        // Every run of the task gives these variables the same value.
+        let literals: HashSet<String> = entries
+            .iter()
+            .filter(|(_, v)| !has_template(v))
+            .map(|(k, _)| k.clone())
+            .collect();
         for (k, v) in &entries {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
@@ -3008,6 +3019,9 @@ impl<'a> Play<'a> {
             self.bind(&k, binding);
             if unshown {
                 self.st.unshown.insert(ident.clone());
+            }
+            if when.constant() == Some(true) && literals.contains(&k) {
+                self.st.fixed_facts.insert(ident.clone());
             }
             out.push((ident, value));
         }
@@ -4446,6 +4460,15 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
         Arg::Scalar { raw, .. } => names_in(raw, out),
         Arg::List(items) => items.iter().for_each(|i| condition_words(i, out)),
         Arg::Map(_) => {}
+    }
+}
+
+/// Whether a text in `a` is an expression.
+fn has_template(a: &Arg) -> bool {
+    match a {
+        Arg::Scalar { value, .. } => matches!(value, Scalar::Template(_)),
+        Arg::List(items) => items.iter().any(has_template),
+        Arg::Map(entries) => entries.iter().any(|(_, v)| has_template(v)),
     }
 }
 
