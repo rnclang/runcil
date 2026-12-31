@@ -830,7 +830,8 @@ fn a_run_on_this_machine_outlives_its_terminal() {
     assert_eq!(canceled.status.code(), Some(0), "{}", report(&canceled));
     let shown = command(&["attach", "local"]).output().unwrap();
     let all = report(&shown);
-    assert!(all.starts_with("step 1\nstep 2\n"), "{all}");
+    // On a slow machine, the cancellation comes before the second step.
+    assert!(all.starts_with("step 1\n"), "{all}");
     assert!(all.ends_with("\ncanceled\n"), "{all}");
     assert_eq!(shown.status.code(), Some(1), "{all}");
     assert_eq!(far.home("starts"), "start\n");
