@@ -13921,6 +13921,91 @@ fn package_manager_fact_is_observed_once_per_play_on_the_target() {
 }
 
 #[test]
+fn a_variable_with_the_name_of_a_fact_is_never_ignored() {
+    let gives = "has a value here, and the module";
+    let twice = |name: &str| {
+        format!("  roles:\n    - {{role: b, n: 1}}\n    - {{role: b, n: 2, {name}: custom}}\n")
+    };
+    let read = |name: &str| format!("- debug: {{msg: '{{{{ n }}}} {{{{ {name} }}}}'}}\n");
+    let manager = read("ansible_pkg_mgr");
+    let family = "- debug: {msg: '{{ n }}'}\n  when: ansible_os_family == 'Debian'\n";
+    let cases: [(&str, String, &str, &str, Option<&str>); 9] = [
+        ("manager", twice("ansible_pkg_mgr"), &manager, "", Some(gives)),
+        ("family", twice("ansible_os_family"), family, "", Some(gives)),
+        ("other", twice("unrelated"), &manager, "", None),
+        (
+            "both",
+            "  roles:\n    - {role: b, n: 1, ansible_pkg_mgr: x}\n    - {role: b, n: 2, ansible_pkg_mgr: y}\n".into(),
+            &manager,
+            "",
+            None,
+        ),
+        (
+            "fact",
+            "  vars: {n: 1}\n  tasks:\n    - include_role: {name: b}\n    - set_fact: {ansible_pkg_mgr: custom}\n    - include_role: {name: b}\n".into(),
+            &manager,
+            "",
+            Some(gives),
+        ),
+        (
+            "nested",
+            "  roles:\n    - {role: a, n: 1}\n    - {role: a, n: 2, ansible_os_family: custom}\n".into(),
+            family,
+            "",
+            Some(gives),
+        ),
+        (
+            "default",
+            "  roles:\n    - {role: b, n: 1}\n".into(),
+            &manager,
+            "ansible_pkg_mgr: custom\n",
+            Some("a gathered fact wins over a default"),
+        ),
+        (
+            "unread",
+            "  roles:\n    - {role: b, n: 1}\n".into(),
+            family,
+            "ansible_pkg_mgr: custom\n",
+            None,
+        ),
+        (
+            "loop",
+            "  tasks:\n    - copy: {dest: '/srv/{{ item }}', content: '{{ ansible_pkg_mgr }}', mode: '0600'}\n      loop: [p, q]\n      notify: h\n  handlers:\n    - name: h\n      debug: {msg: h}\n".into(),
+            family,
+            "",
+            Some("cannot be passed to a loop that notifies"),
+        ),
+    ];
+    for (name, body, tasks, defaults, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("fact-names-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in [
+            ("a.yml", format!("- hosts: all\n{body}")),
+            (
+                "roles/a/tasks/main.yml",
+                "- include_role: {name: b}\n".into(),
+            ),
+            ("roles/b/tasks/main.yml", tasks.to_owned()),
+            ("roles/b/defaults/main.yml", format!("---\n{defaults}")),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        assert!(!log.contains("RCL2009"), "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn package_manager_fact_does_not_replace_an_explicit_variable_or_an_absent_fact() {
     for (i, (vars, expr, ok)) in [
         ("{ansible_pkg_mgr: custom}", "ansible_pkg_mgr", true),

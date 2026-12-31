@@ -814,6 +814,9 @@ pub struct Play<'a> {
     pub(crate) kept: Vec<String>,
     /// The names in the modules that it invokes that are results of tasks.
     pub(crate) results: HashSet<String>,
+    /// The names that it reads as facts because nothing defines them here,
+    /// also those of the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
@@ -865,6 +868,7 @@ impl<'a> Play<'a> {
             kept: Vec::new(),
             results: HashSet::new(),
             sealed: Vec::new(),
+            observed: BTreeSet::new(),
         }
     }
 
