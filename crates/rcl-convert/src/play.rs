@@ -2442,7 +2442,9 @@ impl<'a> Play<'a> {
         };
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
-        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
+        // A command that the converter writes for a module can say it itself.
+        let usual = last.and_then(|op| op.changed.as_deref()) != Some("false");
+        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(usual));
         let changed_when = match node.get("changed_when") {
             Some(c) => Some(self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?),
             None => None,
@@ -2704,6 +2706,9 @@ impl<'a> Play<'a> {
                     Absent::Never
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                if !usual {
+                    task.never_changes(node);
+                }
                 task.others = std::mem::take(&mut others);
                 task.looked.clone_from(&looked);
                 task.command_preview = original;

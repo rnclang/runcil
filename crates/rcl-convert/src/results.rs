@@ -96,6 +96,14 @@ impl Registered {
         }
     }
 
+    /// The step of the task changes nothing, also where it fails, unless the
+    /// task `node` says so.
+    pub fn never_changes(&mut self, node: &Node) {
+        if node.get("changed_when").is_none() {
+            self.failure = Changed::No;
+        }
+    }
+
     /// The task `node` with a step of this kind.
     pub fn of(node: &Node, kind: typed::Kind, looped: bool, tolerated: bool) -> Registered {
         let process = kind == typed::Kind::Process;

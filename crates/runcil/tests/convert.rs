@@ -15729,6 +15729,49 @@ fn a_dnf_metadata_refresh_needs_no_package() {
 }
 
 #[test]
+fn a_metadata_refresh_never_counts_as_changed() {
+    let read = "    - debug: {msg: x}\n      when: meta.changed\n";
+    for (i, (task, policy, has, lacks)) in [
+        (
+            "dnf: {update_cache: true}",
+            "ignore_errors: true",
+            "meta.changed == true",
+            "meta.exitCode has value",
+        ),
+        (
+            "dnf: {update_cache: true}",
+            "failed_when: meta.changed",
+            "failedWhen: false",
+            "failedWhen: true",
+        ),
+        (
+            "command: ask",
+            "ignore_errors: true",
+            "meta.exitCode has value",
+            "meta.changed == true",
+        ),
+        (
+            "command: ask",
+            "failed_when: meta.changed",
+            "failedWhen: true",
+            "failedWhen: false",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n      register: meta\n      {policy}\n{read}"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("dnf-changed-{i}"), &play);
+        assert_eq!(status, 0, "{play}: {report}");
+        assert!(scenario.contains(has), "{play}: {has}\n{scenario}");
+        assert!(!scenario.contains(lacks), "{play}: {lacks}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_preview_of_a_metadata_refresh_keeps_the_tasks_that_read_it() {
     let play = "- hosts: localhost\n  gather_facts: false\n  vars: {fresh: true}\n  tasks:\n    - dnf: {update_cache: true}\n      register: meta\n    - debug: {msg: by-code}\n      when: meta.rc == 0\n    - debug: {msg: by-test}\n      when: meta is not skipped\n    - debug: {msg: by-success}\n      when: meta is succeeded\n    - debug: {msg: wrongly-skipped}\n      when: meta is skipped\n    - dnf: {update_cache: true}\n      register: never\n      when: not fresh\n    - debug: {msg: by-guard}\n      when: never is skipped\n";
     let (dir, status, scenario, report) = convert_text("dnf-metadata-preview", play);
