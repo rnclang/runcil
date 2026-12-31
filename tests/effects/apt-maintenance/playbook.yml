@@ -1,0 +1,34 @@
+- name: Upgrade and retire packages on one Debian host
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the distribution upgrade
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: true
+        autoclean: true
+      register: upgraded
+
+    - name: Remove unused dependencies and purge their configuration
+      ansible.builtin.apt:
+        autoremove: true
+        purge: true
+      register: cleaned
+
+    - name: Find configuration left by an earlier removal
+      ansible.builtin.shell: if test -f /etc/charts-history.conf; then echo charts-history; fi
+      changed_when: false
+      check_mode: false
+      register: history
+
+    - name: Purge the remaining configuration
+      ansible.builtin.apt:
+        name: "{{ history.stdout_lines }}"
+        state: absent
+        purge: true
+      when: history.stdout_lines | length > 0
+      register: removed
+
+    - name: Report only the actions that changed the system
+      ansible.builtin.debug:
+        msg: "upgrade={{ upgraded.changed }} cleanup={{ cleaned.changed }} purge={{ removed.changed }}"

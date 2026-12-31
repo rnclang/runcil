@@ -1,0 +1,10 @@
+import "std/apt"
+
+param purge: bool
+param auto: bool
+
+apt.remove ["charts-tool"] as cleaned:
+    purge: purge
+    autoremove: auto
+
+output: cleaned.changed

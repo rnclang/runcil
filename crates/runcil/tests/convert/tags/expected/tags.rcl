@@ -16,6 +16,13 @@ sudo.package "openssl":
     state: "latest"
     manager: apt.manager
 
+@tags(patch, security)
+sudo.exec ["apt-mark", "manual", "--", "openssl"]:
+    title: "Patch the system"
+    when: not run.dryRun
+    policy:
+        changedWhen: false
+
 @tags(always)
 sudo.exec "shop --version" as version_var:
     title: "Read the installed version"

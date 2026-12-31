@@ -1,0 +1,10 @@
+1 succeeds
+1 removes /etc/charts-unused.conf
+1 removes /etc/charts-history.conf
+1 keeps /etc/charts-core.conf
+1 keeps /etc/charts-tool.conf
+1 writes /opt/charts-release
+2 succeeds
+2 keeps /etc/charts-core.conf
+2 keeps /etc/charts-tool.conf
+2 keeps /opt/charts-release

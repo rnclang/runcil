@@ -35,8 +35,10 @@ pub struct Op {
     /// The result of the task is that of this step and of the last one
     /// together.
     pub counts: bool,
-    /// It only prepares the steps after it: it looks at the machine, or waits.
+    /// An auxiliary step. Its result does not register changes or notify.
     pub looks: bool,
+    /// Part of a sequence that must stop at the first failure.
+    pub required: bool,
     /// Policies of its own, for a module that tries again by itself.
     pub policy: Vec<Prop>,
 }
@@ -52,6 +54,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            required: false,
             policy: Vec::new(),
         }
     }
@@ -66,6 +69,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            required: false,
             policy: Vec::new(),
         }
     }
@@ -80,6 +84,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            required: false,
             policy: Vec::new(),
         }
     }
@@ -656,6 +661,91 @@ fn apt_install(
     Ok(())
 }
 
+/// Keep cache age in the APT layer. The native limit is a duration, and
+/// a dynamic number of seconds is converted by checked multiplication.
+fn apt_refresh(
+    p: &mut Play<'_>,
+    seconds: Option<&str>,
+    update: &str,
+    standalone: bool,
+) -> Result<Option<Op>, Reason> {
+    let mut guard = None;
+    let age = match seconds {
+        None | Some("0") => {
+            if update == "false" {
+                return Ok(None);
+            }
+            if update != "true" {
+                if standalone {
+                    return Err("an index task without a package requires update_cache: true or a positive cache_valid_time".into());
+                }
+                guard = Some(Typed::test(
+                    format!("({update})"),
+                    level::ATOM,
+                    format!("not ({update})"),
+                    level::NOT,
+                ));
+            }
+            None
+        }
+        Some(s) if s.parse::<i64>().is_ok() || s.bytes().all(|c| c.is_ascii_digit()) => {
+            let nanos = s
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 0)
+                .and_then(|n| n.checked_mul(1_000_000_000))
+                .ok_or("cache_valid_time must fit a nonnegative duration")?;
+            Some(rcl_value::value::format_duration(nanos))
+        }
+        Some(s) => {
+            if update != "true" {
+                if standalone || update != "false" {
+                    return Err(
+                        "a computed cache_valid_time needs an unambiguous update_cache choice"
+                            .into(),
+                    );
+                }
+                guard = Some(Typed::test(
+                    format!("({s}) != 0"),
+                    level::TEST,
+                    format!("({s}) == 0"),
+                    level::TEST,
+                ));
+            }
+            Some(format!("({s}) * 1s"))
+        }
+    };
+    let mut step = Step::new(&format!("{}.refresh", p.import("std/apt")), None);
+    if let Some(age) = age {
+        step.prop("maxAge", age);
+    }
+    let mut operation = Op::host(step);
+    if !standalone {
+        // Only the package transaction determines the registered change
+        // and notifies handlers. Its prerequisite still has to succeed.
+        operation.when = guard;
+        operation.looks = true;
+        operation.required = true;
+        operation.policy.push(Prop::expr("changedWhen", "false"));
+    }
+    Ok(Some(operation))
+}
+
+/// Keep an APT index request and the corresponding package transaction
+/// in the same task and session.
+fn with_index(index: Option<Op>, task: Op) -> Result<Vec<Op>, Reason> {
+    if let Some(index) = index {
+        if task.when.is_some() {
+            return Err(
+                "an APT index request with a package list that may be empty is not converted"
+                    .into(),
+            );
+        }
+        return Ok(vec![index, task]);
+    }
+    Ok(vec![task])
+}
+
 fn package(
     p: &mut Play<'_>,
     module: &str,
@@ -671,28 +761,23 @@ fn package(
         _ => args.get(&["name", "pkg"]),
     };
     let stale = p.st.stale_index && matches!(module, "apt" | "package");
-    let update = match args.get(&["update_cache", "update-cache"]) {
-        _ if stale => "true".into(),
+    let refresh = match args.get(&["update_cache", "update-cache"]) {
         Some(a) => p.boolean(&a, line)?,
         None => "false".into(),
     };
-    // A time of validity asks for a fresh index too, also with update_cache:
-    // no. package refreshes it only before a change, so the time itself has
-    // nothing left to limit.
-    let refresh = match args.get(&["cache_valid_time"]) {
-        Some(a) if update != "true" => {
-            let time = p.int(&a, line)?;
-            match (update.as_str(), time.as_str()) {
-                (_, "0") => update,
-                (_, t) if t.parse::<i64>().is_ok() => "true".into(),
-                ("false", _) => format!("{time} != 0"),
-                _ => {
-                    return Err("update_cache and cache_valid_time that are both computed are not converted: write one of them as a value".into());
-                }
-            }
-        }
-        _ => update,
+    let requested = refresh != "false";
+    let refresh = if stale { "true".into() } else { refresh };
+    let age = if module == "apt" {
+        args.get(&["cache_valid_time"])
+            .map(|a| p.int(&a, line))
+            .transpose()?
+    } else {
+        None
     };
+    let limited = age.as_deref().is_some_and(|s| s != "0");
+    if limited && stale {
+        return Err("a cache age limit cannot replace the refresh required by the preceding repository change".into());
+    }
     let every = module != "pacman"
         && matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
     if module == "pacman" {
@@ -713,13 +798,34 @@ fn package(
             Some(a) => match a.literal_text().map(str::to_ascii_lowercase).as_deref() {
                 Some("no" | "false") => (false, false),
                 Some("yes" | "true" | "safe") => (true, false),
-                Some("full" | "dist") => (true, true),
+                Some("full") => (true, true),
+                Some("dist") => {
+                    // In this branch the APT module returns the result of
+                    // dist-upgrade before considering a cache cleanup.
+                    if opt_bool(p, args, &["autoclean"], line)? == Some(true) {
+                        p.note(line, "Ansible completes the distribution upgrade before autoclean, so the task does not clean the cache".into());
+                    }
+                    (true, true)
+                }
                 _ => return Err("this upgrade of apt is not converted".into()),
             },
         }
     } else {
         (false, false)
     };
+    let standalone = !upgrade && names.is_none();
+    // A named install refreshes only if it needs to make a change.
+    // An explicit index request also runs for an already-current package.
+    // An upgrade, in contrast, already refreshes before planning.
+    let separate = !upgrade && !every && requested;
+    let index = if module == "apt" && (limited || standalone || separate) {
+        apt_refresh(p, age.as_deref(), &refresh, standalone)?
+    } else {
+        None
+    };
+    if index.is_some() {
+        p.note(line, "apt.refresh records each update attempt in /var/lib/apt/runcil-refresh on the managed machine. Preview only reads this file. A failed mirror stops the update.".into());
+    }
     if upgrade || every {
         if upgrade && names.is_some() {
             return Err("upgrade together with name is not converted: write two tasks".into());
@@ -744,27 +850,59 @@ fn package(
                 ),
             );
         }
-        if refresh == "true" {
-            step.prop("refresh", "true");
-        } else if refresh != "false" {
+        if index.is_none() && refresh != "false" {
             step.prop("refresh", refresh);
         }
-        return Ok(vec![Op::host(step)]);
+        return with_index(index, Op::host(step));
     }
     let Some(names) = names else {
-        let command = match module {
-            "apt" => "apt-get update",
-            "pacman" => "pacman --sync --refresh",
-            _ => "",
-        };
-        if refresh == "true" && !command.is_empty() {
-            // The state of no package.
+        if module == "apt" && args.has(&["autoremove"]) {
+            if opt_bool(p, args, &["autoremove"], line)? != Some(true)
+                || refresh != "false"
+                || limited
+            {
+                return Err(
+                    "standalone apt cleanup requires autoremove: true without a cache update"
+                        .into(),
+                );
+            }
+            let alias = p.import("std/apt");
+            let mut step = Step::new(&format!("{alias}.removeUnused"), None);
+            if opt_bool(p, args, &["purge"], line)? == Some(true) {
+                step.prop("purge", "true");
+            }
+            return Ok(vec![Op::host(step)]);
+        }
+        if let Some(index) = index {
+            if let Some(state) = args.get(&["state"])
+                && state.literal_text() != Some("present")
+            {
+                return Err(
+                    "an index refresh without a package only accepts state: present".into(),
+                );
+            }
+            return Ok(vec![index]);
+        }
+        if module == "pacman" && refresh == "true" {
             args.ignore(&["state"]);
-            let command = Some(source::string(command));
+            let command = Some(source::string("pacman --sync --refresh"));
             return Ok(vec![Op::command(Step::new("exec", command))]);
         }
         return Err(format!("{module} without name is not converted"));
     };
+    if module == "apt" && removes(args) {
+        let pattern = |item: &Arg| item.literal_text().is_some_and(|s| s.contains('*'));
+        let wildcard = match &names {
+            Arg::List(items) => items.iter().any(pattern),
+            item => pattern(item),
+        };
+        if wildcard || args.has(&["purge", "autoremove"]) {
+            if refresh != "false" || limited {
+                return Err("apt removal with a cache update is not converted".into());
+            }
+            return apt_removal(p, args, &names, line);
+        }
+    }
     package_names(module, &names)?;
     if module == "pacman" && removes(args) {
         p.note(
@@ -775,6 +913,7 @@ fn package(
     }
     let mut version = None;
     let mut guard = None;
+    let mut list_input = false;
     let primary = match &names {
         Arg::Scalar {
             value: Scalar::Str(s),
@@ -808,6 +947,7 @@ fn package(
             t => {
                 let known = t.given.element().texts;
                 given_names(&known)?;
+                list_input = true;
                 let list = p.list(&names, line, true)?;
                 // Ansible does nothing for an empty list.
                 if known.is_empty() && matches!(t.ty, Ty::List(_)) {
@@ -826,7 +966,10 @@ fn package(
                 "{module} with an empty list of names does nothing: leave the task out"
             ));
         }
-        other => p.list(other, line, true)?,
+        other => {
+            list_input = true;
+            p.list(other, line, true)?
+        }
     };
     let mut step = Step::new("package", Some(primary));
     state(
@@ -849,9 +992,7 @@ fn package(
     if module == "apt" {
         apt_install(p, args, line, &mut step, &names)?;
     }
-    if refresh == "true" {
-        step.prop("refresh", "true");
-    } else if refresh != "false" {
+    if index.is_none() && refresh != "false" {
         step.prop("refresh", refresh);
     }
     if !matches!(module, "apt" | "pacman")
@@ -860,10 +1001,131 @@ fn package(
     {
         step.prop("enableRepositories", names);
     }
+    let manual = if module == "apt" {
+        apt_manual(&step, list_input, guard.as_ref())
+    } else {
+        None
+    };
+    let mut ops = with_index(
+        index,
+        Op {
+            when: guard,
+            ..Op::host(step)
+        },
+    )?;
+    ops.extend(manual);
+    Ok(ops)
+}
+
+/// Keep an explicitly requested package installed when another package
+/// stops depending on it. APT can leave an already current package marked
+/// automatic. The Ansible task reports only the install or upgrade result.
+fn apt_manual(step: &Step, list: bool, guard: Option<&Typed>) -> Option<Op> {
+    let names = step.primary.as_ref()?;
+    let mut when = Typed::test(
+        "not run.dryRun".into(),
+        level::NOT,
+        "run.dryRun".into(),
+        level::ATOM,
+    );
+    if let Some(condition) = guard {
+        when = both(condition.clone(), when);
+    }
+    match step.get("state") {
+        Some("\"absent\"") => return None,
+        None | Some("\"latest\"") => {}
+        Some(state) => {
+            when = both(
+                when,
+                Typed::test(
+                    format!("({state}) != \"absent\""),
+                    level::TEST,
+                    format!("({state}) == \"absent\""),
+                    level::TEST,
+                ),
+            );
+        }
+    }
+    let argv = if list {
+        format!("concat([\"apt-mark\", \"manual\", \"--\"], {names})")
+    } else {
+        format!("[\"apt-mark\", \"manual\", \"--\", {names}]")
+    };
+    let mut op = Op::host(Step::new("exec", Some(argv)));
+    op.when = Some(when);
+    op.looks = true;
+    op.required = true;
+    op.policy.push(Prop::expr("changedWhen", "false"));
+    Some(op)
+}
+
+/// APT expands these patterns against the package cache. APT itself
+/// interprets an unknown name as a regular expression in some cases.
+/// Let the operation validate and resolve the list before it calls apt-get.
+fn apt_removal(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &Arg,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let (primary, when) = if matches!(names.scalar(), Some(Scalar::Template(_))) {
+        let list = p.open_arg(names, None, line)?.present()?;
+        if list.ty != Ty::strings() {
+            return Err("apt removal needs a list of package names".into());
+        }
+        // With no selection, autoremove may become a standalone cleanup.
+        // Never introduce a system-wide cleanup based on the list's length.
+        only_off(p, args, &["autoremove"], line)?;
+        let guard = Typed::test(
+            format!("len({}) > 0", list.code),
+            level::TEST,
+            format!("len({}) == 0", list.code),
+            level::TEST,
+        );
+        (list.code, Some(guard))
+    } else {
+        apt_selectors(names)?;
+        (p.list(names, line, true)?, None)
+    };
+    let alias = p.import("std/apt");
+    let mut step = Step::new(&format!("{alias}.remove"), Some(primary));
+    args.ignore(&["state"]);
+    for key in ["purge", "autoremove"] {
+        if opt_bool(p, args, &[key], line)? == Some(true) {
+            step.prop(key, "true");
+        }
+    }
     Ok(vec![Op {
-        when: guard,
+        when,
         ..Op::host(step)
     }])
+}
+
+fn apt_selectors(names: &Arg) -> Result<(), Reason> {
+    let bad =
+        "apt removal needs literal package names or a fixed prefix with -* and an optional suffix";
+    let name = |item: &Arg| match item.scalar() {
+        Some(Scalar::Str(s)) => Ok(s.clone()),
+        _ => Err(bad),
+    };
+    let selectors = match names {
+        Arg::List(items) => items.iter().map(name).collect::<Result<Vec<_>, _>>()?,
+        _ => name(names)?
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .collect(),
+    };
+    if selectors.is_empty()
+        || selectors.iter().any(|s| {
+            !found(
+                r"^[a-z0-9]([a-z0-9+.-]+|[a-z0-9+.-]*-\*(-[a-z0-9+.-]+)?)$",
+                s,
+            )
+        })
+    {
+        return Err(bad.into());
+    }
+    Ok(())
 }
 
 /// The repositories of `enablerepo`: a list, or a text with commas. An empty

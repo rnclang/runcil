@@ -1,0 +1,10 @@
+1 succeeds
+1 keeps /opt/handbook/handbook-core
+1 keeps /opt/handbook/handbook-fonts
+1 keeps /opt/handbook/handbook-lang
+1 keeps /opt/handbook/handbook-extra
+2 succeeds
+2 keeps /opt/handbook/handbook-core
+2 keeps /opt/handbook/handbook-fonts
+2 keeps /opt/handbook/handbook-lang
+2 keeps /opt/handbook/handbook-extra

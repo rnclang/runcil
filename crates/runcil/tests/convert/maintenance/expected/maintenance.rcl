@@ -29,11 +29,23 @@ sudo.package.upgrade:
     when: hosts_use_dnf
 
 @tags(patch, security)
+sudo.apt.refresh:
+    title: "Upgrade openssl"
+    policy:
+        changedWhen: false
+
+@tags(patch, security)
 sudo.package "openssl":
     title: "Upgrade openssl"
     state: "latest"
     manager: apt.manager
-    refresh: true
+
+@tags(patch, security)
+sudo.exec ["apt-mark", "manual", "--", "openssl"]:
+    title: "Upgrade openssl"
+    when: not run.dryRun
+    policy:
+        changedWhen: false
 
 @tags(patch)
 sudo.fs.stat "/var/run/reboot-required" as reboot_flag:

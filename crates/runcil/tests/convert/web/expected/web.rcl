@@ -13,10 +13,21 @@ values:
     site_root: "/srv/www"
     packages: ["nginx", "curl"]
 
+sudo.apt.refresh:
+    title: "Install the packages"
+    maxAge: 1h
+    policy:
+        changedWhen: false
+
 sudo.package packages:
     title: "Install the packages"
     manager: apt.manager
-    refresh: true
+
+sudo.exec concat(["apt-mark", "manual", "--"], packages):
+    title: "Install the packages"
+    when: not run.dryRun
+    policy:
+        changedWhen: false
 
 sudo.directory site_root:
     title: "Create the site root"

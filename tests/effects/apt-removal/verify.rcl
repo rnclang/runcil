@@ -1,0 +1,6 @@
+import "std/apt"
+
+param selector: string
+
+apt.remove ["shelf-v2-doc", selector]:
+    purge: true

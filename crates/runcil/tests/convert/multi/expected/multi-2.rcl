@@ -8,6 +8,12 @@ sudo.package "rabbitmq-server":
     title: "Install rabbitmq"
     manager: apt.manager
 
+sudo.exec ["apt-mark", "manual", "--", "rabbitmq-server"]:
+    title: "Install rabbitmq"
+    when: not run.dryRun
+    policy:
+        changedWhen: false
+
 sudo.service "rabbitmq-server":
     title: "Start rabbitmq"
     state: "started"

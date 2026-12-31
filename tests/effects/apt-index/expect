@@ -1,0 +1,6 @@
+1 succeeds
+1 writes /opt/apt-index/observed
+1 writes /opt/apt-index/requests
+2 succeeds
+2 keeps /opt/apt-index/observed
+2 keeps /opt/apt-index/requests

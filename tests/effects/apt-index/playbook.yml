@@ -1,0 +1,28 @@
+- name: Keep a recent APT index across tasks and deployments
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Refresh an old index
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      register: index
+    - name: Reuse the index for a package already installed
+      apt:
+        name: apt
+        state: present
+        cache_valid_time: 3600
+        update_cache: false
+      register: installed
+    - name: Confirm that the index does not change the package result
+      fail:
+        msg: the installed package should still be current
+      when: installed.changed
+    - name: Record a refresh once
+      copy:
+        dest: /opt/apt-index/observed
+        content: refreshed
+        mode: '0644'
+      when: index.changed
+    - debug:
+        msg: "index={{ index.changed }} package={{ installed.changed }}"

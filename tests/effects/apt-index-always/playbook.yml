@@ -1,0 +1,23 @@
+- name: Honor explicit updates when the package is already installed
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Request an update without an age limit
+      apt:
+        name: apt
+        state: present
+        update_cache: true
+      register: current
+    - name: Request another update with an explicit zero age
+      ansible.builtin.apt:
+        name: apt
+        state: present
+        update_cache: yes
+        cache_valid_time: 0
+      register: zero
+    - name: Keep the package result independent of index maintenance
+      fail:
+        msg: the installed package should still be current
+      when: current.changed or zero.changed
+    - debug:
+        msg: "current={{ current.changed }} zero={{ zero.changed }}"
