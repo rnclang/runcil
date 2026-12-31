@@ -1,0 +1,21 @@
+# A task without a package reads the metadata again. It reports no change on
+# any run, and the next task finds a package that the old metadata lacks.
+- name: Read the metadata of dnf
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Refresh the metadata
+      ansible.builtin.dnf:
+        update_cache: true
+      register: refreshed
+
+    - name: Install a package from the new metadata
+      ansible.builtin.dnf:
+        name: tree
+
+    - name: Write what the refresh reported
+      copy:
+        dest: /srv/refreshed
+        mode: "0644"
+        content: "changed={{ refreshed.changed }} failed={{ refreshed.failed }}"
+      when: refreshed.rc == 0 and refreshed is not skipped
