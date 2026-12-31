@@ -36,6 +36,7 @@ mod sets;
 mod sops;
 mod source;
 mod sources;
+mod subelements;
 mod system_vars;
 mod template;
 mod tls;

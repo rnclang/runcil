@@ -370,6 +370,12 @@ impl Given {
         Given { all: false, ..self }
     }
 
+    /// Drop a field without claiming that the source had fixed keys or order.
+    pub(crate) fn without_field(mut self, name: &str) -> Given {
+        self.fields.retain(|(field, _)| field != name);
+        self
+    }
+
     /// An element of the list.
     pub fn element(&self) -> Given {
         self.part(self.element.as_deref())

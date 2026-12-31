@@ -1,0 +1,49 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    services:
+      - name: blue
+        ports: [81, 80, 81]
+      - name: empty
+        ports: []
+      - name: green
+        ports: [443]
+    policies:
+      - name: test
+        rules: [{port: 22, active: false}, {port: 81, active: true}]
+      - name: unset
+      - name: empty
+        rules: []
+  tasks:
+    - name: Lookup
+      debug:
+        msg: "lookup {{ pair.0.name }} {{ pair.1 }} parent={{ pair.0.ports is defined }}"
+      with_subelements:
+        - "{{ services }}"
+        - ports
+      loop_control:
+        loop_var: pair
+    - name: Filter
+      debug:
+        msg: "filter {{ item[0].name }} {{ item[1] }} parent={{ item[0].ports is defined }}"
+      loop: "{{ services | subelements('ports') }}"
+    - name: Source
+      debug:
+        msg: "source {{ services[0].ports | length }}"
+    - name: Keep the names of the active rules
+      template:
+        src: pair.j2
+        dest: "{{ out }}/{{ row.0.name }}-{{ row.1.port }}"
+        mode: "0600"
+      with_subelements:
+        - "{{ policies }}"
+        - rules
+        - skip_missing: true
+      loop_control:
+        loop_var: row
+      when: row.1.active
+    - name: Show the rules with a parent
+      debug:
+        msg: "rule {{ item[-2].name }} {{ item[-1].port }} parent={{ item.0.rules is defined }}"
+      loop: "{{ policies | subelements('rules', skip_missing=True) }}"
