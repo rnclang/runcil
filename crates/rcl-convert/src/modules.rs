@@ -41,6 +41,9 @@ pub struct Op {
     pub required: bool,
     /// Policies of its own, for a module that tries again by itself.
     pub policy: Vec<Prop>,
+    /// A preview leaves the step out, and Ansible performs the task in check
+    /// mode too.
+    pub unplanned: bool,
 }
 
 impl Op {
@@ -56,6 +59,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 
@@ -71,6 +75,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 
@@ -86,6 +91,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 }
@@ -964,8 +970,11 @@ fn package(
                 given_names(&known)?;
                 list_input = true;
                 let list = p.list(&names, line, true)?;
-                // Ansible does nothing for an empty list.
+                // Ansible installs nothing for an empty list.
                 if known.is_empty() && matches!(t.ty, Ty::List(_)) {
+                    if matches!(module, "dnf" | "yum") && refresh == "true" {
+                        p.note(line, "with an empty list of packages the step does nothing. Ansible reads the metadata of dnf again then".into());
+                    }
                     guard = Some(Typed::test(
                         format!("len({list}) > 0"),
                         level::TEST,
@@ -1143,11 +1152,12 @@ fn apt_selectors(names: &Arg) -> Result<(), Reason> {
     Ok(())
 }
 
-/// `dnf` with `update_cache` and no package. The module calls what
-/// `dnf makecache` calls, and it reports no change on any run. The command
-/// writes to the cache of dnf, so a preview must not start it.
+/// `dnf` with `update_cache` and no package. The module reads the metadata of
+/// every repository again and reports no change on any run. With dnf5,
+/// `makecache` alone keeps what has not expired. The command writes to the
+/// cache of dnf, so a preview must not start it.
 fn dnf_metadata(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let mut argv = vec![source::string("dnf"), source::string("--quiet")];
+    let mut argv = ["dnf", "--quiet", "--refresh"].map(source::string).to_vec();
     if let Some(a) = args.get(&["enablerepo"]) {
         let names = match &a {
             Arg::List(items) => items.iter().map(Arg::literal_text).collect(),
@@ -1159,18 +1169,20 @@ fn dnf_metadata(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op
             argv.push(source::string(&format!("--enablerepo={name}")));
         }
     }
-    // Without a package the module returns before it reads the state.
-    args.ignore(&["state"]);
+    // Without a package the module only checks the word.
+    if let Some(state) = args.get(&["state"])
+        && !matches!(
+            state.literal_text(),
+            Some("present" | "installed" | "latest" | "absent" | "removed")
+        )
+    {
+        return Err("a metadata refresh needs a literal state that the module knows".into());
+    }
     argv.push(source::string("makecache"));
     let step = Step::new("exec", Some(format!("[{}]", argv.join(", "))));
     p.note(line, "a preview leaves the refresh of the dnf metadata out. Ansible writes the cache of dnf in check mode too".into());
     Ok(vec![Op {
-        when: Some(Typed::test(
-            "not run.dryRun".into(),
-            level::NOT,
-            "run.dryRun".into(),
-            level::ATOM,
-        )),
+        unplanned: true,
         changed: Some("false".into()),
         ..Op::host(step)
     }])
@@ -1261,6 +1273,9 @@ fn package_names(module: &str, names: &Arg) -> Result<(), Reason> {
             value: Scalar::Str(s),
             ..
         } => {
+            if s.trim().is_empty() {
+                return Err("a package needs a name that is not empty".into());
+            }
             let list: Vec<&str> = s.split(',').map(str::trim).collect();
             list.iter().try_for_each(|n| check(n, list.len() == 1))
         }

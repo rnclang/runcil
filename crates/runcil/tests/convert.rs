@@ -14630,25 +14630,27 @@ fn a_dnf_metadata_refresh_needs_no_package() {
     for (i, (task, argv)) in [
         (
             "dnf: {update_cache: true}",
-            Some(r#"exec ["dnf", "--quiet", "makecache"]"#),
+            Some(r#"exec ["dnf", "--quiet", "--refresh", "makecache"]"#),
         ),
         (
             "yum: {update_cache: yes, state: latest}",
-            Some(r#"exec ["dnf", "--quiet", "makecache"]"#),
+            Some(r#"exec ["dnf", "--quiet", "--refresh", "makecache"]"#),
         ),
         (
             "dnf: {update_cache: true, enablerepo: 'crb,extras'}",
-            Some(r#"exec ["dnf", "--quiet", "--enablerepo=crb", "--enablerepo=extras", "makecache"]"#),
+            Some(r#"exec ["dnf", "--quiet", "--refresh", "--enablerepo=crb", "--enablerepo=extras", "makecache"]"#),
         ),
         (
             "ansible.builtin.dnf: {update_cache: true, enablerepo: [crb]}",
-            Some(r#"exec ["dnf", "--quiet", "--enablerepo=crb", "makecache"]"#),
+            Some(r#"exec ["dnf", "--quiet", "--refresh", "--enablerepo=crb", "makecache"]"#),
         ),
         ("dnf: {update_cache: true, enablerepo: '{{ repos }}'}", None),
         ("dnf: {update_cache: '{{ refresh }}'}", None),
         ("dnf: {update_cache: false}", None),
         ("dnf: {update_cache: true, disablerepo: crb}", None),
         ("dnf: {update_cache: true, use_backend: dnf5}", None),
+        ("dnf: {update_cache: true, state: nonsense}", None),
+        ("dnf: {update_cache: true, name: ''}", None),
         ("package: {update_cache: true}", None),
     ]
     .iter()
@@ -14675,6 +14677,27 @@ fn a_dnf_metadata_refresh_needs_no_package() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn a_preview_of_a_metadata_refresh_keeps_the_tasks_that_read_it() {
+    let play = "- hosts: localhost\n  gather_facts: false\n  vars: {fresh: true}\n  tasks:\n    - dnf: {update_cache: true}\n      register: meta\n    - debug: {msg: by-code}\n      when: meta.rc == 0\n    - debug: {msg: by-test}\n      when: meta is not skipped\n    - debug: {msg: by-success}\n      when: meta is succeeded\n    - debug: {msg: wrongly-skipped}\n      when: meta is skipped\n    - dnf: {update_cache: true}\n      register: never\n      when: not fresh\n    - debug: {msg: by-guard}\n      when: never is skipped\n";
+    let (dir, status, scenario, report) = convert_text("dnf-metadata-preview", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    for text in [
+        "when: (meta.exitCode ?? 0) == 0",
+        "when: not meta.skipped or run.dryRun",
+        "when: not meta.failed",
+        "when: meta.skipped and not run.dryRun",
+        "when: never.skipped and not (run.dryRun and not fresh)",
+    ] {
+        assert!(scenario.contains(text), "{text}\n{scenario}");
+    }
+    for entry in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+        assert_eq!(code, 0, "{entry}: {log}\n{scenario}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

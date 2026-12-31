@@ -31,6 +31,8 @@ pub(crate) struct Registered {
     pub looked: Option<String>,
     /// Original guard of a command skipped only on account of preview.
     pub command_preview: Option<String>,
+    /// Ansible performs the task in check mode, so there it is not skipped.
+    pub unplanned: bool,
 }
 
 /// `changed` of a task that failed.
@@ -78,6 +80,7 @@ impl Registered {
             gap: false,
             failure: Changed::No,
             command_preview: None,
+            unplanned: false,
             others: Vec::new(),
             looked: None,
         }
@@ -111,6 +114,7 @@ impl Registered {
             gap: false,
             failure,
             command_preview: None,
+            unplanned: false,
             others: Vec::new(),
             looked: None,
         }
@@ -327,6 +331,27 @@ impl Play<'_> {
                 level::ATOM,
                 format!("not {looked}.skipped"),
                 level::NOT,
+            )));
+        }
+        if name == "skipped"
+            && task.unplanned
+            && let Some(guard) = &task.command_preview
+        {
+            if task.item_kind.is_some() {
+                return Err(
+                    "skipped of a repeated step that a preview leaves out is not converted".into(),
+                );
+            }
+            let planned = if guard == "true" {
+                "run.dryRun".to_owned()
+            } else {
+                format!("(run.dryRun and {guard})")
+            };
+            return Ok(Some(Typed::test(
+                format!("{code}.skipped and not {planned}"),
+                level::AND,
+                format!("not {code}.skipped or {planned}"),
+                level::OR,
             )));
         }
         if !task.others.is_empty() && matches!(name, "changed" | "failed" | "skipped") {

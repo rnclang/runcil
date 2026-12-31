@@ -18,3 +18,4 @@
         dest: /srv/refreshed
         mode: "0644"
         content: "changed={{ refreshed.changed }} failed={{ refreshed.failed }}"
+      when: refreshed.rc == 0 and refreshed is not skipped

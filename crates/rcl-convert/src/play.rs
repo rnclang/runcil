@@ -2440,6 +2440,7 @@ impl<'a> Play<'a> {
                 looks,
                 required: _,
                 policy: own_policy,
+                unplanned,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -2450,11 +2451,12 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
-            let preview = register.is_some()
+            let silent = register.is_some()
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()
                 && step.get("creates").is_none()
-                && step.get("removes").is_none()
+                && step.get("removes").is_none();
+            let preview = (silent || unplanned)
                 && when.constant() != Some(false)
                 && !when.holds("not run.dryRun");
             let original = preview.then(|| when.at(level::NOT));
@@ -2598,6 +2600,7 @@ impl<'a> Play<'a> {
                 task.others = std::mem::take(&mut others);
                 task.looked.clone_from(&looked);
                 task.command_preview = original;
+                task.unplanned = unplanned;
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop

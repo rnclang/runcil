@@ -11,6 +11,8 @@ fi
 before=$(state)
 /effects/program --dry-run --no-history >"$log" 2>&1 || { cat "$log"; exit 1; }
 grep -F '0 steps unknown' "$log"
+# The package and the file are planned: the refresh does not count as skipped.
+grep -F '2 operations planned' "$log"
 test "$(state)" = "$before"
 test ! -e /usr/bin/tree
 test ! -e /srv/refreshed
