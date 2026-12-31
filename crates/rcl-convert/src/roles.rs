@@ -1651,8 +1651,9 @@ fn close(
     let mut late: Vec<crate::flush::Late> = Vec::new();
     for waiting in p.st.notified.iter().filter(|_| gives) {
         let own = matches!(waiting, Waiting::Own(_)).then(|| crate::flush::Late {
+            role: name.clone(),
             names: p.late.clone(),
-            setters: p.changes.setters.clone(),
+            setters: own_setters(&p.changes.setters, &p.dir),
         });
         for one in own.iter().chain(waiting.late()) {
             if !late.contains(one) {
@@ -1721,6 +1722,20 @@ fn real_dir(dir: &Path) -> PathBuf {
 }
 
 impl Module {
+    /// An error if a second run of the module in a loop reads what the first
+    /// one has set. Each item gets the value of the caller here.
+    fn starts_anew(&self) -> Result<(), Reason> {
+        let mut read: Vec<&String> = self.early.keys().collect();
+        read.sort();
+        match read.into_iter().find(|name| self.changes.sets(name)) {
+            Some(name) => Err(format!(
+                "{} reads {name} before it sets it, and stands in a loop: in Ansible the next item gets the value of the last one. Set {name} at the start of the tasks, or write the loop inside of them",
+                self.name
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The variables that its tasks, or those of a module in it, set also
     /// where the caller gives them.
     fn sets_anyway(&self) -> impl Iterator<Item = &String> {
@@ -1728,6 +1743,16 @@ impl Module {
         let own = own.filter(|name| self.changes.facts.set.contains(*name));
         own.chain(&self.nested)
     }
+}
+
+/// What the tasks in the directory of a role set, without the other files.
+fn own_setters(all: &crate::plays::Setters, dir: &Path) -> crate::plays::Setters {
+    let own = |file: &&String| Path::new(file).starts_with(dir.join("tasks"));
+    let files = all.iter().map(|(name, files)| {
+        let files: BTreeSet<String> = files.iter().filter(own).cloned().collect();
+        (name.clone(), files)
+    });
+    files.filter(|(_, files)| !files.is_empty()).collect()
 }
 
 /// The name of the element in the loop of this task.
@@ -3291,13 +3316,15 @@ impl Play<'_> {
         let setters = &module.changes.setters;
         self.not_awaited(facts.set.iter().chain(&facts.included), setters)?;
         let mut waiting = self.st.notified.iter().flat_map(Waiting::late);
-        let name = waiting.find_map(|late| late.names.iter().find(|n| facts.set.contains(*n)));
-        if let Some(name) = name {
+        let found = waiting.find_map(|late| {
+            let name = late.names.iter().find(|n| facts.set.contains(*n))?;
+            Some((late.role.clone(), name.clone()))
+        });
+        if let Some((role, name)) = found {
             self.note(
                 line,
                 format!(
-                    "a handler of {} reads {name}, which each call sets: the handler has the value of the last call that notified it, and in Ansible that of the last call",
-                    module.name
+                    "a handler of {role} reads {name}, which each call of {role} sets: the handler has the value of the last call that notified it, and in Ansible that of the last call"
                 ),
             );
         }
@@ -3400,6 +3427,9 @@ impl Play<'_> {
         // A module inside it sets the name, and the given value wins there.
         // So does the name of a loop, also over the tasks of the module.
         let item = each.as_ref().and_then(|_| loop_name(node));
+        if each.is_some() {
+            module.starts_anew()?;
+        }
         let mut inner = module.nested.iter().filter(|name| names.contains(name));
         let mut all = module
             .sets_anyway()
@@ -3455,7 +3485,7 @@ impl Play<'_> {
         self.stays(module)?;
         // The module has these values of the names, and nothing around it.
         let read: HashSet<String> = module.takes.iter().map(|t| t.name.clone()).collect();
-        for name in names {
+        for name in names.iter().chain(&item) {
             self.changes.hides(name, &read);
         }
         let alias = self.module_alias(module);
@@ -3726,6 +3756,7 @@ impl Play<'_> {
                 let late = module.late.iter().map(|late| {
                     let read = self.reached(late.names.iter().cloned().collect());
                     crate::flush::Late {
+                        role: late.role.clone(),
                         names: read.into_iter().filter(|name| !given(name)).collect(),
                         setters: late.setters.clone(),
                     }

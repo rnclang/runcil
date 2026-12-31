@@ -57,8 +57,11 @@ pub(crate) enum Waiting {
 /// The variables that the waiting handlers of a module read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Late {
+    /// The name of the module that declares the handlers.
+    pub(crate) role: String,
     pub(crate) names: BTreeSet<String>,
-    /// What the tasks of the module set.
+    /// What the tasks of this module set, without those of a role in it. The
+    /// same role can also be called by something else.
     pub(crate) setters: Setters,
 }
 
