@@ -2136,6 +2136,7 @@
     "policy.delay": 5,
     "policy.failedWhen": 8,
     "policy.timeout": 3,
+    "sharedLimit": 23,
     "steps": 9,
     "subject": 12,
     "target": 20,
