@@ -2254,14 +2254,14 @@ impl Play<'_> {
         Ok(Some(Typed::new(code, Ty::Int, level::PRODUCT)))
     }
 
-    /// `is sameas true` and `is sameas false`: a Boolean with this value.
-    fn same_as(&mut self, a: &Expr, want: bool, line: usize) -> Result<Typed, Reason> {
+    /// Strict Boolean identity also under the spelling `is sameas true`.
+    fn same_as(&mut self, a: &Expr, name: &str, want: bool, line: usize) -> Result<Typed, Reason> {
         let t = self.expr(a, None, line)?.present()?;
         match t.ty {
             Ty::Bool if want => Ok(t),
             Ty::Bool => Ok(t.negated()),
-            Ty::Str | Ty::Int => Ok(Typed::bool(false)),
-            _ => Err(unknown("the test sameas of this value".to_owned())),
+            Ty::Str | Ty::Int | Ty::Float => Ok(Typed::bool(false)),
+            _ => Err(unknown(format!("the test {name} of this value"))),
         }
     }
 
@@ -2286,13 +2286,14 @@ impl Play<'_> {
                 return self.operator(Op::In, b, a, None, line);
             }
             if let ("sameas", Expr::Bool(want)) = (name, b) {
-                return self.same_as(a, *want, line);
+                return self.same_as(a, name, *want, line);
             }
         }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
         }
         match name {
+            "true" | "false" => self.same_as(a, name, name == "true", line),
             "defined" => self.defined(a, line),
             "undefined" => Ok(self.defined(a, line)?.negated()),
             "none" => {

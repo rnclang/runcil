@@ -8810,6 +8810,38 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["b.org/$"],
     },
     Row {
+        name: "Boolean identity in either direction and in a preview",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars: {active: true, description: 'true', number: 0}\n  tasks:\n    - command: a\n      when: active is true\n    - command: b\n      when: active is not true\n    - command: c\n      when: active is not false\n    - command: d\n      when: ansible_check_mode is false\n    - command: e\n      when: description is not true and number is not false\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\":\n    when: active\n",
+            "exec \"b\":\n    when: not active\n",
+            "exec \"c\":\n    when: active\n",
+            "exec \"d\":\n    when: not run.dryRun\n",
+            "exec \"e\"\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "Boolean identity takes no test arguments",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: ansible_check_mode is false(true)\n    - command: b\n      when: ansible_check_mode is not true(value=false)\n    - command: c\n      when: '[1, 2] is true'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "the test false is not converted",
+            "the test true is not converted",
+            "the test true of this value is not converted",
+        ],
+        lacks: &["exec \"a\"", "exec \"b\"", "exec \"c\""],
+    },
+    Row {
         name: "groups that can be missing, sameas and a division",
         files: &[(
             "a.yml",
