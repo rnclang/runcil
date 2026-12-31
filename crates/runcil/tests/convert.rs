@@ -10148,6 +10148,10 @@ fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
         (key, "https://host stable {{ both }}", "demo", true),
         (key, "https://host stable main {{ none_here }}", "demo", true),
         (key, "http{{ secure }}://host/x stable main", "demo", true),
+        // A condition of the task can leave an empty value out.
+        (key, "https://{{ none_here }}/x stable main", "demo", true),
+        (key, "https://host {{ none_here }} main", "demo", true),
+        ("signed-by=/k/{{ none_here }}.gpg", "https://host stable main", "demo{{ none_here }}", true),
         (key, "https://{{ user }}:{{ none_here }}@host stable main", "demo", false),
         (key, "https://host {{ both }} main", "demo", false),
         (key, "https://host {{ flat }} main", "demo", false),

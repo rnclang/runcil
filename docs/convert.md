@@ -383,7 +383,8 @@ that the input has for its variables. An empty value does not count: a caller
 can replace the default of a role, and a condition can leave the task out. The
 module checks the line of the run and stops before it changes anything. One
 variable can hold several components, and an empty one at the end of the line
-is left out, as in Ansible.
+is left out, as in Ansible. An empty one before another component stops the
+run, where Ansible writes two blanks.
 Keep source files regular, root-owned and free of hard links. The module
 stops on ambiguous matches, nonstandard APT paths or unsupported modes.
 Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
