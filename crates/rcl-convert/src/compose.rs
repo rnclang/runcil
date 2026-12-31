@@ -2,15 +2,20 @@
 
 use crate::args::{Arg, Args};
 use crate::modules::{Op, only_off, opt_bool, optional_bool, optional_string, required_path};
-use crate::options::expanded;
+use crate::options::{expanded, shown_texts};
 use crate::play::{Play, Reason};
 use crate::source::{self, Step};
 use crate::typed::{Ty, level};
 
+/// The short name of the module that this file converts, for its full name.
+/// Ansible does not find it by another one.
 pub fn short_name(module: &str) -> Option<&'static str> {
     (module == "community.docker.docker_compose_v2").then_some("docker_compose_v2")
 }
 
+/// The step for a call of `docker_compose_v2`. What the step does in another
+/// way than Ansible has a note, and an option without a place in it is an
+/// error.
 pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let state = args.get(&["state"]);
     let state = match state.as_ref().map(Arg::literal_text) {
@@ -36,17 +41,22 @@ pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
     // An empty list is no list for Ansible.
     let files = args.get(&["files"]);
     let files = files.filter(|files| !matches!(files, Arg::List(items) if items.is_empty()));
+    let mut empty = false;
     if let Some(files) = &files {
-        let texts = match files {
-            Arg::List(items) => items.iter().filter_map(Arg::literal_text).collect(),
-            one => Vec::from_iter(one.literal_text()),
-        };
-        if let Some(reason) = texts.into_iter().find_map(expanded) {
+        let (code, texts, list) = names(p, files, line)?;
+        if let Some(reason) = texts.iter().find_map(|text| expanded(text)) {
             return Err(format!("a file of the project is not converted: {reason}"));
         }
-        step.prop("files", p.list(files, line, true)?);
+        // Only a run knows whether a list from a variable has a file.
+        empty = list && !matches!(files, Arg::List(_));
+        step.prop("files", code);
     }
     let name = args.get(&["project_name"]);
+    if empty && name.is_some() && state != "present" {
+        return Err(format!(
+            "files from a variable are not converted with a project_name and state: {state}: if the list is empty, Ansible works on everything that has the name"
+        ));
+    }
     if let Some(name) = &name {
         if state == "absent" && p.left_out(name, &Ty::Str, line)?.is_some() {
             return Err("a project_name that can be missing is not converted with state: absent: with a name, Ansible removes everything that has it, and without one only what the files describe".into());
@@ -54,13 +64,13 @@ pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
         step.prop("name", p.optional(name, &Ty::Str, line, Play::string)?);
     }
     if let Some(profiles) = args.get(&["profiles"]) {
-        step.prop("profiles", p.list(&profiles, line, true)?);
+        step.prop("profiles", names(p, &profiles, line)?.0);
     }
     if let Some(services) = args.get(&["services"]) {
         if state == "absent" {
             return Err("services with state: absent are not converted: compose.project removes the whole project".into());
         }
-        step.prop("services", p.list(&services, line, true)?);
+        step.prop("services", names(p, &services, line)?.0);
     }
     optional_string(p, args, &["cli_context"], "context", &mut step, line)?;
     if state == "present" {
@@ -94,7 +104,7 @@ pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
             if by_name {
                 p.note(
                     line,
-                    "with a project_name Ansible restarts every container that has the name, also of a profile that is not named, and the step only the services of the files".into(),
+                    "with a project_name Ansible restarts every container that has the name, also of a profile that is not named, and fails if there is none. The step restarts only the services of the files, and changes nothing without containers".into(),
                 );
             }
             if opt_bool(p, args, &["dependencies"], line)? == Some(false) {
@@ -141,6 +151,34 @@ pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
         "the step needs Docker Compose 2.29 or later on the machine".into(),
     );
     Ok(vec![Op::host(step)])
+}
+
+/// A list of names, the texts in it that the input shows, and whether the
+/// option is a list and no text. Ansible splits a text at its commas.
+fn names(
+    p: &mut Play<'_>,
+    option: &Arg,
+    line: usize,
+) -> Result<(String, Vec<String>, bool), Reason> {
+    let commas = |text: &String| text.split(',').map(str::to_owned).collect::<Vec<_>>();
+    if let Arg::List(items) = option {
+        let mut texts = Vec::new();
+        for item in items {
+            texts.extend(shown_texts(&p.open_text(item, line)?));
+        }
+        return Ok((p.list(option, line, true)?, texts, true));
+    }
+    let value = p.open_arg(option, Some(&Ty::strings()), line)?;
+    let list = matches!(value.ty, Ty::List(_) | Ty::Empty);
+    let texts = match list {
+        true => value.given.element().texts,
+        false => shown_texts(&value).iter().flat_map(commas).collect(),
+    };
+    if list || value.known.is_some() {
+        return Ok((p.list(option, line, true)?, texts, list));
+    }
+    let text = p.string(option, line)?;
+    Ok((format!("split({text}, \",\")"), texts, false))
 }
 
 /// The options that only matter where services start.

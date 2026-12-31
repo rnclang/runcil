@@ -14886,11 +14886,11 @@ fn list_indices_bind_the_position_and_the_corresponding_value() {
 fn a_compose_project_keeps_its_options_or_is_reported() {
     let task = |args: &str| {
         format!(
-            "- hosts: all\n  gather_facts: false\n  vars: {{when_to_pull: policy}}\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {args}}}\n      register: app\n      notify: tell\n    - debug: {{msg: '{{{{ app.changed }}}}'}}\n  handlers:\n    - name: tell\n      command: tell\n"
+            "- hosts: all\n  gather_facts: false\n  vars: {{when_to_pull: policy, some_files: [a.yml, '~/b.yml'], no_files: []}}\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {args}}}\n      register: app\n      notify: tell\n    - debug: {{msg: '{{{{ app.changed }}}}'}}\n  handlers:\n    - name: tell\n      command: tell\n"
         )
     };
     // The options, what the scenario has, and what is reported.
-    let cases: [(&str, &[&str], &str); 26] = [
+    let cases: [(&str, &[&str], &str); 31] = [
         (
             "state: present",
             &["compose.project \"/srv/app\"", "notify: tell"],
@@ -14995,6 +14995,32 @@ fn a_compose_project_keeps_its_options_or_is_reported() {
         (
             "check_files_existing: false, files: [a.yml], wait_timeout: 3",
             &[],
+            "",
+        ),
+        // Ansible splits a text at its commas, also one that a run gives.
+        (
+            "services: '{{ one_service }}'",
+            &["param one_service: list[string]", "services: one_service"],
+            "",
+        ),
+        (
+            "services: 'web,{{ one_service }}'",
+            &["services: split(\"web,$one_service\", \",\")"],
+            "",
+        ),
+        (
+            "files: '{{ some_files }}'",
+            &[],
+            "a file of the project is not converted",
+        ),
+        (
+            "state: absent, project_name: web, files: '{{ no_files }}'",
+            &[],
+            "files from a variable are not converted",
+        ),
+        (
+            "state: absent, project_name: web, files: '{{ one_service }}.yml'",
+            &["files: split(\"$one_service.yml\", \",\")"],
             "",
         ),
         ("env_files: [a.env]", &[], "env_files"),

@@ -483,6 +483,9 @@ fn other_scheme(url: &str) -> Option<String> {
     (known && !matches!(scheme.as_str(), "http" | "https")).then_some(scheme)
 }
 
+/// Puts a Boolean option of the module into the argument `key` of the step.
+/// Without the option the step has no such argument. With `default(omit)` it
+/// has one that can be missing.
 pub(crate) fn optional_bool(
     p: &mut Play<'_>,
     args: &mut Args,
