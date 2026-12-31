@@ -287,6 +287,10 @@ impl Reading<'_> {
         if self.open.contains(&real) {
             return Ok(Err(format!("the playbook {name} imports itself")));
         }
+        let dir = from.parent().unwrap_or(Path::new(""));
+        if let Some(reason) = crate::other_collection(dir, &path, name) {
+            return Ok(Err(reason));
+        }
         let entry = &self.open[0];
         if real.parent() != entry.parent() && (has_variables(&real) || has_variables(entry)) {
             return Ok(Err(format!(
@@ -324,6 +328,7 @@ pub(crate) fn join(
     };
     reading.read(path, text, None)?;
     let Reading { books, plays, .. } = reading;
+    project.enters(path.parent().unwrap_or(Path::new("")));
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let name = PathBuf::from(format!("{stem}.rcl"));
     let mut out = Joined::default();

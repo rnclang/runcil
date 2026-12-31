@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/sets"
+    mode: "0644"
+    content: "{{ color }}"

@@ -124,11 +124,15 @@ fn files(play: &Node, dir: &Path) -> Option<Node> {
     }
     for file in files {
         let arg = Arg::of(file);
-        let path = match crate::sources::anchored(&arg) {
-            Some(("playbook_dir", rest)) => rest,
-            _ => arg.literal_text()?,
+        let (path, fixed) = match crate::sources::anchored(&arg) {
+            Some(("playbook_dir", rest)) => (Path::new(rest), true),
+            _ => (Path::new(arg.literal_text()?), false),
         };
-        let source = disk::configuration(dir, Path::new(path))?;
+        // Ansible looks into vars/ first, unless the name starts with it.
+        let nested = Path::new("vars").join(path);
+        let first = !fixed && !path.starts_with("vars") && !path.is_absolute();
+        let nested = Some(nested).filter(|nested| first && disk::exists(&dir.join(nested)));
+        let source = disk::configuration(dir, nested.as_deref().unwrap_or(path))?;
         let mut doc = yaml::parse(&source).ok()?;
         if doc.get("sops").is_some() {
             return None;

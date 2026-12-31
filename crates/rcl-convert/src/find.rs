@@ -129,7 +129,7 @@ pub(crate) fn find(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec
         "failedWhen",
         r#"result.exitCode != 0 or regex.matches(result.stdout ?? "", "�")"#,
     ));
-    p.note(line, "find needs GNU find on the target and reads entries in directory order. A missing directory gives an empty list. A replacement character in the output stops the step".into());
+    p.note(line, "find needs GNU find on the target and reads entries in directory order. A missing directory gives an empty list. A replacement character in the output stops the step. Where a later task takes a found path, Ansible replaces a variable of the environment such as $HOME in it, and the scenario uses the path as it is".into());
     Ok(vec![op])
 }
 

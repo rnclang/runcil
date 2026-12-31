@@ -102,6 +102,34 @@ pub(crate) fn selected_source(
     Ok(None)
 }
 
+/// An error if a role that calls this one has the file too, and `found` stands
+/// beside the tasks. Ansible looks into the calling roles before.
+fn not_of_a_caller(
+    p: &mut Play<'_>,
+    folder: &str,
+    name: &str,
+    found: &std::path::Path,
+) -> Result<(), Reason> {
+    if p.outer.sources.role.is_none() {
+        return Ok(());
+    }
+    let real = |path: PathBuf| crate::disk::canonicalize(&path).ok();
+    let place = real(found.to_owned());
+    let own = [p.dir.join(folder).join(name), p.dir.join(name)];
+    if own.into_iter().any(|path| real(path) == place) {
+        return Ok(());
+    }
+    // Another caller can have no such file.
+    p.scoped_source = true;
+    p.by_caller = true;
+    match selected_source(&p.outer.sources.callers, folder, name, false) {
+        Ok(None) => Ok(()),
+        _ => Err(format!(
+            "the source {name} stands beside the tasks and in a role that calls this one, and Ansible takes that one: put the file into {folder}/ of the role"
+        )),
+    }
+}
+
 /// Select a file once for both the content and any preserved permissions.
 pub(crate) fn file_source(
     p: &mut Play<'_>,
@@ -129,6 +157,7 @@ pub(crate) fn file_source(
         let dirs = p.search();
         let path = selected_source(&dirs, folder, name, preserve)?
             .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
+        not_of_a_caller(p, folder, name, &path)?;
         (name.to_owned(), path, false)
     } else {
         let (anchor, rest) = anchored(arg).ok_or("a src that is not literal is not converted")?;
@@ -193,11 +222,15 @@ fn resolve(
                 .ok_or("a source under role_name needs a role")?;
             // A role invoked by a relative path can have that entire path
             // as its name. Do not turn it into the directory's last component.
+            // A role of a collection has the name after the collection.
+            let short = crate::roles::name_in_collection(role, dir).map(|(_, name)| name);
+            let known = short.is_some() || *role == crate::roles::name_of(p.project, dir, false);
+            let role = short.as_ref().unwrap_or(role);
             if role.is_empty()
                 || !role
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-                || *role != crate::roles::name_of(p.project, dir, false)
+                || !known
                 || !Path::new(rest)
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
@@ -322,6 +355,17 @@ impl Play<'_> {
         if !all {
             by_system::ends(node, ignores)?;
             let known: Vec<String> = files.iter().flat_map(|(_, v)| v.clone()).collect();
+            self.chosen.push(crate::roles::Chosen {
+                name: name.clone(),
+                known: known.clone(),
+                text: text.clone(),
+                folder: if module == "template" {
+                    "templates"
+                } else {
+                    "files"
+                },
+                dirs: self.search(),
+            });
             let text = format!("{name} names a file that the converted playbook does not have");
             out.extend(by_system::stop(
                 node,
@@ -475,7 +519,7 @@ fn only_name(text: &str) -> Option<String> {
 }
 
 /// The text of a template where the variable `name` has the text `value`.
-fn filled(text: &str, name: &str, value: &str) -> Option<String> {
+pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
     fn fill(e: &Expr, name: &str, value: &str) -> Option<String> {
         Some(match e {
             Expr::Name(n) if n == name => value.to_owned(),

@@ -101,6 +101,8 @@ impl Play<'_> {
                 || self.st.protected.contains(*name)
                 || self.st.private.contains(*name)
                 || self.st.systemd.as_deref() == Some(*name)
+                || self.st.manager.as_deref() == Some(*name)
+                    && !self.st.file.params.iter().any(|p| p.name == *name)
             {
                 return Err(unavailable(name));
             }

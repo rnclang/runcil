@@ -2,9 +2,10 @@
 //! Keep each original task as a step so unrelated changes cannot notify it.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 
-use super::{Role, find_role, key};
+use super::{Role, dirs_of, find_role, key};
 use crate::args::Arg;
 use crate::disk;
 use crate::listeners::literal_action;
@@ -114,6 +115,24 @@ impl Play<'_> {
             || !requests.iter().any(|(i, _)| *i != owner)
             || requests.iter().any(|(_, target)| target != name)
         {
+            return None;
+        }
+        // The tasks move into the play. A collection can have a module of its
+        // own for them, and only a role of its own finds it there.
+        let book = self.outer.sources.book.as_deref();
+        let usual = |dir: &Path, task: &Node| {
+            let dirs = dirs_of(dir);
+            let mut words = task.entries().unwrap_or_default().iter();
+            words.all(|(word, _)| {
+                let word = word.text().filter(|word| !word.contains('.'));
+                word.is_none_or(|w| matches!(disk::collection_module(w, &dirs, book), Ok(None)))
+            })
+        };
+        let tasks = parts.iter().all(|part| {
+            let mut tasks = part.tasks.items().unwrap_or_default().iter();
+            tasks.all(|task| usual(&part.dir, task))
+        });
+        if !tasks || !usual(&parts[owner].dir, &handler) {
             return None;
         }
         // The only listener now lives in the same file as all its callers.

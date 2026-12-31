@@ -14,9 +14,10 @@ use crate::print::{message, print};
 use crate::{Failure, output, status};
 
 /// Project options before the scenario path are consumed by the tool.
-pub const PROJECT_OPTIONS: [&str; 4] = [
+pub const PROJECT_OPTIONS: [&str; 5] = [
     "--project-root",
     "--role-dir",
+    "--collection",
     "--max-file-size",
     "--max-project-size",
 ];
@@ -26,11 +27,15 @@ pub fn project_option(
     name: &str,
     value: &str,
 ) -> Result<(), Failure> {
-    if name == "--role-dir" {
+    if matches!(name, "--role-dir" | "--collection") {
         if value.is_empty() || value.starts_with('-') {
-            return Err(Failure::Usage("--role-dir needs a directory".into()));
+            return Err(Failure::Usage(format!("{name} needs a directory")));
         }
-        options.role_dirs.push(PathBuf::from(value));
+        let dirs = match name {
+            "--collection" => &mut options.collections,
+            _ => &mut options.role_dirs,
+        };
+        dirs.push(PathBuf::from(value));
         return Ok(());
     }
     if name == "--project-root" {

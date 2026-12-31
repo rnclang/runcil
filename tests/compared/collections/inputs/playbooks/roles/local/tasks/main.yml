@@ -1,0 +1,6 @@
+- copy:
+    dest: "{{ out }}/local"
+    mode: "0600"
+    content: "beside {{ role_name }} {{ ansible_role_name }}"
+- include_role: {name: helper}
+  vars: {caller: local}

@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/site-helper-{{ caller }}"
+    mode: "0600"
+    content: "collection {{ role_name }} {{ ansible_role_name }}"

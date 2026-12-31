@@ -27,9 +27,12 @@ program, connects to no machine and needs neither Ansible nor Python. It
 writes below the output directory and replaces no file there.
 
 When a path refers to `playbook_dir`, pass the absolute directory of the
-entry playbook on the controller. For example, for `deploy/site.yml`, use
+playbook on the controller. For example, for `deploy/site.yml`, use
 `runcil run out/site.rcl --playbook-dir "$PWD/deploy"`. Roles use that same
-directory. The path stays out of the generated files, so a different checkout
+directory. A playbook that another one imports has its own directory in
+Ansible, and `convert` writes a scenario of its own for it. A direct run has
+one value for all plays, so there `playbook_dir` of an imported playbook in
+another directory is reported. The path stays out of the generated files, so a different checkout
 can supply its own location. This parameter supplies text to a step. File
 lookups and imports still need paths the converter can resolve at conversion.
 
@@ -95,7 +98,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
-| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
+| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A file with this name below `vars/` beside that playbook comes first, as in Ansible. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
@@ -299,7 +302,8 @@ case where the converter first makes a separate task for each file.
 |---|---|---|
 | `dpkg_selections` | `apt.hold` or `apt.unhold` | For one literal name with an optional architecture, `selection: hold` holds the installed package and `selection: install` releases the hold without installing anything. Other selections require manual conversion. To keep the new version after an upgrade, place a hold after the installation |
 | `apt` with `name=version` | `apt.install` | One exact version in state `present` or `installed`. The two literal Booleans `allow_change_held_packages` and `allow_downgrade` map independently to `allowChangeHeld` and `allowDowngrade`. Both default to false, including when neither option appears in the task. Each permission covers the APT transaction, including dependencies. With a dot or a plus sign in the name, the operation checks the exact package and version in the cache before installation. An index request runs before the installation. Other uses of these permission options require manual conversion |
-| `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` (see [APT index updates and removals](#apt-index-updates-and-removals)), `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern outside the supported APT removals, a file, a URL and a group of packages are reported, and so is an empty list in the task. An update alone becomes `apt.refresh` for `apt` and `exec "pacman --sync --refresh"` for `pacman`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
+| `dnf` or `yum` with `update_cache` and no `name` | `exec` | `["dnf", "--quiet", "--refresh", "makecache"]`, with `--enablerepo` for each literal name in `enablerepo`. With dnf5 the module reads all metadata again, and the command does so only with `--refresh`. With dnf4 the module keeps metadata that has not expired, and the step reads it again too. The step reports no change, as the module does. A preview leaves it out, because the command writes to the cache of dnf. Ansible writes it in check mode too, and a note says so. In a preview the registered result has `rc` 0 and is not skipped, as in Ansible. dnf stops at a name in `enablerepo` that no repository has, and the module ignores it. The other options, such as `disablerepo` and `use_backend`, are reported |
+| `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` (see [APT index updates and removals](#apt-index-updates-and-removals)), `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible installs nothing for an empty list and `package` needs a name. With `update_cache` the module of `dnf` still refreshes its metadata then, and a note says that the step does not. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern outside the supported APT removals, a file, a URL and a group of packages are reported, and so is an empty list in the task. An update alone becomes `apt.refresh` for `apt` and `exec "pacman --sync --refresh"` for `pacman`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. With `daemon_reload: true`, `systemd.reload` of `std/systemd` runs first. A Boolean expression such as `"{{ unit is changed }}"` guards only that reload. The service step still runs when the unit is unchanged. A literal `masked` adds `systemd.mask`. The step sets or removes the persistent mask before the service checks whether the unit is enabled or running. A mask together with a request to start or enable the unit is reported, as are `scope` other than `system` and `daemon_reexec`. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks` and `trim_blocks`, here or in a first line `#jinja2:` of the template, change how the converter reads the template. The other options of that line, such as `variable_start_string`, are reported. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
 | `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. For `remote_src: true`, see [Files on the managed host](#files-on-the-managed-host). |
@@ -315,7 +319,7 @@ case where the converter first makes a separate task for each file.
 | `apt_repository` with `signed-by` | Private [source editor](#apt-source-entries-with-a-keyring) | One keyring, optional architecture, `filename`, `mode`, `state`, `update_cache`, `update_cache_retries` |
 | `apt_repository` without `signed-by` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
-| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. A loop over fixed records can supply `mode: "{{ item.mode }}"` and `checksum: "sha256:{{ item.digest }}"`. Every value must be public and known, with ordinary permission bits and 64 hexadecimal digits for each digest. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
+| `get_url` | `net.download` | `url` (`http` or `https`; an address with another scheme, such as `file`, is reported here and for `uri`), `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. `force: true` sends `Cache-Control: no-cache`, as Ansible does. Without `force` or a checksum Ansible asks only for a newer file and can keep one that was edited on the machine. The step replaces it, and a note says so. An explicit `force: false` therefore needs a checksum. A loop over fixed records can supply `mode: "{{ item.mode }}"` and `checksum: "sha256:{{ item.digest }}"`. Every value must be public and known, with ordinary permission bits and 64 hexadecimal digits for each digest. The file is fetched and compared every time, unless it has the checksum. A preview sends no request, where Ansible sends `HEAD`. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body`, `body_format` (`raw` or `json`), `headers` (a mapping with literal names and text values, which may use secrets), `url_username`, `url_password`. With `body_format: json`, a string goes through as written. Other supported data becomes JSON. When the body reads a string parameter of a role, pass a plain YAML string to that role. The converter reports a different type before turning it into text. Spacing and escapes can differ. Use literal string keys in mappings. A JSON request gets `Content-Type: application/json` unless the task sets that header |
 | `getent` | `exec.read` | An unconditional `passwd` lookup by account name. `ansible_facts.getent_passwd[user][4]` or `ansible_getent_passwd[user][4]` reads its home directory with the same key. The key can be a text literal or a string variable. The target must have `getent`. A missing or mismatched entry stops the run, including a dry run |
 | `find` | `exec.read` | Search one absolute directory in traversal order with GNU `find` on the target. `path` or `paths`, a file or directory `file_type`, `hidden`, `depth: 1`, literal basename `patterns` and `excludes` with `*` as the only wildcard. The root can be a link. Entries that are links are skipped. The result gives `matched`, `files \| length`, `files \| map(attribute='path')`, and `item.path` in a loop over `files`. A missing directory gives no paths. Reading paths needs a completed, public search. Dot segments, repeated slashes and commas in paths, recursive searches, age, regex, metadata and whole records are reported. A traversal error or U+FFFD in a returned path stops the search so no partial or incorrectly decoded path reaches another task |
@@ -378,6 +382,13 @@ Unrelated lists are left alone even when Ansible rewrites them.
 Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
 URL without credentials, one absolute `.asc` or `.gpg` path and a simple
 filename. For a flat archive use a suite ending in `/` and no components.
+`convert` and `check` report a line that breaks these rules with every value
+that the input has for its variables. An empty value does not count: a caller
+can replace the default of a role, and a condition can leave the task out. The
+module checks the line of the run and stops before it changes anything. One
+variable can hold several components, and an empty one at the end of the line
+is left out, as in Ansible. An empty one before another component stops the
+run, where Ansible writes two blanks.
 Keep source files regular, root-owned and free of hard links. The module
 stops on ambiguous matches, nonstandard APT paths or unsupported modes.
 Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
@@ -385,8 +396,16 @@ Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
 target's creation mask to `0666` for a new file. Give an explicit mode
 if the result would allow other users to write the source.
 
+The name from the URL differs from the one of Ansible only if the host is
+the word `deb` or `deb-src` and no path follows. The module asks for a
+`filename` there.
+
 After an edit the module calls `apt.refresh` immediately unless
-`update_cache: false`. Preview predicts the edit and leaves the index alone.
+`update_cache: false`. It needs a package list in `/var/lib/apt/lists`
+afterward, as a regular file. For a `file:` archive APT can put a link to
+the list of the archive there, and without any source there is no list. The
+step fails in these cases and takes the edit back, so use
+`update_cache: false` for them. Preview predicts the edit and leaves the index alone.
 A failed refresh restores the earlier contents if they still match the
 edit, then reports the failure. Run only one editor at a time. The update
 lock covers the index. It does not serialize edits to source lists.
@@ -797,6 +816,33 @@ in `playbooks/web`. Dependencies and nested calls keep the search of the
 playbook. The first matching directory wins, even if the role has an error.
 To include the project's top-level `roles/`, give `--role-dir roles` at
 the desired position. The exported files need no search option.
+
+A playbook can name a role by its collection, such as `fresh.site.paint`. If
+the collection is in the project, give its directory with `--collection`. For
+a project that is a collection itself, this is `--collection .`:
+
+```sh
+runcil check --project-root . --collection . playbooks/site.yml
+runcil convert --project-root . --collection . --collection vendor/base playbooks/site.yml -o out
+```
+
+The file `galaxy.yml` in the directory says the namespace and the name. The
+role is then `roles/paint` of this directory. A short name is looked up in the
+collection of the calling role first, then in the one that holds the playbook,
+and then in `roles/` beside the playbook, as in Ansible. These cases are
+reported, because Ansible searches in another way there: a role whose metadata
+names another given collection in `collections`, a role of a collection that a
+playbook outside of it finds by a relative path or by `--role-dir`, and an
+import of a playbook that is not in the same collection. A role whose
+directory has a dot in its name, such as `roles/author.nginx`, belongs to no
+collection, because a dot separates directories in the name of a role there. A name with a hyphen is
+no full name there, and Ansible does not find such a role either. A module of
+the collection is not converted. If it has the short name of another module,
+such as `stat`, or if `meta/runtime.yml` sends this name elsewhere, a task with
+the name is reported.
+
+The tool looks for no other collection, reads no `ansible.cfg` and downloads
+nothing. A project without the option converts as before.
 
 A literal path that starts with `../` uses the same nearby directories
 in order. For example, `../roles/web` from `playbooks/site.yml` can select
@@ -1253,7 +1299,7 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
-| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play |
+| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. If a role reads a fact by such a name, a later call that gives the name another value is reported, and so is a default of the role with the name of a fact |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |

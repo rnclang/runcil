@@ -857,6 +857,14 @@ pub struct Play<'a> {
     /// The defaults of the roles that it runs, and of the roles in them, that
     /// nothing outside of the file can replace.
     pub(crate) kept: Vec<String>,
+    /// See [`crate::roles::Chosen`].
+    pub(crate) chosen: Vec<crate::roles::Chosen>,
+    /// A source file stands beside the tasks of a role, so the roles that
+    /// call it matter.
+    pub(crate) by_caller: bool,
+    /// The names that it reads as facts because nothing defines them here,
+    /// also those of the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
@@ -880,7 +888,7 @@ impl<'a> Play<'a> {
             closing: Vec::new(),
             texts: false,
             // Named dependencies can differ between calling playbooks.
-            scoped_source: crate::disk::explicit_roles(),
+            scoped_source: crate::disk::roles_by_caller(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -902,6 +910,9 @@ impl<'a> Play<'a> {
             calls: Vec::new(),
             kept: Vec::new(),
             sealed: Vec::new(),
+            chosen: Vec::new(),
+            by_caller: false,
+            observed: BTreeSet::new(),
         }
     }
 
@@ -1853,6 +1864,7 @@ impl<'a> Play<'a> {
         if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
             return Err(format!("the task has two loops, {first} and {second}"));
         }
+        self.not_hidden(module)?;
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();
@@ -2536,7 +2548,9 @@ impl<'a> Play<'a> {
         };
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
-        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
+        // A command that the converter writes for a module can say it itself.
+        let usual = last.and_then(|op| op.changed.as_deref()) != Some("false");
+        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(usual));
         let changed_when = match node.get("changed_when") {
             Some(c) => Some(self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?),
             None => None,
@@ -2629,6 +2643,7 @@ impl<'a> Play<'a> {
                 looks,
                 required: _,
                 policy: own_policy,
+                unplanned,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -2639,11 +2654,15 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
-            let preview = (register.is_some() || finish_loop)
+            if unplanned && changed_when.as_ref().is_some_and(|c| c != "false") {
+                return Err("changed_when of a metadata refresh is not converted: a preview leaves the step out, and in Ansible the task counts as changed there".into());
+            }
+            let silent = (register.is_some() || finish_loop)
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()
                 && step.get("creates").is_none()
-                && step.get("removes").is_none()
+                && step.get("removes").is_none();
+            let preview = (silent || unplanned)
                 && when.constant() != Some(false)
                 && !when.holds("not run.dryRun");
             let original = preview.then(|| when.at(level::NOT));
@@ -2793,9 +2812,13 @@ impl<'a> Play<'a> {
                     Absent::Never
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                if !usual {
+                    task.never_changes(node);
+                }
                 task.others = std::mem::take(&mut others);
                 task.looked.clone_from(&looked);
                 task.command_preview = original;
+                task.unplanned = unplanned;
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
