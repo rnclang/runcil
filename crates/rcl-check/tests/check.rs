@@ -2,7 +2,7 @@
 //! cases, and the plans that the checker writes.
 
 use rcl_contract::{Contract, Profile};
-use rcl_plan::{Constant, ExprKind, Plan, Step, Type, VarKind};
+use rcl_plan::{Constant, ExprKind, Plan, PresenceTest, Step, Type, VarKind};
 
 fn contracts() -> Vec<Contract> {
     rcl_contract::spec()
@@ -2365,29 +2365,35 @@ exec "cat", stdin: ((out.text if opt == "d" else "q") if opt != "e" else out.std
             panic!("an operation");
         };
         let value = &operation.args.last().expect("an argument").value;
-        assert!(!converts_missing(value, false), "{value:?}\n{text}");
+        assert!(!converts_missing(value, None), "{value:?}\n{text}");
     }
 }
 
 /// Whether `convert` gets an output of a step where no test says that it is
-/// there.
-fn converts_missing(value: &rcl_plan::Expr, tested: bool) -> bool {
+/// there. `there` is what the condition around the value tests.
+fn converts_missing(value: &rcl_plan::Expr, there: Option<&rcl_plan::Expr>) -> bool {
     match &value.kind {
         ExprKind::Call { function, args, .. } if function == "convert" => {
-            !tested && !matches!(args[0].kind, ExprKind::String { .. })
+            there != Some(&args[0]) && !matches!(args[0].kind, ExprKind::String { .. })
         }
         ExprKind::Conditional {
             condition,
             value,
             fallback,
         } => {
-            let test = matches!(condition.kind, ExprKind::Test { .. });
-            converts_missing(value, test) || converts_missing(fallback, false)
+            let there = match &condition.kind {
+                ExprKind::Test {
+                    operand,
+                    test: PresenceTest::Present,
+                } => Some(operand.as_ref()),
+                _ => None,
+            };
+            converts_missing(value, there) || converts_missing(fallback, None)
         }
         ExprKind::Binary { left, right, .. } => {
-            converts_missing(left, false) || converts_missing(right, false)
+            converts_missing(left, None) || converts_missing(right, None)
         }
-        ExprKind::Widen { value } => converts_missing(value, tested),
+        ExprKind::Widen { value } => converts_missing(value, there),
         _ => false,
     }
 }
