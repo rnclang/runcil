@@ -28,7 +28,8 @@ pub(crate) struct FileSource {
     pub(crate) mode: Option<u32>,
 }
 
-fn anchored(arg: &Arg) -> Option<(&str, &str)> {
+/// Parse one leading role or playbook anchor with a literal path suffix.
+pub(crate) fn anchored(arg: &Arg) -> Option<(&str, &str)> {
     let Some(Scalar::Template(text)) = arg.scalar() else {
         return None;
     };

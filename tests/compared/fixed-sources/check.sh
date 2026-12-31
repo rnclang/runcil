@@ -25,11 +25,21 @@ cat >roles/server/tasks/use.yml <<'YAML'
 - copy: {src: "{{ playbook_dir }}/../shared.bin", dest: "{{ out }}/{{ tier }}.shared", mode: "0640"}
 - template: {src: "{{ playbook_dir }}/banner.j2", dest: "{{ out }}/{{ tier }}.banner", mode: "0640"}
 YAML
+printf 'tier: wrong-directory\n' >local.yml
+printf 'tier: shared\nzone: east\n' >common.yml
 for color in blue green; do
+    printf 'tier: %s\n' "$color" >"$color/local.yml"
     printf 'from %s\n' "$color" >"$color/source"
-    printf '{{ greeting }} %s {{ tier }}\n' "$color" >"$color/banner.j2"
-    printf '%s\n' '- hosts: localhost' '  gather_facts: false' "  vars: {tier: $color}" \
-        '  roles: [server]' >"$color/$color.yml"
+    printf '{{ greeting }} %s {{ tier }} {{ zone }}\n' "$color" >"$color/banner.j2"
+    cat >"$color/$color.yml" <<'YAML'
+- hosts: localhost
+  gather_facts: false
+  vars: {tier: inline, zone: west}
+  vars_files:
+    - "{{playbook_dir}}/../common.yml"
+    - "{{ playbook_dir }}/local.yml"
+  roles: [server]
+YAML
     echo "- import_playbook: $color/$color.yml" >>entry.yml
 done
 "$runcil" check --project-root . entry.yml
@@ -87,7 +97,7 @@ for side in ansible direct converted; do
             printf 'from parent\000\377' | cmp - "$out/$color.shared"
             printf 'role data\n' | cmp - "$out/$color.local"
             printf 'Greeting for %s\n' "$color" | cmp - "$out/$color.service"
-            printf 'welcome %s %s\n' "$color" "$color" | cmp - "$out/$color.banner"
+            printf 'welcome %s %s east\n' "$color" "$color" | cmp - "$out/$color.banner"
         done
         test "$(find "$out" -type f | wc -l)" -eq 10
         diff -r "$work/ansible-result" "$out"

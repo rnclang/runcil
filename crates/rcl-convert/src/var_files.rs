@@ -124,7 +124,10 @@ fn files(play: &Node, dir: &Path) -> Option<Node> {
     }
     for file in files {
         let arg = Arg::of(file);
-        let path = arg.literal_text()?;
+        let path = match crate::sources::anchored(&arg) {
+            Some(("playbook_dir", rest)) => rest,
+            _ => arg.literal_text()?,
+        };
         let source = disk::configuration(dir, Path::new(path))?;
         let mut doc = yaml::parse(&source).ok()?;
         if doc.get("sops").is_some() {
