@@ -511,7 +511,7 @@ impl Checker<'_> {
             && self.assignable(&value.ty, want)
         {
             if *required(want) == Type::Stream {
-                value = crate::stream::encode(value);
+                value = self.encoded(value, want);
             }
             widen(&mut value, want);
             return Some(value);
@@ -1424,15 +1424,18 @@ impl Checker<'_> {
             return false;
         }
         if *required(common) == Type::Stream {
-            *value = crate::stream::encode(std::mem::replace(
-                value,
-                Expr {
-                    at: value.at.clone(),
-                    ty: Type::Null,
-                    level: Level::Public,
-                    kind: ExprKind::Null,
-                },
-            ));
+            *value = self.encoded(
+                std::mem::replace(
+                    value,
+                    Expr {
+                        at: value.at.clone(),
+                        ty: Type::Null,
+                        level: Level::Public,
+                        kind: ExprKind::Null,
+                    },
+                ),
+                common,
+            );
         }
         if value.ty.widens_to(common) {
             widen(value, common);

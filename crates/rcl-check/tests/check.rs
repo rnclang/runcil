@@ -2,7 +2,7 @@
 //! cases, and the plans that the checker writes.
 
 use rcl_contract::{Contract, Profile};
-use rcl_plan::{Constant, ExprKind, Plan, Step, Type, VarKind};
+use rcl_plan::{Constant, ExprKind, Plan, PresenceTest, Step, Type, VarKind};
 
 fn contracts() -> Vec<Contract> {
     rcl_contract::spec()
@@ -2341,6 +2341,61 @@ exec "cat", stdin: args.data
 "#;
     let plan = check_utf8(source).unwrap();
     round_trip("utf8 arguments that can be missing", &plan);
+}
+
+#[test]
+fn a_part_of_a_stream_that_is_missing_reaches_its_fallback() {
+    let source = r#"param opt: string
+
+exec "ask" as out:
+    when: false
+
+file "/a", content: (out.text if opt == "d" else "q") ?? "z"
+file "/b", content: default("q" if opt == "d" else out.text, "z")
+file "/c", content: (out.text) ?? "z"
+exec "cat", stdin: out.text if opt == "d" else "q"
+exec "cat", stdin: ((out.text if opt == "d" else "q") if opt != "e" else out.stderr) ?? "z"
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("missing parts of streams", &plan);
+    // No conversion reads the output without a test around it.
+    let text = plan.to_json();
+    for step in plan.scenario.steps.iter().skip(1) {
+        let Step::Operation(operation) = step else {
+            panic!("an operation");
+        };
+        let value = &operation.args.last().expect("an argument").value;
+        assert!(!converts_missing(value, None), "{value:?}\n{text}");
+    }
+}
+
+/// Whether `convert` gets an output of a step where no test says that it is
+/// there. `there` is what the condition around the value tests.
+fn converts_missing(value: &rcl_plan::Expr, there: Option<&rcl_plan::Expr>) -> bool {
+    match &value.kind {
+        ExprKind::Call { function, args, .. } if function == "convert" => {
+            there != Some(&args[0]) && !matches!(args[0].kind, ExprKind::String { .. })
+        }
+        ExprKind::Conditional {
+            condition,
+            value,
+            fallback,
+        } => {
+            let there = match &condition.kind {
+                ExprKind::Test {
+                    operand,
+                    test: PresenceTest::Present,
+                } => Some(operand.as_ref()),
+                _ => None,
+            };
+            converts_missing(value, there) || converts_missing(fallback, None)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            converts_missing(left, None) || converts_missing(right, None)
+        }
+        ExprKind::Widen { value } => converts_missing(value, there),
+        _ => false,
+    }
 }
 
 #[test]
