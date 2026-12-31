@@ -1,6 +1,8 @@
 1 succeeds
 1 writes /etc/passwd
+1 writes /etc/passwd-
 2 succeeds
 2 keeps /etc/passwd
+2 keeps /etc/passwd-
 2 keeps /etc/group
 2 keeps /etc/shadow
