@@ -13,14 +13,19 @@ use crate::typed::{Absent, Ty};
 use crate::value::Scalar;
 use crate::yaml::{Kind, Node};
 
-/// A fixed name for the generated file and, for an anchored input, the
-/// exact file that supplies it. Do not feed an absolute choice back into
-/// the role's normal search path.
+/// One controller input. The name is portable, even when an anchored
+/// expression selects an exact path outside the normal search directories.
 pub(crate) struct FileSource {
-    /// A portable name for the generated source.
+    /// Name for the exported asset.
     pub(crate) name: String,
-    /// The chosen controller file when normal source search does not apply.
-    pub(crate) path: Option<PathBuf>,
+    /// Path of the selected file.
+    pub(crate) path: PathBuf,
+    /// Whether the input used an explicit base such as playbook_dir.
+    pub(crate) anchored: bool,
+    /// Bytes read from this file.
+    pub(crate) bytes: Vec<u8>,
+    /// Unix permissions when the task requests them.
+    pub(crate) mode: Option<u32>,
 }
 
 fn anchored(arg: &Arg) -> Option<(&str, &str)> {
@@ -51,21 +56,65 @@ pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
     path.rsplit('/').next()
 }
 
-/// Resolve a source after the destination and file options have been checked.
-pub(crate) fn file_source(p: &mut Play<'_>, module: &str, arg: &Arg) -> Result<FileSource, Reason> {
-    if let Some(name) = arg.literal_text() {
-        return Ok(FileSource {
-            name: name.into(),
-            path: None,
-        });
+/// Select a file once for both the content and any preserved permissions.
+pub(crate) fn file_source(
+    p: &mut Play<'_>,
+    module: &str,
+    arg: &Arg,
+    preserve: bool,
+) -> Result<FileSource, Reason> {
+    use crate::{disk, play::source_file};
+    use std::path::{Component, Path};
+
+    let (kind, folder) = if module == "template" {
+        ("template", "templates")
+    } else {
+        ("file", "files")
+    };
+    let (name, path, anchored) = if let Some(name) = arg.literal_text() {
+        let rel = Path::new(name);
+        if module == "copy"
+            && (name.ends_with('/') || rel.components().any(|c| !matches!(c, Component::Normal(_))))
+        {
+            return Err(format!(
+                "the source {name} is not a file below the playbook"
+            ));
+        }
+        let dirs = p.search();
+        let path = source_file(&dirs, folder, name)
+            .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
+        if preserve {
+            // Validate the selected path. Never continue the search past
+            // a link to a different file of the same name.
+            let (dir, relative) = dirs
+                .iter()
+                .find_map(|dir| path.strip_prefix(dir).ok().map(|rel| (dir, rel)))
+                .ok_or("cannot identify the source directory")?;
+            disk::local_file(dir, relative)
+                .ok_or("mode: preserve needs a regular source file without symbolic links")?;
+        }
+        (name.to_owned(), path, false)
+    } else {
+        let (anchor, rest) = anchored(arg).ok_or("a src that is not literal is not converted")?;
+        p.scoped_source = true;
+        let path = resolve(p, module, anchor, rest)?;
+        (p.project.asset_name(&path), path, true)
+    };
+    let (bytes, mode) = disk::source(&path, preserve)
+        .map_err(|e| format!("the {kind} {name} cannot be read: {e}"))?;
+    if let Some(bits) = mode
+        && bits > 0o777
+    {
+        return Err(format!(
+            "mode: preserve on {name} would copy special bits ({bits:#o}). Give the intended mode explicitly in octal"
+        ));
     }
-    let unsupported = "a src that is not literal is not converted";
-    let (anchor, rest) = anchored(arg).ok_or(unsupported)?;
-    p.scoped_source = true;
-    let path = resolve(p, module, anchor, rest)?;
     Ok(FileSource {
-        name: p.project.asset_name(&path),
-        path: Some(path),
+        name,
+        path,
+        anchored,
+        bytes,
+        mode,
     })
 }
 

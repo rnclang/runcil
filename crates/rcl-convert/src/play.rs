@@ -3796,24 +3796,12 @@ impl<'a> Play<'a> {
         alias
     }
 
-    /// `@embed` for the file `src` of a playbook, which was read from `files/`
-    /// or the directory of the playbook.
-    pub fn embedded_file(&mut self, src: &str, path: Option<PathBuf>) -> Result<String, Reason> {
-        let rel = Path::new(src);
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            || src.ends_with('/')
-        {
-            return Err(format!("the source {src} is not a file below the playbook"));
-        }
-        let found = path
-            .or_else(|| source_file(&self.search(), "files", src))
-            .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
-        let bytes =
-            disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
-        self.add_file(rel, bytes, &found)
+    /// Embed the original bytes at their portable source name.
+    pub(crate) fn embedded_file(
+        &mut self,
+        source: crate::sources::FileSource,
+    ) -> Result<String, Reason> {
+        self.add_file(Path::new(&source.name), source.bytes, &source.path)
     }
 
     /// `@embed` for a template without marks of Jinja2.

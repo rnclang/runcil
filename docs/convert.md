@@ -230,6 +230,18 @@ An octal integer such as `0400`, a string such as `"400"` and the free-form
 argument `mode=400` all give `0o400`. These rules apply to literal mode
 arguments. The operation must also support the requested permissions.
 
+For a local `copy` or `template` with `mode: preserve`, the converter
+reads the Unix permissions from the file that supplies the bytes. A
+template uses its own permissions before rendering. The exported `file`
+step records the exact mode in octal. A fresh run of the playbook reads
+the current permissions. Convert again to update an earlier export.
+With `force: false`, an existing destination keeps its content and mode.
+
+Use a regular source file under the selected project. The converter
+reports symbolic links, controllers without Unix permissions, inline
+content without a file and modes with special bits. To request special
+bits, write the intended octal mode explicitly.
+
 A symbolic `mode` can set the permissions of each class exactly once.
 Use `u`, `g` and `o`, separately or together, or `a` for all three.
 After `=`, give any combination of `r`, `w` and `x` or leave it empty.

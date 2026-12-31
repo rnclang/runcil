@@ -10721,6 +10721,164 @@ fn an_anchored_template_can_be_the_only_reader_of_a_role_default() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn preserved_permissions_belong_to_the_file_that_supplies_the_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("modes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("project");
+    let put = |name: &str, data: &str, mode| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    put(
+        "entry.yml",
+        "- hosts: localhost\n  gather_facts: false\n  roles: [server]\n",
+        0o644,
+    );
+    put(
+        "roles/server/tasks/main.yml",
+        r#"- copy: {src: tool, dest: /srv/app, mode: preserve}
+- copy: {src: "{{ playbook_dir }}/tool", dest: /srv/other, mode: preserve}
+- template: {src: "{{ role_name }}/message.j2", dest: /srv/message, mode: preserve}
+- template: {src: data.j2, dest: /srv/data, mode: preserve}
+- copy: {src: tool, dest: /srv/fixed, mode: "0600"}
+"#,
+        0o644,
+    );
+    put("roles/server/files/tool", "role tool", 0o751);
+    put("files/tool", "unselected file", 0o711);
+    put("tool", "play tool", 0o705);
+    put(
+        "roles/server/templates/server/message.j2",
+        "a message\n",
+        0o640,
+    );
+    put(
+        "roles/server/templates/data.j2",
+        "a value {{ 2 + 3 }}\n",
+        0o604,
+    );
+    put("templates/data.j2", "unselected template\n", 0o644);
+    let (code, log) = runcil(
+        &root,
+        &["check", "--project-root", ".", "--os", "linux", "entry.yml"],
+    );
+    assert_eq!(code, 0, "{log}");
+    let (code, log) = runcil(
+        &root,
+        &[
+            "convert",
+            "--project-root",
+            ".",
+            "entry.yml",
+            "-o",
+            "../export",
+        ],
+    );
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(
+        log.matches("captured the source permissions").count(),
+        4,
+        "{log}"
+    );
+    let out = dir.join("export");
+    let files = tree(&out);
+    let text = files
+        .values()
+        .map(|b| String::from_utf8_lossy(b))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for item in [
+        "role tool",
+        "play tool",
+        "a message",
+        "mode: 0o751",
+        "mode: 0o705",
+        "mode: 0o640",
+        "mode: 0o604",
+        "mode: 0o600",
+    ] {
+        assert!(text.contains(item), "{item}: {text}");
+    }
+    assert!(
+        !text.contains("unselected") && !text.contains("mode: 0o711"),
+        "{text}"
+    );
+    let (code, log) = runcil(&out, &["check", "--os", "linux", "entry.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn preserved_permissions_need_an_ordinary_local_source() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mode-inputs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("project");
+    fs::create_dir_all(root.join("files/src")).unwrap();
+    fs::create_dir_all(root.join("templates")).unwrap();
+    let src = root.join("files/src/program");
+    fs::write(&src, "payload from source").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o2755)).unwrap();
+    symlink("src/program", root.join("files/link")).unwrap();
+    symlink("src", root.join("files/parent")).unwrap();
+    symlink("../files/src/program", root.join("templates/link")).unwrap();
+    for (i, (action, reason)) in [
+        (
+            "copy: {content: sample, dest: /srv/out, mode: preserve}",
+            "needs a source file",
+        ),
+        (
+            "copy: {src: src/program, dest: /srv/out, mode: preserve}",
+            "special bits (0o2755)",
+        ),
+        (
+            "copy: {src: link, dest: /srv/out, mode: preserve}",
+            "without symbolic links",
+        ),
+        (
+            "copy: {src: parent/program, dest: /srv/out, mode: preserve}",
+            "without symbolic links",
+        ),
+        (
+            "template: {src: link, dest: /srv/out, mode: preserve}",
+            "without symbolic links",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {action}\n");
+        fs::write(root.join("site.yml"), play).unwrap();
+        let out = format!("../export-{i}");
+        let (code, log) = runcil(
+            &root,
+            &["convert", "--project-root", ".", "site.yml", "-o", &out],
+        );
+        assert_eq!(code, 1, "{i}: {log}");
+        assert!(log.contains(reason), "{i}: {log}");
+        let files = tree(&root.join(out));
+        assert!(
+            files
+                .values()
+                .all(|bytes| !String::from_utf8_lossy(bytes).contains("payload from source"))
+        );
+        let (code, log) = runcil(
+            &root,
+            &["check", "--project-root", ".", "--os", "linux", "site.yml"],
+        );
+        assert_eq!(code, 3, "{i}: {log}");
+        assert!(log.contains(reason), "{i}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));

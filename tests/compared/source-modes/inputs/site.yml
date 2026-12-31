@@ -1,0 +1,25 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Install an executable
+      copy:
+        src: tool
+        dest: "{{ out }}/app"
+        mode: preserve
+    - name: Write the settings
+      template:
+        src: config.j2
+        dest: "{{ out }}/config"
+        mode: preserve
+    - name: Keep the old file
+      copy:
+        src: another
+        dest: "{{ out }}/untouched"
+        mode: preserve
+        force: false
+    - name: Install a binary file
+      copy:
+        src: blob
+        dest: "{{ out }}/data"
+        mode: preserve

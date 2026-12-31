@@ -506,6 +506,17 @@ fn public(t: Typed, place: &str) -> Result<String, Reason> {
     Ok(t.code)
 }
 
+/// File ownership is independent of where the permissions come from.
+fn ownership(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    optional_string(p, args, &["owner"], "owner", step, line)?;
+    optional_string(p, args, &["group"], "group", step, line)
+}
+
 /// `owner`, `group` and `mode` of the file modules.
 fn attributes(
     p: &mut Play<'_>,
@@ -513,8 +524,7 @@ fn attributes(
     step: &mut Step,
     line: usize,
 ) -> Result<(), Reason> {
-    optional_string(p, args, &["owner"], "owner", step, line)?;
-    optional_string(p, args, &["group"], "group", step, line)?;
+    ownership(p, args, step, line)?;
     if let Some(a) = args.get(&["mode"]) {
         let v = match &args.mode_table {
             Some(table) => {
@@ -1256,6 +1266,13 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
             }
         }
     }
+    let preserve = args
+        .get(&["mode"])
+        .is_some_and(|a| a.literal_text() == Some("preserve"));
+    if preserve && src.is_none() {
+        return Err("mode: preserve needs a source file".into());
+    }
+    let mut source_mode = None;
     let mut step = Step::new("file", Some(dest.clone()));
     match (args.get(&["content"]), src) {
         (Some(_), Some(_)) => return Err("copy with content and src is not converted".into()),
@@ -1267,17 +1284,24 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
             });
         }
         (None, Some(input)) => {
-            let s = crate::sources::file_source(p, module, &input)?;
+            let s = crate::sources::file_source(p, module, &input, preserve)?;
+            source_mode = s.mode;
             let content = if module == "template" {
-                p.rendered(&s.name, s.path, blocks, line)?
+                p.rendered(s, blocks, line)?
             } else {
-                p.embedded_file(&s.name, s.path)?
+                p.embedded_file(s)?
             };
             step.prop("content", content);
         }
         (None, None) => return Err(format!("{module} needs src")),
     }
-    attributes(p, args, &mut step, line)?;
+    if let Some(mode) = source_mode {
+        ownership(p, args, &mut step, line)?;
+        step.prop("mode", format!("0o{mode:03o}"));
+        p.note(line, format!("mode: preserve captured the source permissions 0o{mode:03o}. Convert again after changing the source mode"));
+    } else {
+        attributes(p, args, &mut step, line)?;
+    }
     validate(args, &mut step)?;
     if let Some(b) = args.get(&["backup"])
         && literal_bool(p, &b, "backup", line)?

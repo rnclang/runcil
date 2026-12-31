@@ -135,18 +135,33 @@ fn limit(path: &Path) -> Option<u64> {
     })
 }
 
+/// Read the requested permissions from the same open file as the content.
+#[cfg(unix)]
+fn permissions(file: &fs::File) -> io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(metadata.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn permissions(_: &fs::File) -> io::Result<u32> {
+    Err(io::Error::other("the controller has no Unix file modes"))
+}
+
 /// The bytes of a file up to its limit. The file can grow while it is read.
-fn bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let Some(limit) = limit(path) else {
-        return fs::read(full(path));
-    };
+fn bytes(path: &Path, preserve: bool) -> io::Result<(Vec<u8>, Option<u32>)> {
+    let limit = limit(path).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
     let file = fs::File::open(full(path))?;
+    let mode = preserve.then(|| permissions(&file)).transpose()?;
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("the file is larger than the limit"));
     }
-    Ok(bytes)
+    Ok((bytes, mode))
 }
 
 /// Missing optional directories and files are distinct from inputs that
@@ -167,9 +182,14 @@ fn check_path(path: &Path) -> io::Result<()> {
 
 /// The bytes of a file that the result depends on.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    source(path, false).map(|(bytes, _)| bytes)
+}
+
+/// The content and, for mode: preserve, the permission bits of the source.
+pub(crate) fn source(path: &Path, preserve: bool) -> io::Result<(Vec<u8>, Option<u32>)> {
     check_path(path)?;
     // Who asked for the module reports a file that is too large.
-    let bytes = bytes(path);
+    let bytes = bytes(path, preserve);
     ROOT.with_borrow_mut(|root| {
         let Some(root) = root else { return };
         if let Err(e) = &bytes {
@@ -177,8 +197,11 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
                 .get_or_insert_with(|| (path.to_owned(), e.to_string()));
         }
         if !root.read.iter().any(|(p, _)| p == path) {
-            let bytes = bytes.as_deref().unwrap_or_default();
-            root.read.push((path.to_owned(), bytes.to_owned()));
+            let data = bytes
+                .as_ref()
+                .map(|(data, _)| data.clone())
+                .unwrap_or_default();
+            root.read.push((path.to_owned(), data));
         }
     });
     bytes
