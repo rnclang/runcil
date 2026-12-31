@@ -12584,6 +12584,10 @@ fn a_request_needs_an_address_of_http() {
         ("File:///srv/{{ name }}", Some("file")),
         ("ftp://example.com/a", Some("ftp")),
         ("{{ share }}/a", Some("file")),
+        (
+            "{{ share if ansible_facts.hostname == 'a' else mirror }}/a",
+            None,
+        ),
     ]
     .into_iter()
     .enumerate()

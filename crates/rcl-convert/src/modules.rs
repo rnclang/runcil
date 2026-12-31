@@ -442,8 +442,15 @@ fn address(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<String, Rea
         Arg::Scalar { raw, .. } => Some(raw.as_str()),
         _ => None,
     };
-    let known = t.given.texts.iter().map(String::as_str);
-    match written.into_iter().chain(known).find_map(other_scheme) {
+    let mut texts: Vec<&str> = t.given.texts.iter().map(String::as_str).collect();
+    if texts.is_empty() {
+        texts.extend(written);
+    }
+    // A caller can replace a default with another address, so one of the
+    // known texts is enough. The operation checks the address of the run.
+    let schemes = texts.iter().map(|text| other_scheme(text));
+    let refused: Option<Vec<String>> = schemes.collect();
+    match refused.and_then(|schemes| schemes.into_iter().next()) {
         // The rest of the address can be a secret.
         Some(scheme) => Err(format!(
             "an address with the scheme {scheme} is not converted, only http and https"
