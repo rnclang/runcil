@@ -242,18 +242,33 @@ fn limit(path: &Path) -> Option<u64> {
     })
 }
 
+/// Read the requested permissions from the same open file as the content.
+#[cfg(unix)]
+fn permissions(file: &fs::File) -> io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(metadata.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn permissions(_: &fs::File) -> io::Result<u32> {
+    Err(io::Error::other("the controller has no Unix file modes"))
+}
+
 /// The bytes of a file up to its limit. The file can grow while it is read.
-fn bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let Some(limit) = limit(path) else {
-        return fs::read(full(path));
-    };
+fn bytes(path: &Path, preserve: bool) -> io::Result<(Vec<u8>, Option<u32>)> {
+    let limit = limit(path).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
     let file = fs::File::open(full(path))?;
+    let mode = preserve.then(|| permissions(&file)).transpose()?;
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(io::Error::other("the file is larger than the limit"));
     }
-    Ok(bytes)
+    Ok((bytes, mode))
 }
 
 /// Missing optional directories and files are distinct from inputs that
@@ -274,9 +289,14 @@ fn check_path(path: &Path) -> io::Result<()> {
 
 /// The bytes of a file that the result depends on.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    source(path, false).map(|(bytes, _)| bytes)
+}
+
+/// The content and, for mode: preserve, the permission bits of the source.
+pub(crate) fn source(path: &Path, preserve: bool) -> io::Result<(Vec<u8>, Option<u32>)> {
     check_path(path)?;
     // Who asked for the module reports a file that is too large.
-    let bytes = bytes(path);
+    let bytes = bytes(path, preserve);
     ROOT.with_borrow_mut(|root| {
         let Some(root) = root else { return };
         if let Err(e) = &bytes {
@@ -284,8 +304,11 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
                 .get_or_insert_with(|| (path.to_owned(), e.to_string()));
         }
         if !root.read.iter().any(|(p, _)| p == path) {
-            let bytes = bytes.as_deref().unwrap_or_default();
-            root.read.push((path.to_owned(), bytes.to_owned()));
+            let data = bytes
+                .as_ref()
+                .map(|(data, _)| data.clone())
+                .unwrap_or_default();
+            root.read.push((path.to_owned(), data));
         }
     });
     bytes
@@ -356,18 +379,25 @@ pub(crate) fn configuration(dir: &Path, file: &Path) -> Option<String> {
 /// Resolve a fixed controller file within the selected project, or
 /// within its own directory if the caller selected no larger root.
 pub(crate) fn local_file(dir: &Path, file: &Path) -> Option<PathBuf> {
+    local_candidate(dir, file).ok()
+}
+
+/// A search can try another path only for NotFound. A broken link is
+/// present at its own path, even if its destination is missing.
+pub(crate) fn local_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
 
-    let mut path = canonicalize(&dir.join(".")).ok()?;
+    let invalid = || io::Error::other("expected a regular project file without symbolic links");
+    let mut path = canonicalize(&dir.join("."))?;
     let root = ROOT
         .with_borrow(|r| r.as_ref().map(|r| r.dir.clone()))
         .unwrap_or_else(|| path.clone());
     if !path.starts_with(&root) {
-        return None;
+        return Err(invalid());
     }
     for part in file.components() {
         if !path.is_dir() {
-            return None;
+            return Err(invalid());
         }
         match part {
             Component::CurDir => {}
@@ -376,15 +406,15 @@ pub(crate) fn local_file(dir: &Path, file: &Path) -> Option<PathBuf> {
             }
             Component::Normal(name) => {
                 path.push(name);
-                if path.symlink_metadata().ok()?.is_symlink() {
-                    return None;
+                if path.symlink_metadata()?.is_symlink() {
+                    return Err(invalid());
                 }
             }
-            _ => return None,
+            _ => return Err(invalid()),
         }
     }
     if !path.is_file() {
-        return None;
+        return Err(invalid());
     }
-    Some(relative(&path))
+    Ok(relative(&path))
 }

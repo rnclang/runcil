@@ -1051,21 +1051,17 @@ impl Play<'_> {
 
     /// The content for a template: the call of `render`, or `@embed` for a
     /// file without marks of Jinja2.
-    pub fn rendered(
+    pub(crate) fn rendered(
         &mut self,
-        src: &str,
-        path: Option<PathBuf>,
+        source: crate::sources::FileSource,
         blocks: jinja::Blocks,
         line: usize,
     ) -> Result<String, Reason> {
-        let anchored = path.is_some();
-        let found = path
-            .or_else(|| template_file(&self.search(), src))
-            .ok_or_else(|| {
-                format!("the template {src} is not in templates/ next to the playbook")
-            })?;
-        let text =
-            disk::text(&found).map_err(|e| format!("the template {src} cannot be read: {e}"))?;
+        let anchored = source.anchored;
+        let found = source.path;
+        let src = source.name.as_str();
+        let text = String::from_utf8(source.bytes)
+            .map_err(|_| format!("the template {src} cannot be read: the file is not UTF-8"))?;
         if text.contains(['\r', '\0']) || text.starts_with('\u{feff}') {
             return Err(format!(
                 "the template {src} has carriage returns, a byte order mark or a character U+0000, which .rclt files do not keep"
