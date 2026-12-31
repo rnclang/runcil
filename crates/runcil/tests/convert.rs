@@ -12573,6 +12573,44 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn a_request_needs_an_address_of_http() {
+    for (i, (address, scheme)) in [
+        ("http://example.com/a", None),
+        ("HTTPS://example.com/a", None),
+        ("https://example.com/{{ name }}", None),
+        ("{{ mirror }}/a", None),
+        ("{{ ansible_facts.hostname }}/a", None),
+        ("file:///srv/a", Some("file")),
+        ("File:///srv/{{ name }}", Some("file")),
+        ("ftp://example.com/a", Some("ftp")),
+        ("{{ share }}/a", Some("file")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for task in ["get_url: {dest: /srv/a, force: true, ", "uri: {"] {
+            let play = format!(
+                "- hosts: all\n  gather_facts: true\n  vars: {{name: a, mirror: 'https://example.com', share: 'file:///secret-place'}}\n  tasks:\n    - {task}url: \"{address}\"}}\n"
+            );
+            let (dir, code, scenario, report) = convert_text(&format!("scheme-{i}"), &play);
+            assert_eq!(
+                code,
+                i32::from(scheme.is_some()),
+                "{play}\n{report}\n{scenario}"
+            );
+            if let Some(scheme) = scheme {
+                let why = format!("an address with the scheme {scheme} is not converted");
+                assert!(report.contains(&why), "{play}\n{report}");
+                assert!(!report.contains("secret-place"), "{report}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+            assert_eq!(code, if scheme.is_some() { 3 } else { 0 }, "{play}\n{log}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_download_says_what_happens_to_an_edited_file() {
     let sum = "checksum: 'sha256:bf664cf84f00f6ed76164c8457fdeaf8e4dee547226e9ffcf8274e2d2246fed9'";
     let header = r#""Cache-Control": "no-cache""#;

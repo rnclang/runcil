@@ -431,12 +431,37 @@ fn password(p: &mut Play<'_>, args: &mut Args, step: &mut Step, line: usize) -> 
     Ok(())
 }
 
-/// The address of a request, which can hold a secret.
+/// The address of a request, which can hold a secret. Ansible also reads
+/// `file:` and `ftp:`, and a request of Runcil needs a server for HTTP.
 fn address(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<String, Reason> {
     let a = args
         .get(&["url"])
         .ok_or_else(|| format!("{} needs url", args.module))?;
-    p.protected(&a, line)
+    let t = p.text_of(&a, line)?;
+    let written = match &a {
+        Arg::Scalar { raw, .. } => Some(raw.as_str()),
+        _ => None,
+    };
+    let known = t.given.texts.iter().map(String::as_str);
+    match written.into_iter().chain(known).find_map(other_scheme) {
+        // The rest of the address can be a secret.
+        Some(scheme) => Err(format!(
+            "an address with the scheme {scheme} is not converted, only http and https"
+        )),
+        None => Ok(t.code),
+    }
+}
+
+/// The scheme of an address that is neither `http` nor `https`. A scheme that
+/// an insertion gives is unknown here.
+fn other_scheme(url: &str) -> Option<String> {
+    let (scheme, _) = url.trim_start().split_once(':')?;
+    let known = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let scheme = scheme.to_ascii_lowercase();
+    (known && !matches!(scheme.as_str(), "http" | "https")).then_some(scheme)
 }
 
 fn optional_bool(
