@@ -13,6 +13,7 @@ mod args;
 mod become_user;
 mod by_system;
 mod comment;
+mod compose;
 mod databases;
 mod deb822;
 mod disk;
