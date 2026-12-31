@@ -419,6 +419,7 @@ impl Play<'_> {
         // just the list would leave the task's element outside the template.
         let name = match e {
             Expr::Index(base, at) if self.position_binding(base, at).is_some() => root(base)?,
+            _ if let Some(search) = self.searched(e) => search,
             _ => root(e)?,
         };
         let render = self.st.render.as_mut()?;

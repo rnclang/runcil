@@ -14368,3 +14368,53 @@ fn discovered_paths_preserve_order_without_inventing_metadata() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn a_template_gets_the_values_of_a_search_as_parameters() {
+    for (i, (template, params)) in [
+        ("{{ found.matched }}\n", 1),
+        ("{{ found['matched'] }} of {{ found.matched }}\n", 1),
+        ("{{ found.files | length }}\n", 1),
+        (
+            "{% for p in found.files | map(attribute='path') | list %}\n{{ p }}\n{% endfor %}\n",
+            1,
+        ),
+        (
+            "{{ found['files'] | map(attribute='path') | join(' ') }} {{ found.changed }}\n",
+            2,
+        ),
+        ("{{ item.path }} {{ item['path'] | basename }}\n", 1),
+        ("{% if found.matched > 0 %}\nsome\n{% endif %}\n", 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("search-template-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("templates")).unwrap();
+        fs::write(dir.join("templates/list.j2"), template).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - find: {paths: /srv/files}
+      register: found
+    - template: {src: list.j2, dest: "/srv/out/{{ item.path | basename }}"}
+      loop: "{{ found.files }}"
+"#,
+        )
+        .unwrap();
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, 0, "{template}: {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, 0, "{template}: {log}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{template}: {log}\n{scenario}");
+        let declared = scenario.matches("\n    param ").count();
+        assert_eq!(declared, *params, "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

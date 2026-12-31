@@ -177,6 +177,26 @@ impl Play<'_> {
         (b.ty == Ty::Result(Kind::Find)).then(|| self.discovered(&b))
     }
 
+    /// The search or its loop variable when `e` reads one value from it. A
+    /// template needs that value as a parameter, together with the filter
+    /// that makes paths or a count of the entries.
+    pub(crate) fn searched<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        let (read, filtered) = match e {
+            Expr::Filter(base, _, _) => (base.as_ref(), true),
+            _ => (e, false),
+        };
+        let (name, member) = field(read)?;
+        let Found::Bound(b) = self.lookup(name)? else {
+            return None;
+        };
+        let one = match b.ty {
+            Ty::Result(Kind::Find) => filtered == (member == "files"),
+            Ty::FileMatch => !filtered,
+            _ => false,
+        };
+        one.then_some(name)
+    }
+
     pub(crate) fn found_filter(
         &self,
         e: &Expr,

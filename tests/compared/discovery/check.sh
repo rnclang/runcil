@@ -43,7 +43,23 @@ cat >site.yml <<'YAML'
       loop: "{{ folders.files }}"
       loop_control: {loop_var: folder}
       when: folders.files | length > 0
+    - template:
+        src: listing.j2
+        dest: "{{ out }}/listing"
+        mode: "0600"
 YAML
+# A template has no access to a step, so each value here is a parameter.
+mkdir templates
+cat >templates/listing.j2 <<'JINJA'
+{{ cfg.matched }} {{ folders['files'] | length }} {{ cfg.changed }}
+{% for path in folders.files | map(attribute='path') | list %}
+folder {{ path }}
+{% endfor %}
+{{ cfg.files | map(attribute='path') | join('|') }}
+{% if absent.matched == 0 %}
+nothing in the missing directory
+{% endif %}
+JINJA
 "$runcil" check site.yml
 "$runcil" convert site.yml -o export
 "$runcil" check export/site.rcl
@@ -65,7 +81,7 @@ for side in ansible direct converted; do
     entry=site.yml
     if [ "$side" = converted ]; then entry=export/site.rcl; fi
     for phase in preview apply repeat; do
-        changes=3
+        changes=4
         if [ "$phase" = repeat ]; then changes=0; fi
         flag=
         if [ "$side" = ansible ]; then
@@ -73,7 +89,7 @@ for side in ansible direct converted; do
             ansible-playbook -c local -i localhost, site.yml \
                 -e "{\"out\":\"$out\",\"root\":\"$root\"}" $flag >log ||
                 { cat log; exit 1; }
-            tasks=2
+            tasks=3
             if [ "$phase" = repeat ]; then tasks=0; fi
             grep -E "changed=$tasks .*failed=0" log
         else
@@ -81,7 +97,7 @@ for side in ansible direct converted; do
             "$runcil" run "$entry" --root "$root" --out "$out" $flag >log 2>&1 ||
                 { cat log; exit 1; }
             if [ "$phase" = preview ]; then
-                grep -F 'Dry run: 3 operations planned, 0 steps unknown' log || { cat log; exit 1; }
+                grep -F 'Dry run: 4 operations planned, 0 steps unknown' log || { cat log; exit 1; }
             else
                 grep -F ", $changes changed," log || { cat log; exit 1; }
             fi
