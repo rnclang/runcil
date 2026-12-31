@@ -420,6 +420,7 @@ impl Play<'_> {
         let name = match e {
             Expr::Index(base, at) if self.position_binding(base, at).is_some() => root(base)?,
             _ if let Some(search) = self.searched(e) => search,
+            _ if crate::passwd::home(e).is_some() => "ansible_facts",
             _ => root(e)?,
         };
         let render = self.st.render.as_mut()?;

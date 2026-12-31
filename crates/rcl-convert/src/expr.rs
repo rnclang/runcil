@@ -301,11 +301,11 @@ impl Play<'_> {
     }
 
     fn value_of(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
-        if let Some(home) = self.passwd_home(e, line)? {
-            return Ok(home);
-        }
         if let Some(passed) = self.passed(e, want, line) {
             return passed;
+        }
+        if let Some(home) = self.passwd_home(e, line)? {
+            return Ok(home);
         }
         if let Some(member) = self.found_member(e) {
             return member;

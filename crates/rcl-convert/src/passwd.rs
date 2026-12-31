@@ -21,8 +21,9 @@ fn entry(e: &Expr) -> bool {
     }
 }
 
-// String subscripts in the input are attributes in the syntax tree.
-fn home(e: &Expr) -> Option<Expr> {
+/// The key of an expression that reads the home directory of an account.
+/// String subscripts in the input are attributes in the syntax tree.
+pub(crate) fn home(e: &Expr) -> Option<Expr> {
     let Expr::Index(row, field) = e else {
         return None;
     };

@@ -14418,3 +14418,55 @@ fn a_template_gets_the_values_of_a_search_as_parameters() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn a_template_gets_the_home_directory_of_a_lookup_as_a_parameter() {
+    for (i, (template, ok)) in [
+        (
+            "{{ ansible_facts.getent_passwd[account][4] }}/.config\n",
+            true,
+        ),
+        (
+            "home={{ ansible_getent_passwd[account][4] | upper }}\n",
+            true,
+        ),
+        (
+            "{% if ansible_getent_passwd[account][4] != '/root' %}\nplain\n{% endif %}\n",
+            true,
+        ),
+        ("{{ ansible_getent_passwd['other'][4] }}\n", false),
+        (
+            "{% for user in ['worker'] %}\n{{ ansible_getent_passwd[user][4] }}\n{% endfor %}\n",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("home-template-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("templates")).unwrap();
+        fs::write(dir.join("templates/home.j2"), template).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            r#"- hosts: all
+  gather_facts: false
+  vars: {account: worker}
+  tasks:
+    - getent: {database: passwd, key: "{{ account }}"}
+    - template: {src: home.j2, dest: /srv/home}
+"#,
+        )
+        .unwrap();
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(direct, if *ok { 0 } else { 3 }, "{template}: {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{template}: {log}");
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        assert_eq!(status, 0, "{template}: {log}\n{scenario}");
+        assert_eq!(scenario.contains("\n    param "), *ok, "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
