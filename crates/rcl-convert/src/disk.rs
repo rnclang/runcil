@@ -58,6 +58,11 @@ pub(crate) fn below<T>(
     }));
     let scope = Scope;
     let out = f();
+    // The names of the collections decide where a role is found, so these
+    // files are part of the input. The root remembers a failed read.
+    for collection in &roles.collections {
+        let _ = read(&shown_below(command_root, collection.dir.join(GALAXY)));
+    }
     let root = ROOT.take().unwrap_or_default();
     drop(scope);
     (out, root)
@@ -345,8 +350,6 @@ pub(crate) fn collection_role(
     }
     let place = |dir| shown_below(base.as_deref(), dir);
     for collection in found {
-        // The name of the collection depends on this file.
-        read(&place(collection.dir.join(GALAXY)))?;
         let role = collection.dir.join("roles").join(&rest);
         if plain_dir(&root, &role)? {
             return Ok(Some(place(role)));
@@ -363,7 +366,7 @@ pub(crate) fn collection_module(
     nearby: &[PathBuf],
     book: Option<&Path>,
 ) -> io::Result<Option<String>> {
-    let (root, ..) = collections().unwrap_or_default();
+    let (root, base, _) = collections().unwrap_or_default();
     for collection in collections_of(nearby, book) {
         for kind in ["modules", "action"] {
             let dir = collection.dir.join("plugins").join(kind);
@@ -377,22 +380,28 @@ pub(crate) fn collection_module(
                 }
             }
         }
-        if routes(&root.join(&collection.dir).join("meta/runtime.yml"), name)? {
+        if routes(&root, base.as_deref(), &collection.dir, name)? {
             return Ok(Some(collection.name));
         }
     }
     Ok(None)
 }
 
-/// Whether the file sends a module with this short name to another one.
-fn routes(file: &Path, name: &str) -> io::Result<bool> {
-    match file.symlink_metadata() {
+/// Whether the collection in `dir` sends a module with this short name to
+/// another one.
+fn routes(root: &Path, base: Option<&Path>, dir: &Path, name: &str) -> io::Result<bool> {
+    let meta = dir.join("meta");
+    if !plain_dir(root, &meta)? {
+        return Ok(false);
+    }
+    let file = meta.join("runtime.yml");
+    match root.join(&file).symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
         Ok(about) if about.is_file() => {}
         Ok(_) => return Err(io::Error::other("meta/runtime.yml is no regular file")),
     }
-    let text = fs::read_to_string(file)?;
+    let text = text(&shown_below(base, file))?;
     let about = crate::yaml::parse(&text)
         .map_err(|e| io::Error::other(format!("meta/runtime.yml, line {}", e.line)))?;
     let routing = about.get("plugin_routing");

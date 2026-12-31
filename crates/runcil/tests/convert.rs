@@ -16285,6 +16285,113 @@ fn an_entry_role_reports_the_collections_in_its_metadata() {
 
 #[cfg(unix)]
 #[test]
+fn the_files_that_describe_a_collection_are_inputs() {
+    use std::os::unix::fs::symlink;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-inputs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: own}\n";
+    let routing = "plugin_routing: {modules: {stat: {redirect: a.b.c}}}\n";
+    put("own/galaxy.yml", galaxy);
+    put("own/meta/runtime.yml", routing);
+    put(
+        "own/a.yml",
+        "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: x}\n",
+    );
+    let options = ["--project-root", ".", "--collection", "own"];
+    // A plan never replaces them.
+    for (file, text) in [
+        ("own/galaxy.yml", galaxy),
+        ("own/meta/runtime.yml", routing),
+    ] {
+        let mut args = vec!["build"];
+        args.extend(options);
+        args.extend(["--emit", "plan", "-o", file, "own/a.yml"]);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, 2, "{file}: {log}");
+        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), text, "{log}");
+    }
+    let check = |more: &[&str]| {
+        let mut args = vec!["check"];
+        args.extend(options);
+        args.extend(more);
+        args.push("own/a.yml");
+        runcil(&dir, &args)
+    };
+    let (code, log) = check(&[]);
+    assert_eq!(code, 0, "{log}");
+    // The routing keeps the limits and the root of the project.
+    put("own/meta/runtime.yml", &"# long\n".repeat(200));
+    let (code, log) = check(&["--max-file-size", "1KiB"]);
+    assert_eq!(code, 2, "{log}");
+    assert!(log.contains("runtime.yml exceeds the file"), "{log}");
+    fs::rename(dir.join("own/meta"), dir.join("elsewhere")).unwrap();
+    symlink("../elsewhere", dir.join("own/meta")).unwrap();
+    let (code, log) = check(&[]);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn roles_with_a_shared_handler_keep_the_modules_of_their_collection() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [fresh.own.a, fresh.own.b]\n",
+    );
+    put("own/galaxy.yml", "{namespace: fresh, name: own}\n");
+    let task = "- copy: {content: x, dest: /srv/x, mode: '0600'}\n  notify: h\n";
+    put("own/roles/a/tasks/main.yml", task);
+    put(
+        "own/roles/a/handlers/main.yml",
+        "- name: h\n  command: echo ready\n",
+    );
+    put("own/roles/b/tasks/main.yml", task);
+    let convert = |out: &str| {
+        runcil(
+            &dir,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "--collection",
+                "own",
+                "site.yml",
+                "-o",
+                out,
+            ],
+        )
+    };
+    let (code, log) = convert("usual");
+    assert_eq!(code, 0, "{log}");
+    // The module of a task, and that of the handler.
+    for module in ["copy", "command"] {
+        let plugin = format!("own/plugins/action/{module}.py");
+        put(&plugin, "");
+        let (code, log) = convert(module);
+        assert_eq!(code, 1, "{module}: {log}");
+        let why = format!("the collection fresh.own has a module {module} of its own");
+        assert!(log.contains(&why), "{module}: {log}");
+        fs::remove_file(dir.join(plugin)).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_in_a_collection_never_selects_another_role() {
     use std::os::unix::fs::symlink;
     let dir =
