@@ -10810,6 +10810,31 @@ fn preserved_permissions_belong_to_the_file_that_supplies_the_bytes() {
     );
     let (code, log) = runcil(&out, &["check", "--os", "linux", "entry.rcl"]);
     assert_eq!(code, 0, "{log}");
+    put(
+        "roles/server/server/status.j2",
+        "unselected later file\n",
+        0o644,
+    );
+    fs::create_dir_all(root.join("roles/server/templates/server/status.j2")).unwrap();
+    put(
+        "roles/server/tasks/main.yml",
+        r#"- template: {src: "{{ role_name }}/status.j2", dest: /srv/message, mode: preserve}
+"#,
+        0o644,
+    );
+    let (code, log) = runcil(
+        &root,
+        &["check", "--project-root", ".", "--os", "linux", "entry.yml"],
+    );
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("regular source file"), "{log}");
+    // Only the absence of the first candidate permits the second one.
+    fs::remove_dir(root.join("roles/server/templates/server/status.j2")).unwrap();
+    let (code, log) = runcil(
+        &root,
+        &["check", "--project-root", ".", "--os", "linux", "entry.yml"],
+    );
+    assert_eq!(code, 0, "{log}");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -10829,6 +10854,16 @@ fn preserved_permissions_need_an_ordinary_local_source() {
     symlink("src/program", root.join("files/link")).unwrap();
     symlink("src", root.join("files/parent")).unwrap();
     symlink("../files/src/program", root.join("templates/link")).unwrap();
+    // An unsupported preferred candidate must never turn into the file beside it.
+    for folder in ["files", "templates"] {
+        fs::create_dir_all(root.join(folder).join("tool")).unwrap();
+        symlink("missing", root.join(folder).join("broken")).unwrap();
+        symlink("missing", root.join(folder).join("redirect")).unwrap();
+    }
+    fs::create_dir_all(root.join("redirect")).unwrap();
+    for file in ["tool", "broken", "redirect/tool"] {
+        fs::write(root.join(file), "payload from source").unwrap();
+    }
     for (i, (action, reason)) in [
         (
             "copy: {content: sample, dest: /srv/out, mode: preserve}",
@@ -10848,6 +10883,22 @@ fn preserved_permissions_need_an_ordinary_local_source() {
         ),
         (
             "template: {src: link, dest: /srv/out, mode: preserve}",
+            "without symbolic links",
+        ),
+        (
+            "copy: {src: tool, dest: /srv/out, mode: preserve}",
+            "regular source file",
+        ),
+        (
+            "template: {src: tool, dest: /srv/out, mode: preserve}",
+            "regular source file",
+        ),
+        (
+            "copy: {src: broken, dest: /srv/out, mode: preserve}",
+            "without symbolic links",
+        ),
+        (
+            "template: {src: redirect/tool, dest: /srv/out, mode: preserve}",
             "without symbolic links",
         ),
     ]

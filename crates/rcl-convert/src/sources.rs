@@ -56,6 +56,32 @@ pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
     path.rsplit('/').next()
 }
 
+/// For mode: preserve, a directory or link shadows every later file
+/// with that name. Only a genuinely absent path permits a fallback.
+fn preserved_source(dirs: &[PathBuf], folder: &str, name: &str) -> Result<Option<PathBuf>, Reason> {
+    use std::path::{Component, Path};
+
+    let file = Path::new(name);
+    if name.ends_with('/') || !file.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("mode: preserve needs a fixed relative source file".into());
+    }
+    let nested = Path::new(folder).join(file);
+    for dir in dirs {
+        for candidate in [nested.as_path(), file] {
+            match crate::disk::local_candidate(dir, candidate) {
+                Ok(path) => return Ok(Some(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(
+                        "mode: preserve needs a regular source file without symbolic links".into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Select a file once for both the content and any preserved permissions.
 pub(crate) fn file_source(
     p: &mut Play<'_>,
@@ -81,23 +107,17 @@ pub(crate) fn file_source(
             ));
         }
         let dirs = p.search();
-        let path = source_file(&dirs, folder, name)
-            .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
-        if preserve {
-            // Validate the selected path. Never continue the search past
-            // a link to a different file of the same name.
-            let (dir, relative) = dirs
-                .iter()
-                .find_map(|dir| path.strip_prefix(dir).ok().map(|rel| (dir, rel)))
-                .ok_or("cannot identify the source directory")?;
-            disk::local_file(dir, relative)
-                .ok_or("mode: preserve needs a regular source file without symbolic links")?;
+        let path = if preserve {
+            preserved_source(&dirs, folder, name)?
+        } else {
+            source_file(&dirs, folder, name)
         }
+        .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
         (name.to_owned(), path, false)
     } else {
         let (anchor, rest) = anchored(arg).ok_or("a src that is not literal is not converted")?;
         p.scoped_source = true;
-        let path = resolve(p, module, anchor, rest)?;
+        let path = resolve(p, module, anchor, rest, preserve)?;
         (p.project.asset_name(&path), path, true)
     };
     let (bytes, mode) = disk::source(&path, preserve)
@@ -124,14 +144,20 @@ pub(crate) fn file_source(
 pub(crate) fn anchored_template(p: &Play<'_>, src: &str) -> Option<Vec<String>> {
     let arg = Arg::string(src);
     let (anchor, rest) = anchored(&arg)?;
-    let text = resolve(p, "template", anchor, rest)
+    let text = resolve(p, "template", anchor, rest, false)
         .ok()
         .and_then(crate::disk::words);
     Some(text.into_iter().collect())
 }
 
 /// Resolve an input without reserving any path in the generated project.
-fn resolve(p: &Play<'_>, module: &str, anchor: &str, rest: &str) -> Result<PathBuf, Reason> {
+fn resolve(
+    p: &Play<'_>,
+    module: &str,
+    anchor: &str,
+    rest: &str,
+    preserve: bool,
+) -> Result<PathBuf, Reason> {
     use std::path::{Component, Path};
     let scope = &p.outer.sources;
     match anchor {
@@ -172,6 +198,10 @@ fn resolve(p: &Play<'_>, module: &str, anchor: &str, rest: &str) -> Result<PathB
                 "files"
             };
             let dirs = p.search();
+            if preserve {
+                return preserved_source(&dirs, kind, &name)?
+                    .ok_or_else(|| format!("the source {name} is missing"));
+            }
             let found = crate::play::source_file(&dirs, kind, &name)
                 .ok_or_else(|| format!("the source {name} is missing"))?;
             let path = dirs.iter().find_map(|dir| {

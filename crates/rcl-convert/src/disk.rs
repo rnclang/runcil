@@ -272,18 +272,25 @@ pub(crate) fn configuration(dir: &Path, file: &Path) -> Option<String> {
 /// Resolve a fixed controller file within the selected project, or
 /// within its own directory if the caller selected no larger root.
 pub(crate) fn local_file(dir: &Path, file: &Path) -> Option<PathBuf> {
+    local_candidate(dir, file).ok()
+}
+
+/// A search can try another path only for NotFound. A broken link is
+/// present at its own path, even if its destination is missing.
+pub(crate) fn local_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
 
-    let mut path = canonicalize(&dir.join(".")).ok()?;
+    let invalid = || io::Error::other("expected a regular project file without symbolic links");
+    let mut path = canonicalize(&dir.join("."))?;
     let root = ROOT
         .with_borrow(|r| r.as_ref().map(|r| r.dir.clone()))
         .unwrap_or_else(|| path.clone());
     if !path.starts_with(&root) {
-        return None;
+        return Err(invalid());
     }
     for part in file.components() {
         if !path.is_dir() {
-            return None;
+            return Err(invalid());
         }
         match part {
             Component::CurDir => {}
@@ -292,15 +299,15 @@ pub(crate) fn local_file(dir: &Path, file: &Path) -> Option<PathBuf> {
             }
             Component::Normal(name) => {
                 path.push(name);
-                if path.symlink_metadata().ok()?.is_symlink() {
-                    return None;
+                if path.symlink_metadata()?.is_symlink() {
+                    return Err(invalid());
                 }
             }
-            _ => return None,
+            _ => return Err(invalid()),
         }
     }
     if !path.is_file() {
-        return None;
+        return Err(invalid());
     }
-    Some(relative(&path))
+    Ok(relative(&path))
 }

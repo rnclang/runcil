@@ -237,8 +237,10 @@ step records the exact mode in octal. A fresh run of the playbook reads
 the current permissions. Convert again to update an earlier export.
 With `force: false`, an existing destination keeps its content and mode.
 
-Use a regular source file under the selected project. The converter
-reports symbolic links, controllers without Unix permissions, inline
+Use a regular source file under the selected project. Only a missing
+candidate permits trying another directory. A directory or a link in
+place of a file stops the search, even if the link is broken. The
+converter also reports controllers without Unix permissions, inline
 content without a file and modes with special bits. To request special
 bits, write the intended octal mode explicitly.
 
