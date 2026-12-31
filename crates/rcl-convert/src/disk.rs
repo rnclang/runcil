@@ -96,6 +96,18 @@ pub(crate) fn file_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether Ansible finds something at the path. It follows links, and an
+/// error other than a missing part of the path counts as something.
+pub(crate) fn exists(path: &Path) -> bool {
+    match full(path).metadata() {
+        Ok(_) => true,
+        Err(e) => !matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
 pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
     full(path.as_ref()).is_dir()
 }

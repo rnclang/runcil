@@ -121,6 +121,7 @@ fn not_of_a_caller(
     }
     // Another caller can have no such file.
     p.scoped_source = true;
+    p.by_caller = true;
     match selected_source(&p.outer.sources.callers, folder, name, false) {
         Ok(None) => Ok(()),
         _ => Err(format!(
@@ -350,7 +351,17 @@ impl Play<'_> {
         if !all {
             by_system::ends(node, ignores)?;
             let known: Vec<String> = files.iter().flat_map(|(_, v)| v.clone()).collect();
-            self.chosen.push((name.clone(), known.clone()));
+            self.chosen.push(crate::roles::Chosen {
+                name: name.clone(),
+                known: known.clone(),
+                text: text.clone(),
+                folder: if module == "template" {
+                    "templates"
+                } else {
+                    "files"
+                },
+                dirs: self.search(),
+            });
             let text = format!("{name} names a file that the converted playbook does not have");
             out.extend(by_system::stop(
                 node,
@@ -504,7 +515,7 @@ fn only_name(text: &str) -> Option<String> {
 }
 
 /// The text of a template where the variable `name` has the text `value`.
-fn filled(text: &str, name: &str, value: &str) -> Option<String> {
+pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
     fn fill(e: &Expr, name: &str, value: &str) -> Option<String> {
         Some(match e {
             Expr::Name(n) if n == name => value.to_owned(),

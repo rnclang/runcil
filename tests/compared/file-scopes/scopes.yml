@@ -11,6 +11,8 @@
     # The second call names another file of the role.
     - {role: names, file: x}
     - {role: names, file: y}
+    # No such file, and no task asks for it.
+    - {role: names, file: z, use: false}
     - caller
   tasks:
     - copy:

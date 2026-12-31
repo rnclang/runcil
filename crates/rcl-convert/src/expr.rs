@@ -724,6 +724,8 @@ impl Play<'_> {
             "omit" => Err("omit is converted only as default(omit)".into()),
             "loop" => Err("the variable loop of Jinja2 is not converted".into()),
             "playbook_dir" => {
+                // A play of another directory cannot use the same module.
+                self.scoped_source = true;
                 let book = self.outer.sources.book.clone();
                 if let Some(book) = book
                     .as_deref()

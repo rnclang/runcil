@@ -131,10 +131,7 @@ fn files(play: &Node, dir: &Path) -> Option<Node> {
         // Ansible looks into vars/ first, unless the name starts with it.
         let nested = Path::new("vars").join(path);
         let first = !fixed && !path.starts_with("vars") && !path.is_absolute();
-        let nested = Some(nested).filter(|nested| {
-            let found = disk::local_candidate(dir, nested);
-            first && !found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        });
+        let nested = Some(nested).filter(|nested| first && disk::exists(&dir.join(nested)));
         let source = disk::configuration(dir, nested.as_deref().unwrap_or(path))?;
         let mut doc = yaml::parse(&source).ok()?;
         if doc.get("sops").is_some() {

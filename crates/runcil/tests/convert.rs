@@ -15674,6 +15674,55 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
 }
 
 #[test]
+fn a_shared_role_is_converted_once_for_all_its_callers() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-layers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |path: String, text: String| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    // Each role depends on both roles of the next layer, so 256 paths lead
+    // to the last one.
+    for layer in 0..8 {
+        for side in ["a", "b"] {
+            let role = format!("roles/{side}{layer}");
+            let next = layer + 1;
+            if next < 8 {
+                put(
+                    format!("{role}/meta/main.yml"),
+                    format!("dependencies: [a{next}, b{next}]\n"),
+                );
+            }
+            put(
+                format!("{role}/tasks/main.yml"),
+                "- debug: {msg: x}\n".into(),
+            );
+        }
+    }
+    put("a.yml".into(), "- hosts: all\n  roles: [a0, b0]\n".into());
+    let (code, report) = runcil(
+        &dir,
+        &[
+            "convert",
+            "--project-root",
+            ".",
+            "--role-dir",
+            "roles",
+            "a.yml",
+            "-o",
+            "out",
+        ],
+    );
+    assert_eq!(code, 0, "{report}");
+    let files = tree(&dir.join("out"));
+    let scenarios = files.keys().filter(|name| name.ends_with(".rcl"));
+    assert_eq!(scenarios.count(), 17, "{:?}", files.keys());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_file_or_a_name_with_two_meanings_is_reported() {
     type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, i32, &'a str);
     let play = |body: &str| format!("- hosts: all\n  gather_facts: false\n{body}");
@@ -15689,6 +15738,8 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
         play("  tasks:\n    - command: a\n")
     );
     let below = play("  tasks:\n    - command: 'cat {{ playbook_dir }}/f'\n");
+    let shared = format!("{}- import_playbook: sub/p.yml\n", play("  roles: [r]\n"));
+    let shared_below = play("  roles: [../roles/r]\n");
     let caller = "stands beside the tasks and in a role that calls this one";
     let cases: Vec<Case<'_>> = vec![
         (
@@ -15745,6 +15796,39 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
             1,
             "here a name of the template has it",
         ),
+        // A loop item gives a part of the name of the template.
+        (
+            "looped-template",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/templates/{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0644'}\n  loop: [x, y]\n",
+                ),
+                ("templates/x.j2", "{{ bar | default('none') }}\n"),
+                ("templates/y.j2", "y\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
+        // A role of both plays has the directory of each of them.
+        (
+            "shared-role",
+            vec![
+                ("a.yml", &shared),
+                ("sub/p.yml", &shared_below),
+                (
+                    "roles/r/tasks/main.yml",
+                    "- debug: {msg: '{{ playbook_dir }}'}\n",
+                ),
+            ],
+            0,
+            "the absolute directory of the playbook, sub here, on the controller",
+        ),
         // Each scenario of the export has its own parameter.
         (
             "imported",
@@ -15762,11 +15846,13 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
             fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
             fs::write(path, text).expect("write");
         }
-        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        let root = ["--project-root", "."];
+        let (code, report) = runcil(&dir, &["convert", root[0], root[1], "a.yml", "-o", "out"]);
         assert_eq!(code, status, "{name}: {report}");
         assert!(report.contains(why), "{name}: {report}");
         // A direct run has one value of playbook_dir for all plays.
-        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        let args = ["check", "--os", "linux", root[0], root[1], "a.yml"];
+        let (code, log) = runcil(&dir, &args);
         assert_eq!(code, 3, "{name}: {log}");
         fs::remove_dir_all(dir).unwrap();
     }

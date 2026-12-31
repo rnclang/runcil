@@ -709,9 +709,10 @@ pub struct Module {
     pub(crate) calls: Vec<Call>,
     /// The defaults of roles in it that its caller cannot replace.
     pub(crate) kept: Vec<String>,
-    /// The variables that choose one of its source files, with the values for
-    /// which it has one.
-    pub(crate) chosen: Vec<(String, Vec<String>)>,
+    /// It has a source file that another calling role could replace.
+    by_caller: bool,
+    /// The variables that choose one of its source files.
+    pub(crate) chosen: Vec<Chosen>,
     /// The defaults that became secrets for the caller for which it was
     /// converted.
     pub(crate) sealed: Vec<String>,
@@ -739,6 +740,30 @@ pub struct Hint {
     ty: Ty,
     nullable: bool,
     secret: bool,
+}
+
+/// A variable in the name of a source file.
+#[derive(Debug, Clone)]
+pub(crate) struct Chosen {
+    pub(crate) name: String,
+    /// The values for which the module has a file.
+    pub(crate) known: Vec<String>,
+    /// The name of the file as the task writes it.
+    pub(crate) text: String,
+    /// Where the task looks for it.
+    pub(crate) folder: &'static str,
+    pub(crate) dirs: Vec<PathBuf>,
+}
+
+impl Chosen {
+    /// Whether the role has a file for `value` that the module does not have.
+    fn lacks(&self, value: &str) -> bool {
+        !self.known.iter().any(|known| known == value)
+            && crate::sources::filled(&self.text, &self.name, value).is_some_and(|file| {
+                let found = crate::sources::selected_source(&self.dirs, self.folder, &file, false);
+                !matches!(found, Ok(None))
+            })
+    }
 }
 
 /// Only a module that chose a source by the calling playbook or role
@@ -770,7 +795,12 @@ impl SourceScope {
     }
 
     fn accepts(&self, module: &Module) -> bool {
-        module.sources.as_ref().is_none_or(|bound| bound == self)
+        module.sources.as_ref().is_none_or(|bound| {
+            bound.book == self.book
+                && bound.one_local_host == self.one_local_host
+                && bound.role == self.role
+                && (!module.by_caller || bound.callers == self.callers)
+        })
     }
 }
 
@@ -812,6 +842,30 @@ fn task_dirs(dir: &Path) -> [PathBuf; 2] {
     [dir.join("tasks"), dir.to_owned()]
 }
 
+/// The files that `src` can name below the directory of the playbook, where an
+/// expression such as a loop item gives a part of the name.
+fn named_below(book: &Path, src: &str) -> Vec<PathBuf> {
+    let anchor = src.strip_prefix("{{").and_then(|s| s.split_once("}}/"));
+    let Some(rest) = anchor.filter(|(name, _)| name.trim() == "playbook_dir") else {
+        return Vec::new();
+    };
+    // Only the directory that the text names, and not the whole project.
+    let Some((literal, _)) = rest.1.split_once("{{") else {
+        return Vec::new();
+    };
+    let Some((dir, _)) = literal.rsplit_once('/') else {
+        return Vec::new();
+    };
+    let dir = book.join(dir);
+    let name = &rest.1[literal.rfind('/').map_or(0, |at| at + 1)..];
+    let mut files = files_below(&dir);
+    files.retain(|file| {
+        let below = file.strip_prefix(&dir).map(|f| f.to_string_lossy());
+        below.is_ok_and(|below| crate::sources::can_be(name, &below))
+    });
+    files
+}
+
 /// Adds the words of a role that can be names of variables.
 fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
     // A template can also come from the directory of the playbook.
@@ -823,6 +877,8 @@ fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
                 && let Some(file) = book.and_then(|dir| disk::local_file(dir, Path::new(rest)))
             {
                 texts.extend(disk::words(file));
+            } else if let Some(dir) = book {
+                texts.extend(named_below(dir, &src).iter().filter_map(disk::words));
             }
         }
     }
@@ -1462,6 +1518,7 @@ fn close(
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
         kept: std::mem::take(&mut p.kept),
+        by_caller: p.by_caller,
         chosen: std::mem::take(&mut p.chosen),
         sealed: std::mem::take(&mut p.sealed),
         gaps: p.st.gaps > 0,
@@ -2454,7 +2511,8 @@ impl Play<'_> {
     /// Whether `module` has a source file for each value that this call gives
     /// to a variable in the name of one. It was made for another call.
     fn has_files_of(&self, module: &Module) -> bool {
-        module.chosen.iter().all(|(name, known)| {
+        module.chosen.iter().all(|chosen| {
+            let name = &chosen.name;
             let texts = match self.lookup(name) {
                 Some(Found::Value(v)) => v.literal_text().map(str::to_owned).into_iter().collect(),
                 Some(Found::Bound(b)) => b.known.map_or(b.given.texts, |text| vec![text]),
@@ -2464,7 +2522,8 @@ impl Play<'_> {
                 }
             };
             let mut texts = texts.iter();
-            texts.all(|text| text.contains('\0') || known.contains(text))
+            // The module stops for a value without a file, if it gets there.
+            texts.all(|text| text.contains('\0') || !chosen.lacks(text))
         })
     }
 
@@ -2892,6 +2951,7 @@ impl Play<'_> {
     /// Notes what the tasks of a module change.
     fn takes_changes(&mut self, module: &Module) {
         self.scoped_source |= module.sources.is_some();
+        self.by_caller |= module.by_caller;
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
     }
