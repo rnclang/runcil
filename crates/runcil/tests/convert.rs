@@ -18418,6 +18418,149 @@ fn a_role_behind_a_file_of_tasks_has_its_own_default() {
         let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
         assert!(site.contains(has), "{name}: {site}");
     }
+    // An import in another file gives the default of the same role to the play,
+    // wherever it stands. An include counts only when it runs, and another
+    // play does not count.
+    let shows = "- debug: {msg: x}\n";
+    let imports = "    - import_tasks: i.yml\n";
+    let exposes = "- import_role: {name: a}\n";
+    let deeper = "    - include_role: {name: c}\n";
+    let includes = "    - include_tasks: i.yml\n";
+    let second = format!("{head}  roles: [a]\n");
+    let include_a = "- include_role: {name: a}\n";
+    for (name, tasks, file, more, last, open) in [
+        (
+            "imported",
+            format!("{include}{imports}{after}"),
+            exposes,
+            shows,
+            "",
+            true,
+        ),
+        (
+            "imported-later",
+            format!("{include}{after}{imports}"),
+            exposes,
+            shows,
+            "",
+            true,
+        ),
+        (
+            "deeper",
+            format!("{deeper}{imports}{after}"),
+            exposes,
+            include_a,
+            "",
+            true,
+        ),
+        (
+            "included",
+            format!("{include}{after}{includes}"),
+            exposes,
+            shows,
+            "",
+            false,
+        ),
+        (
+            "other-role",
+            format!("{include}{imports}{after}"),
+            shows,
+            shows,
+            "",
+            false,
+        ),
+        (
+            "hidden",
+            format!("{include}{after}{imports}"),
+            "- import_role: {name: a, public: false}\n",
+            shows,
+            "",
+            false,
+        ),
+        // The play has the right default already.
+        (
+            "other-later",
+            format!("    - import_role: {{name: a}}\n    - include_role: {{name: b}}\n{after}"),
+            shows,
+            shows,
+            "",
+            true,
+        ),
+        (
+            "other-play",
+            format!("{include}{after}"),
+            shows,
+            shows,
+            second.as_str(),
+            false,
+        ),
+    ] {
+        put(
+            "site.yml",
+            &format!("{}{last}", play(&format!("  tasks:\n{tasks}"))),
+        );
+        put("i.yml", file);
+        put("roles/c/tasks/main.yml", more);
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+        let site = if last.is_empty() {
+            "out/site.rcl"
+        } else {
+            "out/site-1.rcl"
+        };
+        let site = fs::read_to_string(dir.join(site)).unwrap();
+        let has = if open {
+            "see $pre"
+        } else {
+            "args.pre ?? \"x\""
+        };
+        assert!(site.contains(has), "{name}: {site}");
+    }
+    // The playbook itself can run too, and a nested import still counts below
+    // one that hides its own defaults.
+    put("c.yml", "- import_role: {name: a}\n");
+    put("roles/c/tasks/main.yml", "- import_role: {name: a}\n");
+    let hidden = "    - import_role: {name: c, public: false}\n";
+    let other = "    - include_role: {name: b}\n    - import_role: {name: a}\n";
+    for (name, tasks, code) in [
+        ("two-roles", other.to_owned(), 0),
+        ("below-hidden", format!("{include}{hidden}{after}"), 0),
+        (
+            "read-first",
+            format!("{after}    - import_tasks: c.yml\n"),
+            3,
+        ),
+        (
+            "name-of-a-variable",
+            format!("{include}    - import_tasks: v.yml\n{after}"),
+            0,
+        ),
+    ] {
+        put(
+            "v.yml",
+            "- import_role: {name: a}\n  vars: {public: false}\n",
+        );
+        put("site.yml", &play(&format!("  tasks:\n{tasks}")));
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(status, code, "{name}: {report}");
+        assert!(!report.contains("outside the project"), "{name}: {report}");
+        let _ = fs::remove_dir_all(dir.join("out"));
+        runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        let read = name == "below-hidden" || name == "name-of-a-variable";
+        assert_eq!(site.contains("see $pre"), read, "{name}: {site}");
+    }
+    // The play has the default of another role than the parameter.
+    put("i.yml", "- include_role: {name: a}\n");
+    put("j.yml", "- import_role: {name: b}\n");
+    let two = format!("  tasks:\n    - include_tasks: i.yml\n    - import_tasks: j.yml\n{after}");
+    put("site.yml", &play(&two));
+    let _ = fs::remove_dir_all(dir.join("out"));
+    let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    let why = "pre is a default of the role b, which Ansible gives to the whole play";
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains(why), "{report}");
     fs::remove_dir_all(dir).unwrap();
 }
 

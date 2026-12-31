@@ -1,7 +1,7 @@
 //! The conversion of one play into one scenario file: its variables,
 //! handlers and tasks, and the keywords of tasks and blocks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -848,6 +848,13 @@ pub struct Play<'a> {
     /// after an included role with a default for them. The task needs to know
     /// whether the caller has a value.
     pub(crate) guarded: HashSet<String>,
+    /// The roles that give a default to the whole play, by the variable and by
+    /// their directories, each with its name and the shape of a constant
+    /// default. Only a play has them.
+    pub(crate) exposed: HashMap<String, BTreeMap<PathBuf, (String, Option<String>)>>,
+    /// The parameters with the default of another role than the one that a
+    /// read in this file gets in Ansible, and the reasons for the report.
+    pub(crate) unsure: HashMap<String, Reason>,
     /// The variables that the modules set, also where their callers give them.
     pub(crate) nested: BTreeSet<String>,
     /// The variables of the includes whose tasks stand in this file, around
@@ -931,6 +938,8 @@ impl<'a> Play<'a> {
             direct: HashSet::new(),
             shadowed: HashMap::new(),
             guarded: HashSet::new(),
+            exposed: HashMap::new(),
+            unsure: HashMap::new(),
             nested: BTreeSet::new(),
             placed: Vec::new(),
             words: HashMap::new(),
@@ -1213,6 +1222,7 @@ impl<'a> Play<'a> {
             computed: false,
             assumed: false,
             inherited: false,
+            origin: None,
             private: false,
             give: Give::Value,
             given: Given::default(),
@@ -1387,6 +1397,9 @@ impl<'a> Play<'a> {
             return Err(reason.clone());
         }
         match &found {
+            Some(Found::Bound(b)) if let Some(reason) = self.unsure.get(&b.ident) => {
+                return Err(reason.clone());
+            }
             Some(Found::Value(_)) => {
                 self.st.expansions += 1;
                 if self.st.expansions > 1000 {
@@ -3571,6 +3584,7 @@ impl<'a> Play<'a> {
             .filter_map(|(k, _)| k.text().map(str::to_owned))
             .collect();
         let shared = self.share(crate::roles::roles_of_play(node), &own);
+        self.note_exposed(node);
         if self.project.is_run() && self.project.is_here() {
             values = self.local_vars(node, &own);
         }
@@ -4161,6 +4175,7 @@ impl<'a> Play<'a> {
             computed: false,
             assumed: false,
             inherited: false,
+            origin: None,
             private: false,
             give: Give::Value,
             given: Given::default(),

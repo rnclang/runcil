@@ -858,6 +858,7 @@ impl Play<'_> {
             computed: false,
             assumed: false,
             inherited: false,
+            origin: None,
             private: false,
             given: Given::word(),
             give: Give::Host,
@@ -2750,6 +2751,9 @@ impl Play<'_> {
         let own = usual.is_some() && !self.st.omitted.contains(&b.ident) && takes.any(same);
         if own || !self.can_miss(&b.ident) {
             return None;
+        }
+        if let Some(reason) = self.unsure.get(&b.ident) {
+            return Some(Err(reason.clone()));
         }
         if self
             .st
