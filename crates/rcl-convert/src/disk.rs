@@ -58,6 +58,11 @@ pub(crate) fn below<T>(
     }));
     let scope = Scope;
     let out = f();
+    // The names of the collections decide where a role is found, so these
+    // files are part of the input. The root remembers a failed read.
+    for collection in &roles.collections {
+        let _ = read(&shown_below(command_root, collection.dir.join(GALAXY)));
+    }
     let root = ROOT.take().unwrap_or_default();
     drop(scope);
     (out, root)
@@ -96,6 +101,33 @@ pub(crate) fn file_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `dir` is in the project, or without one in the directory `own` of
+/// the playbook.
+pub(crate) fn inside_project(dir: &Path, own: &Path) -> bool {
+    let own = if own.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        own
+    };
+    let root = ROOT.with_borrow(|root| root.as_ref().map(|root| root.dir.clone()));
+    let root = root.or_else(|| canonicalize(own).ok());
+    let dir = canonicalize(dir).ok();
+    dir.zip(root)
+        .is_some_and(|(dir, root)| dir.starts_with(root))
+}
+
+/// Whether Ansible finds something at the path. It follows links, and an
+/// error other than a missing part of the path counts as something.
+pub(crate) fn exists(path: &Path) -> bool {
+    match full(path).metadata() {
+        Ok(_) => true,
+        Err(e) => !matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
 pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
     full(path.as_ref()).is_dir()
 }
@@ -117,34 +149,293 @@ pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Explicit, ordered roots for named roles, stored relative to the project.
+/// The path of `dir` in the project as reports show it: below the root of the
+/// command line, without a `./` that nobody wrote.
+fn shown_below(root: Option<&Path>, dir: PathBuf) -> PathBuf {
+    match root.filter(|root| *root != Path::new(".")) {
+        Some(root) => root.join(dir),
+        None => dir,
+    }
+}
+
+/// Explicit, ordered roots for named roles and the collections of the
+/// project, stored relative to the project.
 #[derive(Clone, Debug, Default)]
-pub struct RoleDirs(Vec<PathBuf>);
+pub struct RoleDirs {
+    dirs: Vec<PathBuf>,
+    collections: Vec<Collection>,
+}
+
+/// A collection in the project.
+#[derive(Clone, Debug)]
+struct Collection {
+    /// The namespace, a dot and the name, from `galaxy.yml`.
+    name: String,
+    /// The directory, without `.` in it, so the root is the empty path.
+    dir: PathBuf,
+}
 
 impl RoleDirs {
     /// Check all directories up front, even the ones after a matching role.
-    /// The caller supplies the physical project root.
+    /// The caller supplies the physical project root. No `galaxy.yml` can be
+    /// larger than `limit`.
     ///
     /// # Errors
     ///
-    /// An unreadable or missing directory, an escape or a symbolic link.
-    pub fn new(root: &Path, dirs: &[PathBuf]) -> io::Result<Self> {
-        let mut paths = Vec::new();
-        for dir in dirs {
+    /// An unreadable or missing directory, an escape or a symbolic link, and
+    /// a collection without a valid name of its own.
+    pub fn new(
+        root: &Path,
+        dirs: &[PathBuf],
+        collections: &[PathBuf],
+        limit: u64,
+    ) -> io::Result<Self> {
+        let checked = |option: &str, dir: &Path| {
             let path = dir.strip_prefix(root).unwrap_or(dir);
-            let error = || {
-                io::Error::other(format!(
-                    "--role-dir {} needs a directory in the project without symbolic links",
+            match plain_dir(root, path) {
+                Ok(true) if !dir.as_os_str().is_empty() => Ok(path.to_owned()),
+                _ => Err(io::Error::other(format!(
+                    "{option} {} needs a directory in the project without symbolic links",
                     dir.display()
-                ))
-            };
-            if dir.as_os_str().is_empty() || !plain_dir(root, path).map_err(|_| error())? {
-                return Err(error());
+                ))),
             }
-            paths.push(path.to_owned());
+        };
+        let mut out = Self::default();
+        for dir in dirs {
+            out.dirs.push(checked("--role-dir", dir)?);
         }
-        Ok(Self(paths))
+        for dir in collections {
+            let path = checked("--collection", dir)?;
+            let error =
+                |why: &str| io::Error::other(format!("--collection {}: {why}", dir.display()));
+            let name = collection_name(&root.join(&path), limit).map_err(|why| error(&why))?;
+            if out.collections.iter().any(|c| c.name == name) {
+                return Err(error(&format!(
+                    "another directory is the collection {name} too"
+                )));
+            }
+            let dir = path.components();
+            let dir = dir.filter(|c| *c != std::path::Component::CurDir).collect();
+            out.collections.push(Collection { name, dir });
+        }
+        Ok(out)
     }
+}
+
+/// The name of the collection in `dir`, which `galaxy.yml` says.
+fn collection_name(dir: &Path, limit: u64) -> Result<String, String> {
+    let path = dir.join(GALAXY);
+    let about = path.symlink_metadata();
+    if !about.is_ok_and(|about| about.is_file()) {
+        return Err(format!("the directory has no regular file {GALAXY}"));
+    }
+    let file = fs::File::open(&path).map_err(|e| format!("{GALAXY}: {e}"))?;
+    let mut text = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{GALAXY}: {e}"))?;
+    if text.len() as u64 > limit {
+        return Err(format!("{GALAXY} is larger than the limit"));
+    }
+    let about = crate::yaml::parse(&text)
+        .map_err(|e| format!("{GALAXY}, line {}: {}", e.line, e.message))?;
+    let part = |key: &str| {
+        let value = about.get(key).and_then(crate::yaml::Node::scalar);
+        let text = value.filter(|s| s.tag.is_none() && !(s.plain && other_type(&s.text)));
+        let name = text.map(|s| s.text.as_str());
+        name.filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .ok_or_else(|| {
+            format!("{GALAXY} needs {key} with lowercase letters, digits and underscores")
+        })
+    };
+    Ok(format!("{}.{}", part("namespace")?, part("name")?))
+}
+
+const GALAXY: &str = "galaxy.yml";
+
+/// Whether YAML reads this word without quotes as a Boolean or as null.
+fn other_type(word: &str) -> bool {
+    matches!(
+        word,
+        "yes" | "no" | "true" | "false" | "on" | "off" | "null"
+    )
+}
+
+/// The collection and the rest of a full name such as `fresh.site.paint`.
+/// Ansible takes no other name for one of a role in a collection.
+pub(crate) fn full_name(name: &str) -> Option<(&str, &str)> {
+    let word = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if name.split('.').count() < 3 || !name.split('.').all(word) {
+        return None;
+    }
+    let (at, _) = name.match_indices('.').nth(1)?;
+    Some((&name[..at], &name[at + 1..]))
+}
+
+/// The collections of the project and its root, if the caller names any.
+fn collections() -> Option<(PathBuf, Option<PathBuf>, Vec<Collection>)> {
+    ROOT.with_borrow(|root| {
+        let root = root.as_ref().filter(|r| !r.roles.collections.is_empty())?;
+        Some((
+            root.dir.clone(),
+            root.command_root.clone(),
+            root.roles.collections.clone(),
+        ))
+    })
+}
+
+/// The innermost of the collections `all` whose directory `below` holds
+/// `place`, a path without links.
+fn innermost(all: &[Collection], root: &Path, place: &Path, below: &str) -> Option<Collection> {
+    let holds = |c: &&Collection| place.starts_with(root.join(&c.dir).join(below));
+    let found = all.iter().filter(holds);
+    found.max_by_key(|c| c.dir.components().count()).cloned()
+}
+
+fn real(path: &Path) -> Option<PathBuf> {
+    let path = match path.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => path,
+    };
+    canonicalize(path).ok()
+}
+
+/// The collection that holds the role in `dir`, a path without links. A dot
+/// in a name separates directories there, so no name of a collection can mean
+/// a directory with one, such as `author.nginx`. Ansible finds it only as an
+/// ordinary role.
+fn role_collection(all: &[Collection], root: &Path, dir: &Path) -> Option<Collection> {
+    let found = innermost(all, root, dir, "roles")?;
+    let below = dir.strip_prefix(root.join(&found.dir).join("roles")).ok()?;
+    let mut parts = below.iter();
+    (!parts.any(|part| part.to_string_lossy().contains('.'))).then_some(found)
+}
+
+/// The collections in which a caller finds roles and modules by a short name:
+/// the one of the calling role, whose nearest directory for roles is
+/// `nearby[0]`, and then the one around the playbook in `book`, or around an
+/// entry without a playbook.
+fn collections_of(nearby: &[PathBuf], book: Option<&Path>) -> Vec<Collection> {
+    let Some((root, _, all)) = collections() else {
+        return Vec::new();
+    };
+    let caller = nearby.first().and_then(|dir| dir.parent());
+    let role = caller.and_then(real);
+    let role = role.and_then(|place| role_collection(&all, &root, &place));
+    let entry = book.or(caller).and_then(real);
+    let entry = entry.and_then(|place| innermost(&all, &root, &place, ""));
+    let entry = entry.filter(|e| role.as_ref().is_none_or(|r| r.name != e.name));
+    role.into_iter().chain(entry).collect()
+}
+
+/// The name of the collection around the playbook in `book`, which Ansible
+/// keeps for the plays after an import of the playbook.
+pub(crate) fn collection_of_book(book: &Path) -> Option<String> {
+    let (root, _, all) = collections()?;
+    innermost(&all, &root, &real(book)?, "").map(|c| c.name)
+}
+
+/// The name of the collection of the project whose role is in `dir`.
+pub(crate) fn collection_of(dir: &Path) -> Option<String> {
+    let (root, _, all) = collections()?;
+    role_collection(&all, &root, &canonicalize(dir).ok()?).map(|c| c.name)
+}
+
+/// Whether the caller of the tool gave a collection with this name.
+pub(crate) fn is_collection(name: &str) -> bool {
+    collections().is_some_and(|(_, _, all)| all.iter().any(|c| c.name == name))
+}
+
+/// The role `name` in a collection of the project: by its full name, or by a
+/// short one in the collections of the caller. A collection without the role
+/// lets the search go on.
+pub(crate) fn collection_role(
+    name: &str,
+    nearby: &[PathBuf],
+    book: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
+    let Some((root, base, all)) = collections() else {
+        return Ok(None);
+    };
+    let (found, rest) = match full_name(name) {
+        Some((collection, rest)) => {
+            let found = all.into_iter().filter(|c| c.name == collection);
+            (found.collect(), rest)
+        }
+        None => (collections_of(nearby, book), name),
+    };
+    let rest = rest.replace('.', "/");
+    if rest.split('/').any(str::is_empty) {
+        return Ok(None);
+    }
+    let place = |dir| shown_below(base.as_deref(), dir);
+    for collection in found {
+        let role = collection.dir.join("roles").join(&rest);
+        if plain_dir(&root, &role)? {
+            return Ok(Some(place(role)));
+        }
+    }
+    Ok(None)
+}
+
+/// The collection of the caller that has a module or an action of its own
+/// with this short name, which Ansible would run, or that sends the name to
+/// another one.
+pub(crate) fn collection_module(
+    name: &str,
+    nearby: &[PathBuf],
+    book: Option<&Path>,
+) -> io::Result<Option<String>> {
+    let (root, base, _) = collections().unwrap_or_default();
+    for collection in collections_of(nearby, book) {
+        for kind in ["modules", "action"] {
+            let dir = collection.dir.join("plugins").join(kind);
+            if !plain_dir(&root, &dir)? {
+                continue;
+            }
+            for entry in fs::read_dir(root.join(dir))? {
+                let file = PathBuf::from(entry?.file_name());
+                if file.file_stem().is_some_and(|stem| stem == name) {
+                    return Ok(Some(collection.name));
+                }
+            }
+        }
+        if routes(&root, base.as_deref(), &collection.dir, name)? {
+            return Ok(Some(collection.name));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the collection in `dir` sends a module with this short name to
+/// another one.
+fn routes(root: &Path, base: Option<&Path>, dir: &Path, name: &str) -> io::Result<bool> {
+    let meta = dir.join("meta");
+    if !plain_dir(root, &meta)? {
+        return Ok(false);
+    }
+    let file = meta.join("runtime.yml");
+    match root.join(&file).symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(about) if about.is_file() => {}
+        Ok(_) => return Err(io::Error::other("meta/runtime.yml is no regular file")),
+    }
+    let text = text(&shown_below(base, file))?;
+    let about = crate::yaml::parse(&text)
+        .map_err(|e| io::Error::other(format!("meta/runtime.yml, line {}", e.line)))?;
+    let routing = about.get("plugin_routing");
+    Ok(["modules", "action"].iter().any(|kind| {
+        let names = routing.and_then(|r| r.get(kind));
+        names.is_some_and(|names| names.get(name).is_some())
+    }))
 }
 
 /// A missing role lets the next directory try. An unsafe or unreadable
@@ -174,7 +465,12 @@ fn plain_dir(base: &Path, path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn explicit_roles() -> bool {
-    ROOT.with_borrow(|root| root.as_ref().is_some_and(|r| !r.roles.0.is_empty()))
+    ROOT.with_borrow(|root| root.as_ref().is_some_and(|r| !r.roles.dirs.is_empty()))
+}
+
+/// Whether the same name can mean different roles for different callers.
+pub(crate) fn roles_by_caller() -> bool {
+    explicit_roles() || collections().is_some()
 }
 
 /// With explicit directories, a nested role keeps the search path of its
@@ -198,10 +494,8 @@ pub(crate) fn named_role(
     let local = book
         .map(|dir| dir.join("roles"))
         .or_else(|| nearby.first().cloned());
-    let configured = roles.0.into_iter().map(|dir| match &base {
-        Some(base) => base.join(dir),
-        None => dir,
-    });
+    let configured = roles.dirs.into_iter();
+    let configured = configured.map(|dir| shown_below(base.as_deref(), dir));
     for dir in local
         .into_iter()
         .chain(configured)

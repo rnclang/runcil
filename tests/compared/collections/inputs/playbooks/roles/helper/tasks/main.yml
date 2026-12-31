@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/wrong"
+    mode: "0600"
+    content: "beside {{ role_name }} {{ ansible_role_name }}"

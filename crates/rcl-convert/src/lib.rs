@@ -181,10 +181,11 @@ impl Conversion {
 ///
 /// An input is outside the root, cannot be read, or cannot be converted.
 pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conversion, Error> {
-    convert_with_roles(root, paths, limits, &[])
+    convert_with_roles(root, paths, limits, &[], &[])
 }
 
-/// Like [`convert_in`], with explicit role search directories.
+/// Like [`convert_in`], with explicit role search directories and the
+/// collections of the project.
 ///
 /// # Errors
 ///
@@ -194,6 +195,7 @@ pub fn convert_with_roles(
     paths: &[PathBuf],
     limits: Limits,
     role_dirs: &[PathBuf],
+    collections: &[PathBuf],
 ) -> Result<Conversion, Error> {
     let dir = root
         .canonicalize()
@@ -204,7 +206,8 @@ pub fn convert_with_roles(
             root.display()
         )));
     }
-    let roles = RoleDirs::new(&dir, role_dirs).map_err(|e| Error::new(e.to_string()))?;
+    let roles = RoleDirs::new(&dir, role_dirs, collections, limits.file)
+        .map_err(|e| Error::new(e.to_string()))?;
     let (result, reads) = disk::below(&dir, Some(root), &roles, limits, || {
         for path in paths {
             if !disk::inside(path) {
@@ -723,6 +726,19 @@ fn imports(node: &yaml::Node) -> bool {
     node.get("import_playbook").is_some()
 }
 
+/// Why a playbook cannot be imported from another collection, or from none.
+/// Ansible has one collection for all short names of a run. An import of a
+/// playbook in a collection changes it for the plays that follow.
+pub(crate) fn other_collection(from: &Path, path: &Path, name: &str) -> Option<String> {
+    let own = path.parent().unwrap_or(Path::new(""));
+    let [here, there] = [from, own].map(disk::collection_of_book);
+    (here != there).then(|| {
+        format!(
+            "the playbook {name} and this one are not in the same collection, and Ansible looks for the short names of all plays in one of them: run the two playbooks one after the other"
+        )
+    })
+}
+
 /// Converts the playbook that `node` imports into scenarios of its own.
 fn import(
     project: &Project,
@@ -748,6 +764,8 @@ fn import(
         line.text = format!("the playbook {name} is not next to this one");
     } else if open.contains(&roles::key(&path)) {
         line.text = format!("the playbook {name} imports itself");
+    } else if let Some(reason) = other_collection(dir, &path, name) {
+        line.text = reason;
     } else {
         line.kind = Kind::Note;
         line.text = format!(

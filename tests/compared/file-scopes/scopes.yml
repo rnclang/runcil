@@ -1,0 +1,25 @@
+# Where Ansible looks for the files and the defaults of a role first.
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  # vars/one.yml comes before one.yml beside the playbook.
+  vars_files: [one.yml, vars/two.yml]
+  vars:
+    nobody: []
+    names: [a, b, c]
+  roles:
+    # The second call names another file of the role.
+    - {role: names, file: x}
+    - {role: names, file: y}
+    # No such file, and no task asks for it.
+    - {role: names, file: z, use: false}
+    - caller
+  tasks:
+    - copy:
+        dest: "{{ out }}/vars"
+        mode: "0644"
+        content: "{{ one }} {{ two }}"
+    - copy:
+        dest: "{{ out }}/index"
+        mode: "0644"
+        content: "{{ nobody[-1] | default('none') }} {{ names[-1] | default('none') }} {{ names[-3] | default('none') }} {{ names[-4] | default('none') }} {{ names[3] | default('none') }}"

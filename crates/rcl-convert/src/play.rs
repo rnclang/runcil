@@ -194,6 +194,11 @@ pub struct State {
     pub(crate) tags: HashMap<String, String>,
     /// The task that is converted has the tag `never`.
     on_request: bool,
+    /// A module that the file invokes can fail after it has notified handlers
+    /// that are lost with it.
+    pub(crate) loses: bool,
+    /// The same for handlers that go to the caller of this file.
+    pub(crate) passes: bool,
     /// A step of the file, or of a module that it invokes, has a tag of its
     /// own, and one has `never`.
     pub(crate) tagged: bool,
@@ -327,6 +332,9 @@ struct Lazy {
     reads: Vec<(String, String)>,
 }
 
+/// A limit for a list whose size nothing can show. No list is that long.
+const NO_LIMIT: &str = "1000000000";
+
 /// The binding of a repeated step and a limit that no list of this size
 /// can reach, even when every item fails.
 struct Repetition {
@@ -362,6 +370,9 @@ pub(crate) struct Inherit {
     pub last: bool,
     /// A block or a file of tasks around the task has a condition.
     pub conditional: bool,
+    /// A block around the task has `rescue`, so the play goes on after a
+    /// failure.
+    pub rescued: bool,
     /// `no_log`: nothing shows what the task gets and gives.
     pub hidden: bool,
     pub env: Vec<(String, Arg)>,
@@ -395,6 +406,55 @@ impl Inherit {
     pub fn on_request(&self) -> bool {
         self.tags.iter().any(|t| t == "never")
     }
+}
+
+/// Whether a step can fail after another one has notified a handler. The
+/// scope of the handlers fails with it, and they stay pending. `given`: the
+/// handlers that a module gives to its caller count too. They are lost if the
+/// scope of these steps runs them itself.
+pub(crate) fn fails_later(items: &[Item], given: bool) -> bool {
+    fn walk(items: &[Item], given: bool, notified: &mut bool, fatal: bool) -> bool {
+        let mut lost = false;
+        for item in items {
+            match item {
+                Item::Step(step) => {
+                    lost |= fatal && *notified && step.head != "message";
+                    let gives = given && step.get(crate::flush::DEFER).is_some();
+                    *notified |= gives || step.get("notify").is_some();
+                }
+                Item::Group(group) => {
+                    // A failure that the group tolerates ends no scope.
+                    let always = |p: &Prop| matches!(&p.value, Value::Expr(v) if v == "true");
+                    let tolerates = group.props.iter().any(|p| match &p.value {
+                        Value::Block(list) if p.key == "policy" => {
+                            list.iter().any(|p| p.key == "allowFail" && always(p))
+                        }
+                        _ => p.key == "policy.allowFail" && always(p),
+                    });
+                    // The handlers of a group run at its end.
+                    let own = !group.handlers.is_empty() || group.runs;
+                    let mut inside = *notified;
+                    lost |= walk(&group.steps, given, &mut inside, fatal && !tolerates);
+                    lost |= walk(&group.on_failure, given, &mut inside, fatal);
+                    lost |= walk(&group.always, given, &mut inside, fatal);
+                    if !own {
+                        *notified = inside;
+                    }
+                }
+                _ => {}
+            }
+        }
+        lost
+    }
+    walk(items, given, &mut false, true)
+}
+
+/// Whether a group that runs handlers itself, as `flush_handlers` makes it,
+/// can fail after a notification.
+fn loses_handlers(item: &Item) -> bool {
+    matches!(item, Item::Group(group)
+        if (!group.handlers.is_empty() || group.runs) && fails_later(&group.steps, true)
+            || group.steps.iter().any(loses_handlers))
 }
 
 /// The loop keywords that bind an item during conversion.
@@ -814,6 +874,11 @@ pub struct Play<'a> {
     pub(crate) kept: Vec<String>,
     /// The names in the modules that it invokes that are results of tasks.
     pub(crate) results: HashSet<String>,
+    /// See [`crate::roles::Chosen`].
+    pub(crate) chosen: Vec<crate::roles::Chosen>,
+    /// A source file stands beside the tasks of a role, so the roles that
+    /// call it matter.
+    pub(crate) by_caller: bool,
     /// The names that it reads as facts because nothing defines them here,
     /// also those of the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
@@ -840,7 +905,7 @@ impl<'a> Play<'a> {
             closing: Vec::new(),
             texts: false,
             // Named dependencies can differ between calling playbooks.
-            scoped_source: crate::disk::explicit_roles(),
+            scoped_source: crate::disk::roles_by_caller(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -868,6 +933,8 @@ impl<'a> Play<'a> {
             kept: Vec::new(),
             results: HashSet::new(),
             sealed: Vec::new(),
+            chosen: Vec::new(),
+            by_caller: false,
             observed: BTreeSet::new(),
         }
     }
@@ -1829,6 +1896,7 @@ impl<'a> Play<'a> {
         if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
             return Err(format!("the task has two loops, {first} and {second}"));
         }
+        self.not_hidden(module)?;
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();
@@ -1844,8 +1912,28 @@ impl<'a> Play<'a> {
         self.keywords(node, &mut inh)?;
         let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
-            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
+            && let Some(mut tasks) =
+                self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
+            let looped = |t: &Node| LOOPS.iter().any(|k| t.get(k).is_some());
+            if (inh.ignore_errors.is_some() || inh.rescued)
+                && node.get("notify").is_some()
+                && looped(node)
+                && !tasks.iter().any(looped)
+                && tasks.len() > 1
+            {
+                return Err("a file loop that notifies and whose failure does not end the play is not converted: Ansible notifies nothing if an item fails, and each file has its own step here".into());
+            }
+            // The item can stand in the name of each of these tasks, also
+            // through a variable, and a title is public.
+            let named = node.get("name").and_then(Node::text);
+            if inh.hidden && looped(node) && named.is_some_and(|name| name.contains("{{")) {
+                for task in &mut tasks {
+                    if let crate::yaml::Kind::Map(entries) = &mut task.kind {
+                        entries.retain(|(key, _)| key.text() != Some("name"));
+                    }
+                }
+            }
             let register = node.get("register").and_then(Node::text).filter(|_| {
                 binding.is_some()
                     && tasks
@@ -1910,7 +1998,22 @@ impl<'a> Play<'a> {
             when.push(own);
         }
         let when = joined_and(&when);
-        let title = node.get("name").map(|n| self.title(n)).transpose()?;
+        let mut title = node.get("name").map(|n| self.title(n)).transpose()?;
+        // A title is public, and no_log protects the item of the loop.
+        if inh.hidden
+            && let Some(text) = &title
+            && let Some((_, item)) = &self.st.item
+        {
+            let position = item.position.as_ref().map(|p| p.value.as_str());
+            let mut words = Vec::new();
+            names_in(text, &mut words);
+            if words
+                .iter()
+                .any(|w| *w == item.ident || Some(w.as_str()) == position)
+            {
+                title = None;
+            }
+        }
         if modules::is_include(short) {
             let items = self.include(
                 node,
@@ -2261,8 +2364,13 @@ impl<'a> Play<'a> {
         };
         self.st.used.remove(&binding.ident);
         self.st.item = Some((name.to_owned(), binding));
+        // The limit is public, so it cannot be the size of a protected list.
+        let mut words = Vec::new();
+        names_in(&code, &mut words);
+        let hidden = |w: &String| self.st.protected.contains(w) || self.st.private.contains(w);
         let limit = match size {
             Some(n) => (n + 1).to_string(),
+            None if list.secret || words.iter().any(hidden) => NO_LIMIT.to_owned(),
             None => format!("len({code}) + 1"),
         };
         Ok(Repetition {
@@ -2328,12 +2436,6 @@ impl<'a> Play<'a> {
         if grouped && node.get("register").is_some() && ops.iter().any(|op| op.process) {
             return Err(
                 "register of a loop with a command and additional steps is not converted".into(),
-            );
-        }
-        if grouped && inh.hidden {
-            return Err(
-                "no_log of a loop that needs more than one step for an item is not converted"
-                    .into(),
             );
         }
         let mut notify = match node.get("notify") {
@@ -2478,7 +2580,9 @@ impl<'a> Play<'a> {
         };
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
-        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
+        // A command that the converter writes for a module can say it itself.
+        let usual = last.and_then(|op| op.changed.as_deref()) != Some("false");
+        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(usual));
         let changed_when = match node.get("changed_when") {
             Some(c) => Some(self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?),
             None => None,
@@ -2571,6 +2675,7 @@ impl<'a> Play<'a> {
                 looks,
                 required: _,
                 policy: own_policy,
+                unplanned,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -2581,11 +2686,15 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
-            let preview = (register.is_some() || finish_loop)
+            if unplanned && changed_when.as_ref().is_some_and(|c| c != "false") {
+                return Err("changed_when of a metadata refresh is not converted: a preview leaves the step out, and in Ansible the task counts as changed there".into());
+            }
+            let silent = (register.is_some() || finish_loop)
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()
                 && step.get("creates").is_none()
-                && step.get("removes").is_none()
+                && step.get("removes").is_none();
+            let preview = (silent || unplanned)
                 && when.constant() != Some(false)
                 && !when.holds("not run.dryRun");
             let original = preview.then(|| when.at(level::NOT));
@@ -2738,9 +2847,13 @@ impl<'a> Play<'a> {
                     Absent::Never
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                if !usual {
+                    task.never_changes(node);
+                }
                 task.others = std::mem::take(&mut others);
                 task.looked.clone_from(&looked);
                 task.command_preview = original;
+                task.unplanned = unplanned;
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -2795,9 +2908,17 @@ impl<'a> Play<'a> {
                 self.st.registered.insert(alias.clone(), task);
                 let mut binding = Binding::new(alias.clone(), Ty::Result(typed::Kind::Loop));
                 binding.fact = true;
+                // A skipped group has not succeeded, and a tolerated failure
+                // of an item does not make it fail.
+                if when.constant() != Some(true) || tolerated {
+                    binding.absent = Absent::Skipped("-1");
+                }
                 self.bind(name, binding);
                 if self.st.fed {
                     self.st.protected.insert(alias.clone());
+                }
+                if inh.hidden {
+                    self.st.private.insert(alias.clone());
                 }
             }
             items = vec![Item::Group(Group {
@@ -3212,7 +3333,14 @@ impl<'a> Play<'a> {
                 inner.tags.clear();
             }
             let gaps = self.st.gaps;
+            inner.rescued |= part == 0 && rescue.is_some();
+            let loses = std::mem::take(&mut self.st.loses);
             let items = self.tasks(list, part_end, &inner);
+            if part == 0 && rescue.is_some() && (self.st.loses || items.iter().any(loses_handlers))
+            {
+                self.note(node.line, "if a task fails in a role of the block, or before a flush_handlers of the block, the handlers that were notified there before do not run, and Ansible runs them at the end of the play: the end of the run lists them as pending".into());
+            }
+            self.st.loses |= loses;
             match part {
                 0 => {
                     group.steps = items;

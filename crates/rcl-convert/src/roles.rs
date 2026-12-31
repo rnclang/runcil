@@ -40,6 +40,8 @@ const PROJECT: &str =
 #[derive(Default)]
 struct Shared {
     out: Conversion,
+    /// The directory of the entry playbook, if its imports join it.
+    entry: Option<PathBuf>,
     /// The files of the input in the order in which they were read.
     inputs: Vec<String>,
     /// The templates and the files of `@embed` by their paths, also
@@ -137,6 +139,19 @@ impl Project {
     /// Another playbook begins, which gets nothing from the one before.
     pub(crate) fn begins(&self) {
         self.shared.borrow_mut().facts = crate::plays::Facts::default();
+    }
+
+    /// Notes the directory of the entry playbook, whose plays and those of
+    /// its imports become one scenario.
+    pub(crate) fn enters(&self, dir: &Path) {
+        self.shared.borrow_mut().entry = Some(key(dir));
+    }
+
+    /// Whether the directory of a playbook is another one than that of the
+    /// entry playbook.
+    pub(crate) fn is_elsewhere(&self, dir: &Path) -> bool {
+        let entry = self.shared.borrow().entry.clone();
+        entry.is_some_and(|entry| entry != key(dir))
     }
 
     /// Notes where the next play runs.
@@ -699,6 +714,10 @@ pub struct Module {
     pub(crate) calls: Vec<Call>,
     /// The defaults of roles in it that its caller cannot replace.
     pub(crate) kept: Vec<String>,
+    /// It has a source file that another calling role could replace.
+    by_caller: bool,
+    /// The variables that choose one of its source files.
+    pub(crate) chosen: Vec<Chosen>,
     /// The names that it reads as facts, with the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
     /// The defaults that became secrets for the caller for which it was
@@ -712,6 +731,11 @@ pub struct Module {
     pub tagged: bool,
     /// One has the tag `never`.
     pub never: bool,
+    /// It can fail after it has notified handlers that are lost then.
+    pub(crate) loses: bool,
+    /// It can fail after a module inside gave it handlers. They are lost if
+    /// the scope that would run them fails too.
+    pub(crate) passes: bool,
     /// It has `flush_handlers`, or invokes a module that has it.
     pub flushes: bool,
     /// It has notified handlers at its end, of its own or of a role inside, and
@@ -736,6 +760,30 @@ pub struct Hint {
     secret: bool,
 }
 
+/// A variable in the name of a source file.
+#[derive(Debug, Clone)]
+pub(crate) struct Chosen {
+    pub(crate) name: String,
+    /// The values for which the module has a file.
+    pub(crate) known: Vec<String>,
+    /// The name of the file as the task writes it.
+    pub(crate) text: String,
+    /// Where the task looks for it.
+    pub(crate) folder: &'static str,
+    pub(crate) dirs: Vec<PathBuf>,
+}
+
+impl Chosen {
+    /// Whether the role has a file for `value` that the module does not have.
+    fn lacks(&self, value: &str) -> bool {
+        !self.known.iter().any(|known| known == value)
+            && crate::sources::filled(&self.text, &self.name, value).is_some_and(|file| {
+                let found = crate::sources::selected_source(&self.dirs, self.folder, &file, false);
+                !matches!(found, Ok(None))
+            })
+    }
+}
+
 /// Only a module that chose a source by the calling playbook or role
 /// needs to be converted again when that context changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -746,6 +794,9 @@ pub(crate) struct SourceScope {
     pub(crate) one_local_host: bool,
     /// A short name can designate different roles in different directories.
     pub(crate) role: Option<(String, PathBuf)>,
+    /// The directories of the roles that call this one, the nearest first.
+    /// Ansible looks for the files of a task there too.
+    pub(crate) callers: Vec<PathBuf>,
 }
 
 impl SourceScope {
@@ -754,11 +805,20 @@ impl SourceScope {
             book: self.book.clone(),
             one_local_host: self.one_local_host,
             role: Some((name.to_owned(), dir.to_owned())),
+            callers: (self.role.iter().map(|(_, dir)| dir))
+                .chain(&self.callers)
+                .cloned()
+                .collect(),
         }
     }
 
     fn accepts(&self, module: &Module) -> bool {
-        module.sources.as_ref().is_none_or(|bound| bound == self)
+        module.sources.as_ref().is_none_or(|bound| {
+            bound.book == self.book
+                && bound.one_local_host == self.one_local_host
+                && bound.role == self.role
+                && (!module.by_caller || bound.callers == self.callers)
+        })
     }
 }
 
@@ -800,8 +860,69 @@ fn task_dirs(dir: &Path) -> [PathBuf; 2] {
     [dir.join("tasks"), dir.to_owned()]
 }
 
+/// The files that `src` can name below the directory of the playbook, where an
+/// expression such as a loop item gives a part of the name.
+fn named_below(book: &Path, src: &str) -> Vec<PathBuf> {
+    let anchor = src.strip_prefix("{{").and_then(|s| s.split_once("}}/"));
+    let Some(rest) = anchor.filter(|(name, _)| name.trim() == "playbook_dir") else {
+        return Vec::new();
+    };
+    // Only the directory that the text names, and not the whole project.
+    let Some((literal, _)) = rest.1.split_once("{{") else {
+        return Vec::new();
+    };
+    let name = &rest.1[literal.rfind('/').map_or(0, |at| at + 1)..];
+    let dir = match literal.rsplit_once('/') {
+        Some((dir, _)) => book.join(dir),
+        None => book.to_owned(),
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        dir
+    };
+    if !disk::inside_project(&dir, book) {
+        return Vec::new();
+    }
+    let mut files = if name.split("}}").skip(1).any(|part| part.contains('/')) {
+        files_below(&dir)
+    } else {
+        // The rest of the name has no directory of its own, but the value of
+        // the expression can have one. Beside the playbook that would be the
+        // whole project.
+        let beside = !literal.contains('/');
+        let mut files = files_below_to(&dir, if beside { 1 } else { usize::MAX });
+        files.sort();
+        files
+    };
+    files.retain(|file| {
+        let below = file.strip_prefix(&dir).map(|f| f.to_string_lossy());
+        below.is_ok_and(|below| crate::sources::can_be(name, &below))
+    });
+    files
+}
+
 /// Adds the words of a role that can be names of variables.
-fn words_of_role(role: &Role, read: &mut HashSet<String>) {
+fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
+    // A template can also come from the directory of the playbook.
+    let mut texts = Vec::new();
+    for path in book.into_iter().flat_map(|_| role.task_files()) {
+        let tasks = disk::words(path).and_then(|text| crate::yaml::parse(&text).ok());
+        for src in tasks.iter().flat_map(template_names) {
+            if let Some(("playbook_dir", rest)) = crate::sources::anchored(&Arg::string(&src))
+                && let Some(file) = book.and_then(|dir| disk::local_file(dir, Path::new(rest)))
+            {
+                texts.extend(disk::words(file));
+            } else if let Some(dir) = book {
+                texts.extend(named_below(dir, &src).iter().filter_map(disk::words));
+            }
+        }
+    }
+    for text in texts {
+        let mut words = Vec::new();
+        names_in(&text, &mut words);
+        read.extend(words);
+    }
     // The other files of a role do not go through Jinja2.
     let parts = ["templates", "defaults", "vars", "meta"];
     let inputs = parts
@@ -1006,10 +1127,15 @@ pub(crate) fn find_role(
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let found = if plain && disk::explicit_roles() {
-        return disk::named_role(rel, dirs, book)
+    if plain
+        && let Some(found) = disk::collection_role(name, dirs, book)
             .map_err(|error| format!("the role {name}: {error}"))?
-            .ok_or_else(|| format!("the role {name} is missing from the role search directories"));
+    {
+        return Ok(found);
+    }
+    let explicit = plain && disk::explicit_roles();
+    let found = if explicit {
+        disk::named_role(rel, dirs, book).map_err(|error| format!("the role {name}: {error}"))?
     } else if plain {
         dirs.iter()
             .map(|dir| dir.join(rel))
@@ -1023,7 +1149,19 @@ pub(crate) fn find_role(
     } else {
         None
     };
-    found.ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
+    let found = found.ok_or_else(|| match explicit {
+        true => format!("the role {name} is missing from the role search directories"),
+        false => format!("the role {name} is not {place}: put it there and convert again"),
+    })?;
+    // Ansible runs it as a role without a collection, which finds other roles
+    // and has another name.
+    let around = book.and_then(disk::collection_of_book);
+    if let Some(collection) = disk::collection_of(&found).filter(|c| around.as_ref() != Some(c)) {
+        return Err(format!(
+            "the role {name} stands in the collection {collection}, and this call does not name it as one of its roles: use the full name, which starts with {collection}"
+        ));
+    }
+    Ok(found)
 }
 
 /// Where a role finds other roles.
@@ -1079,6 +1217,67 @@ pub(crate) fn name_of(project: &Project, dir: &Path, full: bool) -> String {
     }
 }
 
+/// The line and the reason why the metadata of a role changes what its short
+/// names mean: it names a given collection that is not that of the role.
+fn other_collections(role: &Role) -> Option<(usize, Reason)> {
+    let (_, meta) = role.meta.as_ref()?;
+    let list = meta.get("collections")?;
+    let names = list.items().unwrap_or_else(|| std::slice::from_ref(list));
+    let own = disk::collection_of(&role.dir);
+    let other = names.iter().filter_map(Node::text);
+    let mut other = other.filter(|name| disk::is_collection(name) && own.as_deref() != Some(name));
+    other.next().map(|other| {
+        let reason = format!(
+            "the role {} names the collection {other} in its metadata, and Ansible looks there for its short names too: use full names in the role, and leave the collection out of the metadata",
+            role.name
+        );
+        (list.line, reason)
+    })
+}
+
+/// The collection of the project that holds the role in `dir`, and the name of
+/// the role there: the last part of a full name, and a short name as it is.
+pub(crate) fn name_in_collection(called: &str, dir: &Path) -> Option<(String, String)> {
+    // A path names the directory of a role and no collection.
+    let collection = disk::collection_of(dir).filter(|_| !called.starts_with(".."))?;
+    let name = match disk::full_name(called) {
+        Some((_, rest)) => rest.rsplit('.').next().unwrap_or(rest),
+        None => called,
+    };
+    Some((collection, name.to_owned()))
+}
+
+impl Play<'_> {
+    /// `role_name`, or `ansible_role_name` if `full`, in the role of this file.
+    pub(crate) fn role_name(&self, full: bool) -> String {
+        let role = self.outer.sources.role.as_ref();
+        let role = role.and_then(|(called, dir)| name_in_collection(called, dir));
+        if let Some((collection, name)) = role {
+            return match full {
+                true => format!("{collection}.{name}"),
+                false => name,
+            };
+        }
+        name_of(self.project, &self.dir, full)
+    }
+
+    /// An error if a module of the collection around this file has the short
+    /// name `module`.
+    pub(crate) fn not_hidden(&self, module: &str) -> Result<(), Reason> {
+        if module.contains('.') {
+            return Ok(());
+        }
+        let book = self.outer.sources.book.as_deref();
+        match disk::collection_module(module, &self.role_dirs, book) {
+            Ok(None) => Ok(()),
+            Ok(Some(collection)) => Err(format!(
+                "the collection {collection} has a module {module} of its own, which Ansible runs here: write ansible.builtin.{module} for the other one"
+            )),
+            Err(error) => Err(format!("the plugins of the collection: {error}")),
+        }
+    }
+}
+
 /// Whether Ansible runs the role with this [`key`] every time that a play names
 /// it.
 fn duplicates(project: &Project, key: &Path) -> bool {
@@ -1100,14 +1299,21 @@ fn own_names(node: &Node) -> Vec<String> {
 
 /// The files below `dir`, in the order of their names.
 pub(crate) fn files_below(dir: &Path) -> Vec<PathBuf> {
+    files_below_to(dir, usize::MAX)
+}
+
+/// The files in `depth` levels of directories, of which `dir` is the first.
+fn files_below_to(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut todo = vec![dir.to_owned()];
-    while let Some(dir) = todo.pop() {
+    let mut todo = vec![(dir.to_owned(), depth)];
+    while let Some((dir, depth)) = todo.pop() {
         for entry in disk::read_dir(&dir).into_iter().flatten().flatten() {
             let path = dir.join(entry.file_name());
             // A link to a directory could lead back here.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                todo.push(path);
+                if depth > 1 {
+                    todo.push((path, depth - 1));
+                }
             } else if disk::is_file(&path) {
                 out.push(path);
             }
@@ -1258,6 +1464,16 @@ pub(crate) fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<
             "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta. Name an inventory by its file"
         )));
     };
+    if let Some((line, text)) = other_collections(&role)
+        && let Some((input, _)) = &role.meta
+    {
+        project.report(&mut vec![crate::Line {
+            file: input.path.to_string(),
+            line,
+            kind: crate::Kind::NotConverted,
+            text,
+        }]);
+    }
     Ok(module_of(project, &role, Outer::default(), out)
         .asks
         .clone())
@@ -1424,6 +1640,8 @@ fn close(
         let names = waiting.late().map_or(&p.late, |late| &late.names);
         late.extend(names.iter().cloned());
     }
+    let passes = p.st.passes || crate::play::fails_later(&file.steps, true);
+    let loses = p.st.loses || crate::play::fails_later(&file.steps, false) || passes && !gives;
     let offers = if handlers.is_some() && p.st.flushes && !gives {
         p.handlers
             .iter()
@@ -1454,11 +1672,15 @@ fn close(
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
         kept: std::mem::take(&mut p.kept),
+        by_caller: p.by_caller,
+        chosen: std::mem::take(&mut p.chosen),
         observed: std::mem::take(&mut p.observed),
         sealed: std::mem::take(&mut p.sealed),
         gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
         never: p.st.never,
+        loses,
+        passes,
         flushes: p.st.flushes,
         gives,
         offers,
@@ -2062,7 +2284,7 @@ impl Play<'_> {
         while let Some((call, dirs)) = todo.pop() {
             self.project.ahead(|| {
                 if let Some(role) = call.follow(self, &dirs, &mut seen) {
-                    words_of_role(&role, read);
+                    words_of_role(&role, self.outer.sources.book.as_deref(), read);
                     let next = roles_of(self.project, &role);
                     todo.extend(next.into_iter().map(|call| (call, dirs_of(&role.dir))));
                 }
@@ -2284,7 +2506,12 @@ impl Play<'_> {
         };
         let when = self.include_keywords(node, &mut inh)?;
         let role = self.role_dir(&name)?;
-        let given = (key(&role), shape(node));
+        let mut shape = shape(node);
+        // Ansible tells the roles of a collection apart by their names.
+        if let Some((_, name)) = name_in_collection(&name, &role) {
+            shape = format!("{name}:{shape}");
+        }
+        let given = (key(&role), shape);
         if self.st.ran.contains(&given) && !duplicates(self.project, &role) {
             self.note(
                 node.line,
@@ -2398,7 +2625,8 @@ impl Play<'_> {
         } else {
             self.project.module(&key)
         };
-        let module = match cached.filter(|m| self.outer.sources.in_role(name, dir).accepts(m)) {
+        let scope = self.outer.sources.in_role(name, dir);
+        let module = match cached.filter(|m| scope.accepts(m) && self.has_files_of(m)) {
             Some(m) => m,
             None => {
                 if !self.project.open(&key) {
@@ -2524,6 +2752,25 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// Whether `module` has a source file for each value that this call gives
+    /// to a variable in the name of one. It was made for another call.
+    fn has_files_of(&self, module: &Module) -> bool {
+        module.chosen.iter().all(|chosen| {
+            let name = &chosen.name;
+            let texts = match self.lookup(name) {
+                Some(Found::Value(v)) => v.literal_text().map(str::to_owned).into_iter().collect(),
+                Some(Found::Bound(b)) => b.known.map_or(b.given.texts, |text| vec![text]),
+                Some(Found::Hidden(_)) | None => {
+                    let hint = self.outer.hints.get(name);
+                    hint.map(|h| h.given.texts.clone()).unwrap_or_default()
+                }
+            };
+            let mut texts = texts.iter();
+            // The module stops for a value without a file, if it gets there.
+            texts.all(|text| text.contains('\0') || !chosen.lacks(text))
+        })
+    }
+
     fn make_role(
         &mut self,
         name: &str,
@@ -2534,11 +2781,14 @@ impl Play<'_> {
     ) -> Result<Rc<Module>, Reason> {
         let role = Role::load_from(self.project, name, dir, entry)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
+        if let Some((_, reason)) = other_collections(&role) {
+            return Err(reason);
+        }
         if entry.is_some() && role.validates_arguments() {
             return Err("tasks_from with role argument validation is not converted".into());
         }
         let mut read = HashSet::new();
-        words_of_role(&role, &mut read);
+        words_of_role(&role, self.outer.sources.book.as_deref(), &mut read);
         let mut below = HashSet::new();
         let names = roles_of(self.project, &role).into_iter();
         let names = names.map(|name| (name, dirs_of(dir))).collect();
@@ -2874,7 +3124,7 @@ impl Play<'_> {
         let module = match self
             .project
             .module(key)
-            .filter(|m| self.outer.sources.accepts(m))
+            .filter(|m| self.outer.sources.accepts(m) && self.has_files_of(m))
         {
             Some(m) => m,
             None => {
@@ -2977,6 +3227,7 @@ impl Play<'_> {
     /// Notes what the tasks of a module change.
     fn takes_changes(&mut self, module: &Module) {
         self.scoped_source |= module.sources.is_some();
+        self.by_caller |= module.by_caller;
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
         self.sets_since(&module.changes.setters);
@@ -3376,6 +3627,9 @@ impl Play<'_> {
             true => format!("the role {}", module.name),
             false => format!("the file of tasks {}", module.name),
         };
+        // The handlers of a role in rescue or always run at the end of it.
+        self.st.loses |= module.loses || module.passes && inh.hook;
+        self.st.passes |= module.passes;
         if module.flushes {
             self.st.flushes = true;
             if !self.st.notified.is_empty() {

@@ -158,6 +158,7 @@ without an error and 3 with one.
                            an inventory does
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 ",
@@ -202,6 +203,7 @@ unreadable file or an error of runcil.yaml, and 3 if the check failed.
                            with the profile linux or darwin, as check does
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 ",
@@ -223,6 +225,7 @@ one project root. No scenario, command or test runs.
                            with the profile linux or darwin
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 
@@ -252,6 +255,7 @@ invalid arguments or an unreadable file, and 3 for a source error.
   --offline                Never fetch a kit or a pack
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 ",
@@ -286,6 +290,7 @@ the one that --project-root names.
 
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 
@@ -380,6 +385,7 @@ and builds a program.
 
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 
@@ -407,6 +413,7 @@ is an argument file. A program that runs on the host takes it with
   --no-cache               Do not use the build cache
   --project-root dir       Limit file references to this directory
   --role-dir dir           Look for named Ansible roles here, relative to the project root (repeatable)
+  --collection dir         Find the roles of the Ansible collection in this project directory (repeatable)
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 
@@ -491,7 +498,7 @@ Both remove what a download left that was interrupted a day ago or earlier.
     ),
     (
         "convert",
-        "usage: runcil convert [--project-root dir] [--role-dir dir]... path... -o dir
+        "usage: runcil convert [--project-root dir] [--role-dir dir]... [--collection dir]... path... -o dir
 
 Converts Ansible playbooks, roles, files of tasks and inventories into Runcil
 source below dir, which it creates. A play becomes a scenario file: book.yml
@@ -510,6 +517,12 @@ After roles/ beside the playbook, convert tries these directories in order,
 then the calling role's siblings and the playbook directory. Include
 --role-dir roles to search the top-level roles/. Links and .. are invalid.
 Runcil does not read ansible.cfg.
+
+Give --collection for each directory of the project that holds a collection,
+also for the project itself: --collection . finds roles/paint for the role
+fresh.site.paint if galaxy.yml says namespace: fresh and name: site. A
+playbook and a role of the collection also find its roles by a short name.
+Runcil searches for no other collection and downloads none.
 
 A task that it cannot convert becomes a step fail with the text of the task
 as comments above it, and a line on standard error:

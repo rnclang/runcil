@@ -1,0 +1,13 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  roles:
+    - fresh.site.paint
+    - fresh.base.paint
+    # Beside the playbook, and it calls a role of the collection.
+    - local
+  tasks:
+    - include_role: {name: fresh.site.web.brush}
+    # The short name means the role of the collection, not the one beside.
+    - include_role: {name: helper}
+      vars: {caller: play}
