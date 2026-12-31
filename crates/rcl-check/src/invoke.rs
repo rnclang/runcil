@@ -618,7 +618,7 @@ impl<'a> Checker<'a> {
         let mut outputs_prop = None;
         let mut args = Vec::new();
         let mut bound: Vec<&str> = Vec::new();
-        let mut policies = Vec::new();
+        let mut policy_fields = Vec::new();
         let mut notify = Vec::new();
         let mut hooks = Vec::new();
         let mut forward = None;
@@ -635,12 +635,6 @@ impl<'a> Checker<'a> {
             Property::Fields { name, .. } if name.name == "outputs" => Some(name.span),
             _ => None,
         });
-        let mut tried = step::TryBinding {
-            ty: plain.clone(),
-            at: self.pos(output_key.unwrap_or(head)),
-            var: None,
-            shape: Shape::default(),
-        };
         let mut using_prop = None;
         let mut sensitive_prop = None;
         let mut defer_handlers = false;
@@ -696,15 +690,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Property::Fields { name, fields, .. } if name.name == "policy" => {
-                    // A module invocation has only `timeout` and `allowFail`
-                    // (language.md, section 13.12).
-                    // An operation of the prelude takes the policies of an
-                    // operation (language.md, section 13.16).
-                    let restricted = module.is_some() && prelude_name.is_none();
-                    match self.policies(fields, restricted, place, alias, &mut tried) {
-                        Some(checked) => policies.extend(checked),
-                        None => failed = true,
-                    }
+                    policy_fields.push(fields);
                 }
                 Property::Fields { name, fields, .. } if name.name == "outputs" => {
                     outputs_prop = Some(fields);
@@ -761,16 +747,6 @@ impl<'a> Checker<'a> {
             }
         }
         // `defaults` does not apply to the invocation of an imported module.
-        if module.is_none() || prelude_name.is_some() {
-            for entry in defaults.policies(&op.name) {
-                if !policies
-                    .iter()
-                    .any(|own: &rcl_plan::Policy| own.name == entry.policy.name)
-                {
-                    policies.push(self.apply(entry.clone(), alias));
-                }
-            }
-        }
         for arg in &op.args {
             if arg.required && !bound.contains(&arg.name.as_str()) {
                 self.error(
@@ -845,10 +821,37 @@ impl<'a> Checker<'a> {
         if module.as_ref().is_some_and(|m| m.sensitive_output) {
             shape.sensitive.insert("output".to_owned());
         }
-        if let Some(var) = tried.var {
-            self.set_shape(var, shape.clone());
+        // A policy can bind names over fields of result. Determine the
+        // levels of those fields from all arguments and the sensitive
+        // property before checking the source of a comprehension.
+        let mut tried = step::TryBinding {
+            ty: plain.clone(),
+            at: self.pos(output_key.unwrap_or(head)),
+            var: None,
+            shape: shape.clone(),
+        };
+        let mut policies = Vec::new();
+        for fields in policy_fields {
+            // A module invocation has only `timeout` and `allowFail`
+            // (language.md, section 13.12).
+            // An operation of the prelude takes the policies of an
+            // operation (language.md, section 13.16).
+            let restricted = module.is_some() && prelude_name.is_none();
+            match self.policies(fields, restricted, place, alias, &mut tried) {
+                Some(checked) => policies.extend(checked),
+                None => failed = true,
+            }
         }
-        tried.shape = shape.clone();
+        if module.is_none() || prelude_name.is_some() {
+            for entry in defaults.policies(&op.name) {
+                if !policies
+                    .iter()
+                    .any(|own: &rcl_plan::Policy| own.name == entry.policy.name)
+                {
+                    policies.push(self.apply(entry.clone(), alias));
+                }
+            }
+        }
         let mut output = None;
         let mut output_type: Option<Type> = None;
         if let Some(out) = output_prop {

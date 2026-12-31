@@ -133,6 +133,27 @@ output:
     reached: len(kept.iterations)
 EOF
 
+printf 'ready:private-row-marker\nother\n' >policy-input
+cat >private-policies.rcl <<'EOF'
+fs.read "policy-input" as configured:
+    policy:
+        changedWhen: len([row for row in lines(result.output) when startsWith(row, "ready:")]) == 1
+        failedWhen: len([row for row in lines(result.output)]) != 2
+    sensitive: true
+
+fs.list "files" as listed:
+    sensitive: true
+    policy.changedWhen: len([entry for entry in result.output when entry.kind == "file"]) == 1
+
+exec.read ["cat", "policy-input"] as rejected:
+    sensitive: ["stdout", "text"]
+    policy:
+        allowFail: true
+        failedWhen: len([len([word for word in split(row, ":")]) for row in lines(result.stdout)]) == 2
+
+output: {configured: configured.changed, listed: listed.changed, rejected: rejected.failed}
+EOF
+
 cat >policies.rcl <<'EOF'
 param skip: bool = false
 
@@ -242,6 +263,10 @@ expect() {
         build "$target" "$scenario" "$mode"
         rm -f marker
         start "$target" "$program" "$@" >out.txt 2>err.txt || { cat err.txt; exit 1; }
+        if [ "$scenario" = private-policies ] && grep -q 'private-row-marker' out.txt err.txt; then
+            echo "A policy showed the protected input"
+            exit 1
+        fi
         if [ "$(cat out.txt)" != "$want" ]; then
             echo "$program $*: got $(cat out.txt), want $want"
             cat err.txt
@@ -281,6 +306,7 @@ for target in $RUN; do
         '^ +web on 80$' -- --args-file ports.json
     expect "$target" outputs \
         '{"inputs":["abc","de","abc"],"pairs":["oneabc","twode","oneabc"],"length":3,"sizes":[3,2,3],"names":["absent","one"],"missing":[true,false,false],"count":1,"empty":[],"kept":["abc","de"],"reached":3}' --
+    expect "$target" private-policies '{"configured":true,"listed":true,"rejected":true}' 'RCL5005' --
     expect "$target" policies '{"attempts":2,"status":"success","changed":true,"checked":"failed"}' \
         'RCL5005' --
     expect "$target" policies '{"attempts":0,"status":"skipped","changed":false,"checked":"failed"}' -- --skip
