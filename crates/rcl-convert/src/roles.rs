@@ -3431,6 +3431,8 @@ impl Play<'_> {
                 && !defaults.is_empty()
                 && let Some(Found::Bound(b)) = self.lookup(name)
                 && !b.fact
+                // A value of group_vars or host_vars wins over every default.
+                && !self.st.local.contains(&b.ident)
                 && (!guarded && take.inherited || !self.can_miss(&b.ident))
                 && self.st.takes.iter().any(|t| {
                     // Equal defaults are one value.
@@ -3720,8 +3722,11 @@ impl Play<'_> {
                                 || take.give == Give::Omitted;
                             let mut takes = self.st.takes.iter();
                             let own = takes.any(|t| t.ident == b.ident && t.default.is_some());
+                            // A value of group_vars or host_vars is no default.
+                            let local = self.st.local.contains(&b.ident);
                             // `forward args` does the same for a role.
-                            let inherited = take.inherited && !module.role && !b.fact && own;
+                            let inherited =
+                                take.inherited && !module.role && !b.fact && own && !local;
                             if (inherited || self.can_miss(&b.ident)) && optional {
                                 if !fits(&take.ty, &b.ty) {
                                     return Err(format!(
@@ -3742,7 +3747,7 @@ impl Play<'_> {
                             // A parameter of this file with the same type.
                             let own = self.st.takes.iter().find(|t| t.ident == b.ident);
                             // `forward args` would leave out its default.
-                            let local = module.role && self.st.local.contains(&b.ident);
+                            let local = module.role && local;
                             let fits = own.filter(|_| !local).is_some_and(|o| {
                                 o.ident == take.ident
                                     && o.ty == take.ty
