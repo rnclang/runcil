@@ -1,0 +1,48 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Install a binary file
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ out }}/source"
+        dest: "{{ out }}/target"
+        owner: "{{ account }}"
+        group: "{{ team }}"
+        mode: "0640"
+      register: installed
+      notify: Report change
+    - name: Keep source permissions
+      copy:
+        remote_src: yes
+        src: "{{ out }}/source"
+        dest: "{{ out }}/preserved"
+        owner: "{{ account }}"
+        group: "{{ team }}"
+        mode: preserve
+      register: kept
+    - name: Copy only on first installation
+      copy:
+        remote_src: true
+        src: "{{ out }}/source"
+        dest: "{{ out }}/initial"
+        force: false
+        mode: "0600"
+      register: initial
+    - name: Check skipped tasks
+      copy:
+        remote_src: true
+        src: "{{ out }}/absent"
+        dest: "{{ out }}/disabled"
+        force: false
+        mode: "0600"
+      when: false
+      register: disabled
+    - fail:
+        msg: Wrong result for a conditional copy
+      when: not disabled is skipped or initial is skipped or kept is skipped or installed is skipped
+    - debug:
+        msg: "replaced={{ installed.changed }} preserved={{ kept.changed }} initial={{ initial.changed }}"
+  handlers:
+    - name: Report change
+      debug:
+        msg: "installed a new version"

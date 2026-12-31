@@ -2428,6 +2428,7 @@ impl<'a> Play<'a> {
         // has something to do. Ansible judges the task in any case.
         let looked = match &ops[..] {
             [first, _] if first.looks => first.step.alias.clone(),
+            [first, .., last] if first.required && last.when.is_some() => first.step.alias.clone(),
             _ => None,
         };
         let judged = |c: &Typed| c.constant() != Some(false);
