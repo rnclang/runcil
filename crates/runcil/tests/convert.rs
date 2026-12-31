@@ -10133,6 +10133,87 @@ fn apt_sources_keep_the_keyring_order_scope_and_permissions() {
 }
 
 #[test]
+fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
+    let vars = "{user: bob, both: main contrib, one: contrib, many: 'amd64,i386', cpu: amd64, version: '7.0', keys: /etc/apt/keyrings, up: a/../b, list: ../other, flat: ./, none_here: '', secure: s}";
+    let key = "signed-by=/etc/apt/keyrings/demo.gpg";
+    for (i, (options, address, file, fits)) in [
+        (key, "https://host/{{ version }} stable main {{ one }}", "demo-{{ version }}", true),
+        (key, "https://host/{{ ansible_facts.hostname }} {{ ansible_facts.distribution_release }} main", "demo", true),
+        ("arch={{ cpu }} signed-by={{ keys }}/demo.gpg", "https://host stable main", "demo", true),
+        (key, "https://host {{ flat }}", "demo", true),
+        (key, "https://{{ user }}:secret@host/apt stable main", "demo", false),
+        (key, "https://{{ ansible_facts.hostname }}@host/apt stable main", "demo", false),
+        (key, "https://host/{{ user }}/x?y=1 stable main", "demo", false),
+        // One value can hold two components, or none at the end.
+        (key, "https://host stable {{ both }}", "demo", true),
+        (key, "https://host stable main {{ none_here }}", "demo", true),
+        (key, "http{{ secure }}://host/x stable main", "demo", true),
+        // A condition of the task can leave an empty value out.
+        (key, "https://{{ none_here }}/x stable main", "demo", true),
+        (key, "https://host {{ none_here }} main", "demo", true),
+        ("signed-by=/k/{{ none_here }}.gpg", "https://host stable main", "demo{{ none_here }}", true),
+        (key, "https://{{ user }}:{{ none_here }}@host stable main", "demo", false),
+        (key, "https://host {{ both }} main", "demo", false),
+        (key, "https://host {{ flat }} main", "demo", false),
+        ("arch={{ many }} signed-by=/keys/a.gpg", "https://host stable main", "demo", false),
+        ("arch={{ ansible_facts.architecture }},i386 signed-by=/keys/a.gpg", "https://host stable main", "demo", false),
+        ("signed-by=/keys/{{ up }}/a.gpg", "https://host stable main", "demo", false),
+        (key, "https://host stable main", "{{ list }}", false),
+        // Only the run knows these, but no value repairs the text around.
+        (key, "ftp://{{ ansible_facts.hostname }}/x stable main", "demo", false),
+        ("signed-by=/k/{{ ansible_facts.hostname }}.pgp", "https://host stable main", "demo", false),
+        ("signed-by=k/{{ ansible_facts.hostname }}.gpg", "https://host stable main", "demo", false),
+        ("signed-by=/k/{{ ansible_facts.hostname }}.gpg", "https://host:{{ ansible_facts.hostname }}/x stable main", "demo", true),
+        ("signed-by={{ ansible_facts.hostname }}/a.gpg", "{{ ansible_facts.hostname }}/debian stable main", "a{{ ansible_facts.hostname }}", true),
+        // One of the values fits.
+        (key, "https://host {{ 'stable' if ansible_facts.hostname == 'a' else '' }} main", "demo", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: true\n  vars: {vars}\n  tasks:\n    - apt_repository: {{repo: \"deb [{options}] {address}\", filename: \"{file}\"}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("apt-line-values-{i}"), &play);
+        assert_eq!(code, i32::from(!fits), "{play}\n{scenario}\n{report}");
+        assert_eq!(report.contains("not converted:"), !fits, "{report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if fits { 0 } else { 3 }, "{play}\n{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_apt_source_line_can_have_defaults_that_the_caller_replaces() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("apt-line-defaults-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  roles:\n    - {role: src, src_url: 'https://host/x', src_rel: stable, src_file: demo}\n",
+        ),
+        (
+            "roles/src/defaults/main.yml",
+            "src_url: ''\nsrc_rel: ''\nsrc_file: ''\n",
+        ),
+        (
+            "roles/src/tasks/main.yml",
+            "- apt_repository:\n    repo: 'deb [signed-by=/k/a.gpg] {{ src_url }} {{ src_rel }} main'\n    filename: '{{ src_file }}'\n    update_cache: false\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn apt_sources_do_not_discard_unsupported_options_or_change_trust() {
     let signed = "signed-by=/etc/apt/keyrings/demo.gpg";
     for (i, (options, address, args, task)) in [
