@@ -11398,6 +11398,105 @@ fn preserved_permissions_need_an_ordinary_local_source() {
 }
 
 #[test]
+fn a_directory_shadows_a_later_copy_or_template_source() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (i, (kind, module, anchored)) in [
+        ("files", "copy", false),
+        ("templates", "template", false),
+        ("files", "copy", true),
+        ("templates", "template", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dir.join(i.to_string());
+        let (base, name, job) = if anchored {
+            let role = root.join("roles/agent");
+            fs::create_dir_all(role.join("tasks")).unwrap();
+            fs::write(
+                root.join("entry.yml"),
+                "- hosts: localhost\n  gather_facts: false\n  roles: [agent]\n",
+            )
+            .unwrap();
+            (role, "agent/tool", "roles/agent/tasks/main.yml")
+        } else {
+            (root.clone(), "tool", "entry.yml")
+        };
+        let preferred = base.join(kind).join(name);
+        let later = base.join(name);
+        fs::create_dir_all(&preferred).unwrap();
+        fs::create_dir_all(later.parent().unwrap()).unwrap();
+        fs::write(preferred.join("nested"), "nested payload").unwrap();
+        fs::write(later, "later payload").unwrap();
+        let value = if anchored {
+            "{{ role_name }}/tool"
+        } else {
+            "tool"
+        };
+        let task = format!(r#"- {module}: {{src: "{value}", dest: /srv/out, mode: "0640"}}"#);
+        let text = if anchored {
+            task
+        } else {
+            format!("- hosts: localhost\n  gather_facts: false\n  tasks:\n    {task}\n")
+        };
+        fs::write(root.join(job), text).unwrap();
+        let check = ["check", "--project-root", ".", "--os", "linux", "entry.yml"];
+        let (code, log) = runcil(&root, &check);
+        assert_eq!(code, 3, "{i}: {log}");
+        assert!(log.contains("regular source file"), "{i}: {log}");
+        let (code, log) = runcil(
+            &root,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "entry.yml",
+                "-o",
+                "export",
+            ],
+        );
+        assert_eq!(code, 1, "{i}: {log}");
+        assert!(log.contains("regular source file"), "{i}: {log}");
+        for bytes in tree(&root.join("export")).values() {
+            assert!(!String::from_utf8_lossy(bytes).contains("payload"), "{i}");
+        }
+
+        // If the preferred path is absent, lookup must still reach the later file.
+        fs::remove_dir_all(&preferred).unwrap();
+        let (code, log) = runcil(&root, &check);
+        assert_eq!(code, 0, "{i}: {log}");
+        fs::write(&preferred, "selected payload").unwrap();
+        let (code, log) = runcil(
+            &root,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "entry.yml",
+                "-o",
+                "chosen",
+            ],
+        );
+        assert_eq!(code, 0, "{i}: {log}");
+        let output = tree(&root.join("chosen"));
+        assert!(
+            output
+                .values()
+                .any(|b| String::from_utf8_lossy(b).contains("selected payload")),
+            "{i}"
+        );
+        assert!(
+            output
+                .values()
+                .all(|b| !String::from_utf8_lossy(b).contains("later payload")),
+            "{i}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

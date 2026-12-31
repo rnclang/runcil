@@ -4135,7 +4135,9 @@ fn until_failed(c: &Typed, kind: typed::Kind, judged: bool) -> Option<String> {
 
 /// The file `src` of a template in one of the directories `dirs`.
 pub(crate) fn template_file(dirs: &[PathBuf], src: &str) -> Option<PathBuf> {
-    source_file(dirs, "templates", src)
+    crate::sources::selected_source(dirs, "templates", src, false)
+        .ok()
+        .flatten()
 }
 
 /// The file `src` below the directory `kind` of one of `dirs`, or right in it.

@@ -85,6 +85,17 @@ pub(crate) fn is_file(path: impl AsRef<Path>) -> bool {
     full(path.as_ref()).is_file()
 }
 
+/// Probe the ordinary source search without discarding the distinction
+/// between a missing path and an existing non-file. Check the project
+/// boundary when reading, as for other controller inputs.
+pub(crate) fn file_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
+    let path = dir.join(file);
+    if !full(&path).metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(path)
+}
+
 pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
     full(path.as_ref()).is_dir()
 }

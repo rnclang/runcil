@@ -57,25 +57,44 @@ pub(crate) fn source_leaf(arg: &Arg) -> Option<&str> {
     path.rsplit('/').next()
 }
 
-/// For mode: preserve, a directory or link shadows every later file
-/// with that name. Only a genuinely absent path permits a fallback.
-fn preserved_source(dirs: &[PathBuf], folder: &str, name: &str) -> Result<Option<PathBuf>, Reason> {
+/// An earlier directory or unreadable path cannot be replaced by a
+/// different file. Preserving permissions also rejects symbolic links.
+pub(crate) fn selected_source(
+    dirs: &[PathBuf],
+    folder: &str,
+    name: &str,
+    preserve: bool,
+) -> Result<Option<PathBuf>, Reason> {
     use std::path::{Component, Path};
 
     let file = Path::new(name);
     if name.ends_with('/') || !file.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err("mode: preserve needs a fixed relative source file".into());
+        return if preserve {
+            Err("mode: preserve needs a fixed relative source file".into())
+        } else {
+            Ok(None)
+        };
     }
+    let probe = if preserve {
+        crate::disk::local_candidate
+    } else {
+        crate::disk::file_candidate
+    };
     let nested = Path::new(folder).join(file);
     for dir in dirs {
         for candidate in [nested.as_path(), file] {
-            match crate::disk::local_candidate(dir, candidate) {
+            match probe(dir, candidate) {
                 Ok(path) => return Ok(Some(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
+                Err(_) if preserve => {
                     return Err(
                         "mode: preserve needs a regular source file without symbolic links".into(),
                     );
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "expected a readable regular source file for {name}"
+                    ));
                 }
             }
         }
@@ -90,7 +109,7 @@ pub(crate) fn file_source(
     arg: &Arg,
     preserve: bool,
 ) -> Result<FileSource, Reason> {
-    use crate::{disk, play::source_file};
+    use crate::disk;
     use std::path::{Component, Path};
 
     let (kind, folder) = if module == "template" {
@@ -108,12 +127,8 @@ pub(crate) fn file_source(
             ));
         }
         let dirs = p.search();
-        let path = if preserve {
-            preserved_source(&dirs, folder, name)?
-        } else {
-            source_file(&dirs, folder, name)
-        }
-        .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
+        let path = selected_source(&dirs, folder, name, preserve)?
+            .ok_or_else(|| format!("the {kind} {name} is not in {folder}/ next to the playbook"))?;
         (name.to_owned(), path, false)
     } else {
         let (anchor, rest) = anchored(arg).ok_or("a src that is not literal is not converted")?;
@@ -199,12 +214,11 @@ fn resolve(
                 "files"
             };
             let dirs = p.search();
-            if preserve {
-                return preserved_source(&dirs, kind, &name)?
-                    .ok_or_else(|| format!("the source {name} is missing"));
-            }
-            let found = crate::play::source_file(&dirs, kind, &name)
+            let found = selected_source(&dirs, kind, &name, preserve)?
                 .ok_or_else(|| format!("the source {name} is missing"))?;
+            if preserve {
+                return Ok(found);
+            }
             let path = dirs.iter().find_map(|dir| {
                 let rel = found.strip_prefix(dir).ok()?;
                 crate::disk::local_file(dir, rel)
