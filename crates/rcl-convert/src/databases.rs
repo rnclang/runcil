@@ -1,5 +1,5 @@
 //! The modules for database servers: `postgresql_user`, `postgresql_db`,
-//! `mysql_user` and `mysql_db`, and the names that the collection for MariaDB
+//! `postgresql_privs`, `mysql_user` and `mysql_db`, and the names that MariaDB
 //! has for the last two. The operations are those of `std/postgres` and
 //! `std/mysql`.
 
@@ -23,6 +23,7 @@ pub fn short_name(module: &str) -> Option<&'static str> {
     match short {
         "postgresql_user" if known => Some("postgresql_user"),
         "postgresql_db" if known => Some("postgresql_db"),
+        "postgresql_privs" if known => Some("postgresql_privs"),
         "mysql_user" | "mariadb_user" if known => Some("mysql_user"),
         "mysql_db" | "mariadb_db" if known => Some("mysql_db"),
         _ => None,
@@ -153,7 +154,30 @@ fn password(
 }
 
 /// How the modules for PostgreSQL connect.
-const POSTGRES: [&str; 3] = ["host", "port", "user"];
+const POSTGRES: [&str; 4] = ["host", "port", "user", "adminDatabase"];
+
+/// The connection can fail independently of the object being managed.
+fn admin_database(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    keys: &[&str],
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    if let Some(value) = args.get(keys) {
+        let session = p.open_text(&value, line)?;
+        if let Some(name) = &session.known
+            && (name.is_empty() || name.len() > 63 || name.contains('\0'))
+        {
+            return Err(format!(
+                "{} needs a nonempty database name of at most 63 bytes without NUL",
+                keys[0]
+            ));
+        }
+        step.prop("adminDatabase", session.code);
+    }
+    Ok(())
+}
 
 fn postgres_connection(
     p: &mut Play<'_>,
@@ -222,9 +246,9 @@ pub fn postgresql_user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result
         "priv",
     ];
     unused(p, args, &without, line)?;
-    // Every server that the operation knows encrypts the password. The roles
-    // are the same in all databases.
-    args.ignore(&["encrypted", "trust_input", "login_db", "db"]);
+    // Every server that the operation knows encrypts the password.
+    args.ignore(&["encrypted", "trust_input"]);
+    admin_database(p, args, &["login_db", "db"], &mut step, line)?;
     postgres_connection(p, args, &mut step, line)?;
     let words = [("present", "present"), ("absent", "absent")];
     state(p, args, "present", &words, &mut step, line)?;
@@ -275,17 +299,79 @@ fn steps(account: Step, password: Option<Op>) -> Vec<Op> {
     ops
 }
 
+/// The grant defaults to the session database. An explicit target does not
+/// change how the account connects.
+pub fn postgresql_privs(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    if !args
+        .get(&["type"])
+        .is_some_and(|a| a.literal_text() == Some("database"))
+        || !args.get(&["privs", "priv"]).is_some_and(|a| {
+            a.literal_text()
+                .is_some_and(|s| s.eq_ignore_ascii_case("CONNECT"))
+        })
+        || args
+            .get(&["state"])
+            .is_some_and(|a| a.literal_text() != Some("present"))
+    {
+        return Err("only a present CONNECT privilege on a database is converted".into());
+    }
+    let database = args
+        .get(&["login_db", "db", "database"])
+        .ok_or("postgresql_privs needs login_db")?;
+    let role = args
+        .get(&["roles", "role"])
+        .ok_or("postgresql_privs needs roles")?;
+    let database = p.open_text(&database, line)?;
+    let role = p.open_text(&role, line)?;
+    for arg in [&database, &role] {
+        if let Some(s) = &arg.known
+            && (s.is_empty() || s.len() > 63 || s.contains([',', '\0']))
+        {
+            return Err("postgresql_privs needs one database and one role".into());
+        }
+    }
+    if role.known.as_ref().is_some_and(|s| {
+        matches!(
+            s.to_ascii_uppercase().as_str(),
+            "PUBLIC" | "CURRENT_ROLE" | "CURRENT_USER" | "SESSION_USER"
+        )
+    }) {
+        return Err("an implicit role of postgresql_privs is not converted".into());
+    }
+    let target = match args.get(&["objs", "obj"]) {
+        None => database.code.clone(),
+        Some(obj) => {
+            let value = p.open_text(&obj, line)?;
+            match value.known.as_deref() {
+                Some("") => database.code.clone(),
+                Some("ALL_IN_SCHEMA") | None => {
+                    return Err(
+                        "postgresql_privs needs one literal target database when objs is given"
+                            .into(),
+                    );
+                }
+                Some(s) if s.len() > 63 || s.contains([',', '\0']) => {
+                    return Err("postgresql_privs needs one target database of at most 63 bytes without NUL".into());
+                }
+                Some(_) => value.code,
+            }
+        }
+    };
+    let alias = p.import("std/postgres");
+    let mut step = Step::new(&format!("{alias}.connect"), Some(target));
+    step.prop("grantee", role.code);
+    step.prop("adminDatabase", database.code);
+    postgres_connection(p, args, &mut step, line)?;
+    Ok(vec![Op::host(step)])
+}
+
 /// `postgresql_db`: `postgres.database`.
 pub fn postgresql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let name = required(p, args, &["name", "db"], line)?;
     let alias = p.import("std/postgres");
     let mut step = Step::new(&format!("{alias}.database"), Some(name));
     only_off(p, args, &["force"], line)?;
-    if let Some(a) = args.get(&["maintenance_db"])
-        && a.literal_text() != Some("postgres")
-    {
-        return Err("another maintenance_db than postgres is not converted".into());
-    }
+    admin_database(p, args, &["maintenance_db"], &mut step, line)?;
     let without = [
         "conn_limit",
         "tablespace",

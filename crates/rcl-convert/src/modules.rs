@@ -146,6 +146,7 @@ const MODULES: &[&str] = &[
     "mount",
     "postgresql_user",
     "postgresql_db",
+    "postgresql_privs",
     "mysql_user",
     "mysql_db",
 ];
@@ -312,6 +313,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "unarchive" => unarchive(p, args, line)?,
         "postgresql_user" => databases::postgresql_user(p, args, line)?,
         "postgresql_db" => databases::postgresql_db(p, args, line)?,
+        "postgresql_privs" => databases::postgresql_privs(p, args, line)?,
         "mysql_user" => databases::mysql_user(p, args, line)?,
         "mysql_db" => databases::mysql_db(p, args, line)?,
         "setup" => {
