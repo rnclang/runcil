@@ -17,6 +17,7 @@ mod deb822;
 mod disk;
 mod expr;
 mod flush;
+mod integers;
 mod inventory;
 mod jinja;
 mod line;
