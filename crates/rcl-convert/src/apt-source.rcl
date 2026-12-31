@@ -14,8 +14,14 @@ param enable: bool = true
 param refresh: bool = true
 param attempts: int = 5
 
+# A value can hold several components or none. An empty one at the end leaves
+# the line as it is.
+values:
+    written: regex.replace(join(components, " "), ' +$', "")
+    areas: [] if written == "" else split(written, " ")
+
 fail "An APT source needs a single URL, suite and list of components":
-    when: not regex.matches(url, '^(https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[-A-Za-z0-9._~+%/]*)?|file:///[-A-Za-z0-9._~+%/]+)$') or not regex.matches(suite, '^[-A-Za-z0-9._+/]+$') or endsWith(suite, "/") != (len(components) == 0) or len([c for c in components when not regex.matches(c, '^[-A-Za-z0-9._+/]+$')]) > 0
+    when: not regex.matches(url, '^(https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[-A-Za-z0-9._~+%/]*)?|file:///[-A-Za-z0-9._~+%/]+)$') or not regex.matches(suite, '^[-A-Za-z0-9._+/]+$') or endsWith(suite, "/") != (len(areas) == 0) or len([c for c in areas when not regex.matches(c, '^[-A-Za-z0-9._+/]+$')]) > 0
 
 fail "Use one absolute APT keyring path and at most one architecture":
     when: not regex.matches(keyring, '^/([-A-Za-z0-9._+]+/)*[-A-Za-z0-9._+]+\.(asc|gpg)$') or contains(keyring, "/../") or contains(keyring, "/./") or (architecture has value and not regex.matches(architecture, '^[a-z0-9-]+$'))
@@ -24,7 +30,7 @@ values:
     signing: "signed-by=$keyring"
     arch: "arch=$(architecture ?? '')"
     options: signing if architecture is null else ("$signing $arch" if keyringFirst else "$arch $signing")
-    entry: join(concat(["deb", "[$options]", url, suite], components), " ")
+    entry: join(concat(["deb", "[$options]", url, suite], areas), " ")
     location: regex.replace(url, '^\w+://', "")
     stem: regex.replace(location, '[^A-Za-z0-9]+', "_")
     name: filename ?? regex.replace(stem, '^_|_$', "")

@@ -10134,7 +10134,7 @@ fn apt_sources_keep_the_keyring_order_scope_and_permissions() {
 
 #[test]
 fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
-    let vars = "{user: bob, both: main contrib, one: contrib, many: 'amd64,i386', cpu: amd64, version: '7.0', keys: /etc/apt/keyrings, up: a/../b, list: ../other, flat: ./}";
+    let vars = "{user: bob, both: main contrib, one: contrib, many: 'amd64,i386', cpu: amd64, version: '7.0', keys: /etc/apt/keyrings, up: a/../b, list: ../other, flat: ./, none_here: '', secure: s}";
     let key = "signed-by=/etc/apt/keyrings/demo.gpg";
     for (i, (options, address, file, fits)) in [
         (key, "https://host/{{ version }} stable main {{ one }}", "demo-{{ version }}", true),
@@ -10144,7 +10144,11 @@ fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
         (key, "https://{{ user }}:secret@host/apt stable main", "demo", false),
         (key, "https://{{ ansible_facts.hostname }}@host/apt stable main", "demo", false),
         (key, "https://host/{{ user }}/x?y=1 stable main", "demo", false),
-        (key, "https://host stable {{ both }}", "demo", false),
+        // One value can hold two components, or none at the end.
+        (key, "https://host stable {{ both }}", "demo", true),
+        (key, "https://host stable main {{ none_here }}", "demo", true),
+        (key, "http{{ secure }}://host/x stable main", "demo", true),
+        (key, "https://{{ user }}:{{ none_here }}@host stable main", "demo", false),
         (key, "https://host {{ both }} main", "demo", false),
         (key, "https://host {{ flat }} main", "demo", false),
         ("arch={{ many }} signed-by=/keys/a.gpg", "https://host stable main", "demo", false),

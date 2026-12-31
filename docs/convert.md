@@ -379,9 +379,11 @@ Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
 URL without credentials, one absolute `.asc` or `.gpg` path and a simple
 filename. For a flat archive use a suite ending in `/` and no components.
 `convert` and `check` report a line that breaks these rules with every value
-that the input has for its variables. An empty default of a role does not
-count, because a caller usually replaces it. The module checks the line of the
-run and stops before it changes anything.
+that the input has for its variables. An empty value does not count: a caller
+can replace the default of a role, and a condition can leave the task out. The
+module checks the line of the run and stops before it changes anything. One
+variable can hold several components, and an empty one at the end of the line
+is left out, as in Ansible.
 Keep source files regular, root-owned and free of hard links. The module
 stops on ambiguous matches, nonstandard APT paths or unsupported modes.
 Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit

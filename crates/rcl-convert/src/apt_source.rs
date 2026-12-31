@@ -14,6 +14,8 @@ const URL: &str =
 const PART: &str = r"^[-A-Za-z0-9._+/]+$";
 const KEY: &str = r"^/([-A-Za-z0-9._+]+/)*[-A-Za-z0-9._+]+\.(asc|gpg)$";
 const ARCH: &str = "^[a-z0-9-]+$";
+/// One value can hold several components, and the line is the same.
+const PARTS: &str = r"^[-A-Za-z0-9._+/]+( [-A-Za-z0-9._+/]+)*$";
 const FILE: &str = r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
 
 /// What stands for an insertion that only the run knows: at the start of a
@@ -36,7 +38,7 @@ const SUITE: Open = Open {
 const ADDRESS: Open = Open {
     start: &["https://x", "https"],
     end: &["0", "/0"],
-    inner: &["0", "/0"],
+    inner: &["0", "/0", "s"],
 };
 const KEYRING: Open = Open {
     start: &["/k"],
@@ -66,16 +68,19 @@ impl Open {
     }
 }
 
-/// Whether the module can accept a text that the input gives. A role often
-/// has an empty default that its caller replaces, so one valid text is
-/// enough, and an empty one says nothing. The module checks the text of the
-/// run before it changes anything.
+/// Whether the module can accept a value that the input gives. A role often
+/// has an empty default that its caller replaces, and a task without a value
+/// often has a condition, so an empty text says nothing. Of the others one
+/// valid text is enough. The module checks the text of the run before it
+/// changes anything.
 fn fits(t: &Typed, open: &Open, valid: &dyn Fn(&str) -> bool) -> bool {
-    let texts = &t.given.texts;
-    // A value that nobody replaces is the text of every run.
-    let replaced = t.known.is_none();
-    let fits = |text: &String| text.is_empty() && replaced || open.can_be(text, valid);
-    texts.is_empty() || texts.iter().any(fits)
+    let mut texts = t.given.texts.iter().filter(|text| !text.is_empty());
+    let mut any = false;
+    let fits = texts.any(|text| {
+        any = true;
+        open.can_be(text, valid)
+    });
+    fits || !any
 }
 
 // Use the same name for repeated imports in a play. Exports of different
@@ -136,6 +141,9 @@ pub(crate) fn repository(
         _ => return Err("the state of an APT source must be present or absent".into()),
     };
     let field = |token: &str| original.clone().reshaped(|_| token.to_owned());
+    if key.is_empty() || arch.is_some_and(str::is_empty) {
+        return Err("use one absolute .asc or .gpg keyring path and one architecture".into());
+    }
     let address = p.open_text(&field(url), line)?;
     let release = p.open_text(&field(suite), line)?;
     let parts = components
@@ -150,7 +158,7 @@ pub(crate) fn repository(
     let is_suite = |s: &str| found(PART, s) && s.ends_with('/') == flat;
     if !fits(&address, &ADDRESS, &|s| found(URL, s))
         || !fits(&release, &SUITE, &is_suite)
-        || !(parts.iter()).all(|part| fits(part, &WORD, &|s| found(PART, s)))
+        || !(parts.iter()).all(|part| fits(part, &WORD, &|s| found(PARTS, s)))
     {
         return Err(
             "use a single APT URL, a suite with components or a flat suite ending in /".into(),
@@ -166,6 +174,9 @@ pub(crate) fn repository(
         );
     }
     let name = args.get(&["filename"]);
+    if name.as_ref().and_then(Arg::literal_text) == Some("") {
+        return Err("an APT source needs a simple file name".into());
+    }
     let name = name.map(|name| p.open_text(&name, line)).transpose()?;
     let is_name = |s: &str| s.len() <= 250 && found(FILE, s);
     if (name.as_ref()).is_some_and(|name| !fits(name, &WORD, &is_name)) {
