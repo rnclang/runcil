@@ -3614,7 +3614,6 @@ impl Play<'_> {
         // an unknown variable takes the type of its default.
         let t = match e {
             Expr::Name(name) if let Some(given) = self.given(name) => given?,
-            Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
             Expr::Index(list, n) if matches!(**n, Expr::Int(_)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")
