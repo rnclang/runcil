@@ -403,30 +403,41 @@ impl Inherit {
 }
 
 /// Whether a step can fail after another one has notified a handler. The
-/// scope of the handlers fails with it, and they stay pending.
+/// scope of the handlers fails with it, and they stay pending. A module that
+/// gives its handlers to this scope has succeeded.
 pub(crate) fn fails_later(items: &[Item]) -> bool {
-    let notifies = |props: &[Prop]| {
-        let mut keys = props.iter().map(|p| p.key.as_str());
-        keys.any(|key| matches!(key, "notify" | crate::flush::DEFER))
-    };
-    let mut notified = false;
-    for item in items {
-        let (now, inside) = match item {
-            Item::Step(step) => (notifies(&step.props), false),
-            Item::Group(group) => {
-                let inside = fails_later(&group.steps);
-                let mut steps = group.steps.iter();
-                let any = steps.any(|i| matches!(i, Item::Step(s) if notifies(&s.props)));
-                (any || inside || notifies(&group.props), inside)
+    fn walk(items: &[Item], notified: &mut bool, fatal: bool) -> bool {
+        let mut lost = false;
+        for item in items {
+            match item {
+                Item::Step(step) => {
+                    lost |= fatal && *notified && step.head != "message";
+                    *notified |= step.get("notify").is_some();
+                }
+                Item::Group(group) => {
+                    // A failure that the group tolerates ends no scope.
+                    let tolerates = group.props.iter().any(|p| {
+                        p.key == "policy.allowFail"
+                            || p.key == "policy"
+                                && matches!(&p.value, Value::Block(list)
+                                    if list.iter().any(|p| p.key == "allowFail"))
+                    });
+                    // The handlers of a group run at its end.
+                    let own = !group.handlers.is_empty();
+                    let mut inside = *notified;
+                    lost |= walk(&group.steps, &mut inside, fatal && !tolerates);
+                    lost |= walk(&group.on_failure, &mut inside, fatal);
+                    lost |= walk(&group.always, &mut inside, fatal);
+                    if !own {
+                        *notified = inside;
+                    }
+                }
+                _ => {}
             }
-            _ => continue,
-        };
-        if notified || inside {
-            return true;
         }
-        notified = now;
+        lost
     }
-    false
+    walk(items, &mut false, true)
 }
 
 /// Whether a group with handlers of its own, as `flush_handlers` makes it,
@@ -1927,7 +1938,22 @@ impl<'a> Play<'a> {
             when.push(own);
         }
         let when = joined_and(&when);
-        let title = node.get("name").map(|n| self.title(n)).transpose()?;
+        let mut title = node.get("name").map(|n| self.title(n)).transpose()?;
+        // A title is public, and no_log protects the item of the loop.
+        if inh.hidden
+            && let Some(text) = &title
+            && let Some((_, item)) = &self.st.item
+        {
+            let position = item.position.as_ref().map(|p| p.value.as_str());
+            let mut words = Vec::new();
+            names_in(text, &mut words);
+            if words
+                .iter()
+                .any(|w| *w == item.ident || Some(w.as_str()) == position)
+            {
+                title = None;
+            }
+        }
         if modules::is_include(short) {
             let items = self.include(
                 node,

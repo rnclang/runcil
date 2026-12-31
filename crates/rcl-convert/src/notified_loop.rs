@@ -48,21 +48,36 @@ fn reads<'a>(file: &'a Lexed, tokens: &[Token], out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// The names that the steps bind themselves: results after `as`, and keys,
-/// among them those of `values`.
-fn bound(file: &Lexed) -> BTreeSet<&str> {
-    let mut out = BTreeSet::new();
-    for (i, token) in file.tokens.iter().enumerate() {
-        let text = file.text(token.span);
-        let named = i
-            .checked_sub(1)
-            .is_some_and(|p| file.text(file.tokens[p].span) == "as");
-        let key = matches!(file.tokens.get(i + 1).map(|t| &t.kind), Some(Kind::Colon));
-        if matches!(token.kind, Kind::Ident) && (named || key) {
-            out.insert(text);
+/// The names that the steps bind themselves: results after `as`, the names of
+/// a list comprehension, and keys, among them those of `values`.
+fn bound<'a>(file: &'a Lexed, tokens: &[Token], out: &mut BTreeSet<&'a str>) {
+    let text = |i: usize| tokens.get(i).map_or("", |t| file.text(t.span));
+    let mut names = false;
+    for (i, token) in tokens.iter().enumerate() {
+        let parts = match &token.kind {
+            Kind::Ident => {
+                let named = i > 0 && text(i - 1) == "as";
+                let key = matches!(tokens.get(i + 1).map(|t| &t.kind), Some(Kind::Colon));
+                match text(i) {
+                    "for" => names = true,
+                    "in" => names = false,
+                    name if names || named || key => {
+                        out.insert(name);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            Kind::Str(literal) => &literal.parts,
+            Kind::Block(block) => &block.literal.parts,
+            _ => continue,
+        };
+        for part in parts {
+            if let StrPart::Expr { tokens, .. } | StrPart::Fragments { tokens, .. } = part {
+                bound(file, tokens, out);
+            }
         }
     }
-    out
 }
 
 impl Play<'_> {
@@ -124,7 +139,8 @@ impl Play<'_> {
             variables.insert(b.ident.clone(), b.ty.clone());
         }
         // Every other name of the scenario stays outside of the operation.
-        let own = bound(&file);
+        let mut own = BTreeSet::new();
+        bound(&file, &file.tokens, &mut own);
         let file = &self.st.file;
         for name in &names {
             let known = inputs.contains_key(*name)

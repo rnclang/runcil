@@ -2650,6 +2650,20 @@ impl Play<'_> {
         if t.is_nothing() {
             return Ok(Typed::bool(false));
         }
+        // A parameter for default(omit) has a value that nothing reads where
+        // the caller gives none.
+        if self.st.omitted.contains(&t.code) {
+            let code = format!("args.{}", t.code);
+            return Ok(Typed {
+                yes: vec![t.code],
+                ..Typed::test(
+                    format!("{code} is present"),
+                    level::TEST,
+                    format!("{code} is missing"),
+                    level::TEST,
+                )
+            });
+        }
         let code = t.at(level::SUM);
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter

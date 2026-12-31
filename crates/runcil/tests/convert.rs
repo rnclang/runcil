@@ -15680,7 +15680,7 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
         "    - command: ask\n      register: r\n      no_log: true\n      changed_when: false\n";
     // The tasks, the exit code, and texts of the scenario and of the report.
     type Case<'a> = (&'a str, String, i32, &'a [&'a str], &'a [&'a str]);
-    let cases: [Case<'_>; 12] = [
+    let cases: [Case<'_>; 16] = [
         (
             "tolerated",
             "    - copy: {content: x, dest: '/srv/{{ item }}', mode: '0600', force: false}\n      loop: [a, b/c]\n      ignore_errors: true\n      register: r\n    - debug: {msg: x}\n      when: r is succeeded\n".into(),
@@ -15760,6 +15760,35 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
             &["notify: h"],
             &["lists them as pending"],
         ),
+        // Names that an expression binds itself are no inputs.
+        (
+            "pairs",
+            format!("    - copy: {{content: '{{{{ item.1 }}}}', dest: '/srv/{{{{ item.0.n }}}}-{{{{ item.1 }}}}', mode: '0600'}}\n      with_subelements: ['{{{{ people }}}}', keys]\n      notify: h\n{handler}"),
+            0,
+            &["operation runItems:", "for "],
+            &[],
+        ),
+        (
+            "inline",
+            format!("    - copy: {{content: 'o:{{% for n in letters %}} -{{{{ n }}}}{{% endfor %}}', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [a, b]\n      notify: h\n{handler}"),
+            0,
+            &["operation runItems:", "for n in letters"],
+            &[],
+        ),
+        (
+            "title",
+            "    - name: 'seed {{ item.pw }}'\n      copy: {content: '{{ item.pw }}', dest: '/srv/{{ item.n }}', mode: '0600', force: false}\n      loop: [{n: a, pw: b}, {n: c, pw: d}]\n      no_log: true\n    - name: 'one {{ item }}'\n      copy: {content: '{{ item }}', dest: /srv/one, mode: '0600'}\n      loop: [a, b]\n      no_log: true\n    - name: 'word {{ word }}'\n      copy: {content: '{{ item }}', dest: /srv/two, mode: '0600'}\n      loop: [a, b]\n      no_log: true\n".into(),
+            0,
+            &["group \"Loop at a.yml:5\"", "title: \"word $word\""],
+            &["seed ", "one "],
+        ),
+        (
+            "defined",
+            "    - copy: {content: x, dest: /srv/a, mode: '{{ m | default(omit) }}'}\n    - copy: {content: x, dest: /srv/b, mode: '0600'}\n      when: m is defined\n    - copy: {content: x, dest: /srv/c, mode: '0600'}\n      when: m is undefined\n".into(),
+            0,
+            &["when: args.m is present", "when: args.m is missing"],
+            &[],
+        ),
         (
             "text-around",
             "    - template: {src: part.j2, dest: /srv/t, mode: '0600'}\n      vars: {vv: 'a-{{ word }}'}\n".into(),
@@ -15772,8 +15801,9 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("loop-review-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let play =
-            format!("- hosts: all\n  gather_facts: false\n  vars: {{word: wd}}\n  tasks:\n{tasks}");
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{word: wd, letters: [a, b], people: [{{n: x, keys: [k, l]}}]}}\n  tasks:\n{tasks}"
+        );
         for (path, text) in [
             ("a.yml", play.as_str()),
             ("templates/one.j2", "one\n"),
