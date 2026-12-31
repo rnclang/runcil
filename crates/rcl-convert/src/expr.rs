@@ -655,6 +655,9 @@ impl Play<'_> {
             return Ok(Typed::new("run.dryRun".to_owned(), Ty::Bool, level::ATOM));
         }
         let found = self.var(name)?;
+        if found.is_none() && name == "ansible_pkg_mgr" && self.project.in_inventory(name) {
+            return Err("the inventory also defines ansible_pkg_mgr. Use an explicit variable for the intended package manager".into());
+        }
         if found.is_none()
             && let Some(b) = self.hinted(name, line)
         {
@@ -692,7 +695,7 @@ impl Play<'_> {
             return Ok(Typed::text(&name));
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
-            return self.fact(fact);
+            return self.fact(fact, line);
         }
         match name {
             "inventory_hostname" => Ok(Typed::word(
@@ -813,8 +816,9 @@ impl Play<'_> {
     }
 
     /// A fact, without `ansible_` before its name.
-    fn fact(&mut self, name: &str) -> Result<Typed, Reason> {
+    fn fact(&mut self, name: &str, line: usize) -> Result<Typed, Reason> {
         match name {
+            "pkg_mgr" => return self.package_manager(line),
             "host" => {
                 let host = self.host(0);
                 let code = format!("{host}.address ?? {host}.name");
@@ -864,7 +868,7 @@ impl Play<'_> {
     }
 
     /// The name of the step `facts`, which stands before every other step.
-    fn facts(&mut self) -> String {
+    pub(crate) fn facts(&mut self) -> String {
         if let Some(ident) = &self.st.facts {
             return ident.clone();
         }
@@ -1414,7 +1418,24 @@ impl Play<'_> {
         }
         if let Expr::Name(n) = base {
             match n.as_str() {
-                "ansible_facts" => return self.fact(name.strip_prefix("ansible_").unwrap_or(name)),
+                "ansible_facts" if matches!(name, "pkg_mgr" | "ansible_pkg_mgr") => {
+                    if self.project.in_inventory(n) {
+                        return Err("the inventory defines ansible_facts. Use an explicit variable for the intended package manager".into());
+                    }
+                    // A play or task variable can replace the whole dictionary.
+                    // In the gathered dictionary only the unprefixed key exists.
+                    if self.lookup(n).is_none() && self.hint(n).is_none() {
+                        if name != "pkg_mgr" {
+                            return Err(
+                                "the gathered dictionary has pkg_mgr, not ansible_pkg_mgr".into()
+                            );
+                        }
+                        return self.package_manager(line);
+                    }
+                }
+                "ansible_facts" => {
+                    return self.fact(name.strip_prefix("ansible_").unwrap_or(name), line);
+                }
                 "hostvars" | "groups" => return self.named(n, None, line),
                 _ => {}
             }

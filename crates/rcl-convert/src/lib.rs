@@ -31,6 +31,7 @@ mod modules;
 mod notified_loop;
 mod options;
 mod over;
+mod package_manager;
 mod passwd;
 mod play;
 mod plays;

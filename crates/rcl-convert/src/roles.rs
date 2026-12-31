@@ -620,6 +620,8 @@ pub enum Give {
     Secret,
     /// The host of the run.
     Host,
+    /// The package manager observed by the calling play.
+    Manager,
     /// Nothing: the role itself sets the variable.
     Nothing,
 }
@@ -1303,6 +1305,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
     p.outer = outer;
+    p.st.manager_source = crate::package_manager::Source::FromCaller;
     p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
@@ -2848,6 +2851,7 @@ impl Play<'_> {
         let path = self.project.source(&self.out, &ident(&stem));
         let mut p = Play::new(self.project, input.clone(), &self.dir, &self.out);
         p.outer = outer;
+        p.st.manager_source = crate::package_manager::Source::FromCaller;
         p.uses.clone_from(&self.uses);
         p.words.clone_from(&self.words);
         p.counts.clone_from(&self.counts);
@@ -3035,7 +3039,7 @@ impl Play<'_> {
             !self.st.used.contains(&take.ident)
                 && match take.give {
                     Give::Nothing => true,
-                    Give::Secret => false,
+                    Give::Secret | Give::Manager => false,
                     Give::Host => self.st.host.is_none(),
                     Give::Value | Give::Omitted => self.lookup(&take.name).is_none(),
                 }
@@ -3065,6 +3069,10 @@ impl Play<'_> {
                         ));
                     }
                     rest.push(take);
+                }
+                Give::Manager => {
+                    let value = self.package_manager(line)?;
+                    given.push((take.ident.clone(), value.code));
                 }
                 Give::Host => {
                     let host = self.host(line);
@@ -3556,7 +3564,7 @@ impl Play<'_> {
                 Give::Omitted => {
                     self.st.omitted.insert(take.ident.clone());
                 }
-                Give::Value | Give::Secret | Give::Nothing => {}
+                Give::Value | Give::Secret | Give::Manager | Give::Nothing => {}
             }
             if !matches!(take.give, Give::Value | Give::Omitted) {
                 continue;
