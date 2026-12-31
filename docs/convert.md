@@ -899,7 +899,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
-| `x is sameas true`, `x is sameas false` | `x`, `not x` for a Boolean, and `false` for a text or a number |
+| `x is true`, `x is false`, also `x is sameas true` and `x is sameas false` | `x`, `not x` for a Boolean. Both tests give `false` for a text or number, including `"false"`, `0` and `1`. The forms with `is not` negate that result. |
 | `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
 | `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `search` and `regex` accept `multiline=true` for anchors at line boundaries. `match` still needs the start of the entire text. `\w` and `\b` know only the letters of ASCII, and a note says so |
 | `x is number`, `x is string` and the other types, in a condition | `true` where `x` has this type. A note says that the scenario takes no other value |

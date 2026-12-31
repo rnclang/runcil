@@ -1,0 +1,39 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    enabled: true
+    disabled: false
+    status: "false"
+    decimal: 1.0
+    zero: 0
+    one: 1
+  tasks:
+    - name: Only when applying
+      debug: {msg: "select apply"}
+      when: ansible_check_mode is false
+    - name: Only in a preview
+      debug: {msg: "select preview"}
+      when: ansible_check_mode is true
+    - name: Only the Boolean type
+      debug: {msg: "select typed"}
+      when:
+        - enabled is true
+        - disabled is false
+        - status is not false
+        - zero is not false
+        - one is not true
+        - decimal is not true
+        - zero is not true
+        - status is not true
+        - enabled is not false
+        - disabled is not true
+    - name: Refuse implicit truth testing
+      debug: {msg: "select wrong"}
+      when: zero is false or one is true or status is true or enabled is not true or disabled is not false
+    - name: Save the state
+      copy: {dest: "{{ out }}/saved", content: ready, mode: "0600"}
+      notify: acknowledge
+  handlers:
+    - name: acknowledge
+      copy: {dest: "{{ out }}/ack", content: recorded, mode: "0600"}
+      when: ansible_check_mode is false
