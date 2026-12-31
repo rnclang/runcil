@@ -3966,7 +3966,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         name: "copy and get_url over a symbolic link",
         files: &[(
             "a.yml",
-            "- hosts: all\n  tasks:\n    - copy: {dest: /a, content: a, follow: true}\n    - copy: {dest: /b, content: b}\n    - copy: {dest: /c, content: c, follow: false}\n    - get_url: {url: \"http://d\", dest: /d}\n",
+            "- hosts: all\n  tasks:\n    - copy: {dest: /a, content: a, follow: true}\n    - copy: {dest: /b, content: b}\n    - copy: {dest: /c, content: c, follow: false}\n    - get_url: {url: \"http://d\", dest: /d, force: true}\n",
         )],
         paths: &["a.yml"],
         status: 0,
@@ -12955,6 +12955,117 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
     let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap_or_default();
     (dir, status, scenario, report)
+}
+
+#[test]
+fn a_request_needs_an_address_of_http() {
+    for (i, (address, scheme)) in [
+        ("http://example.com/a", None),
+        ("HTTPS://example.com/a", None),
+        ("https://example.com/{{ name }}", None),
+        ("{{ mirror }}/a", None),
+        ("{{ ansible_facts.hostname }}/a", None),
+        ("file:///srv/a", Some("file")),
+        ("File:///srv/{{ name }}", Some("file")),
+        ("ftp://example.com/a", Some("ftp")),
+        ("{{ share }}/a", Some("file")),
+        (
+            "{{ share if ansible_facts.hostname == 'a' else mirror }}/a",
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for task in ["get_url: {dest: /srv/a, force: true, ", "uri: {"] {
+            let play = format!(
+                "- hosts: all\n  gather_facts: true\n  vars: {{name: a, mirror: 'https://example.com', share: 'file:///secret-place'}}\n  tasks:\n    - {task}url: \"{address}\"}}\n"
+            );
+            let (dir, code, scenario, report) = convert_text(&format!("scheme-{i}"), &play);
+            assert_eq!(
+                code,
+                i32::from(scheme.is_some()),
+                "{play}\n{report}\n{scenario}"
+            );
+            if let Some(scheme) = scheme {
+                let why = format!("an address with the scheme {scheme} is not converted");
+                assert!(report.contains(&why), "{play}\n{report}");
+                assert!(!report.contains("secret-place"), "{report}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+            assert_eq!(code, if scheme.is_some() { 3 } else { 0 }, "{play}\n{log}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_download_says_what_happens_to_an_edited_file() {
+    let sum = "checksum: 'sha256:bf664cf84f00f6ed76164c8457fdeaf8e4dee547226e9ffcf8274e2d2246fed9'";
+    let header = r#""Cache-Control": "no-cache""#;
+    let replaces = "a download without a checksum fetches the file on every run";
+    for (i, (options, status, has, lacks)) in [
+        ("", 0, vec![replaces], vec![header]),
+        (sum, 0, vec!["sha256: "], vec![header, replaces]),
+        ("force: true", 0, vec![header], vec!["sha256: ", replaces]),
+        ("force: yes, mode: '0600'", 0, vec![header], vec![replaces]),
+        (
+            &format!("force: true, {sum}"),
+            0,
+            vec![
+                header,
+                "sha256: ",
+                "only if the file on the machine differs",
+            ],
+            vec![replaces],
+        ),
+        (
+            &format!("force: false, {sum}"),
+            0,
+            vec!["sha256: "],
+            vec![header, replaces],
+        ),
+        (
+            "force: false",
+            1,
+            vec!["not converted: force: false without a checksum"],
+            vec!["net.download \""],
+        ),
+        (
+            "force: '{{ again }}'",
+            1,
+            vec!["not converted:"],
+            vec!["net.download \""],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - get_url: {{url: 'https://example.com/tool', dest: /srv/tool, {options}}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("download-{i}"), &play);
+        assert_eq!(code, *status, "{options}: {report}\n{scenario}");
+        let steps: String = scenario
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all = format!("{steps}\n{report}");
+        for text in has {
+            assert!(all.contains(text), "{options}: {text}\n{all}");
+        }
+        for text in lacks {
+            assert!(!all.contains(text), "{options}: {text}\n{all}");
+        }
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(direct, if *status == 0 { 0 } else { 3 }, "{options}: {log}");
+        if *status == 0 {
+            let (exported, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(exported, 0, "{options}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
