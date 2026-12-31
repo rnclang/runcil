@@ -819,6 +819,8 @@ pub struct Play<'a> {
     /// Resolving a file depended on this caller. Keep the dependency even
     /// when a failed task rolls back the state and emits a diagnostic.
     pub(crate) scoped_source: bool,
+    /// The roles that the tasks call, by the names that they have there.
+    pub(crate) finds: Vec<crate::roles::Find>,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -918,6 +920,7 @@ impl<'a> Play<'a> {
             texts: false,
             // Named dependencies can differ between calling playbooks.
             scoped_source: crate::disk::roles_by_caller(),
+            finds: Vec::new(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),

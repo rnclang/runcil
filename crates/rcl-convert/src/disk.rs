@@ -499,7 +499,7 @@ pub(crate) fn named_role(
     for dir in local
         .into_iter()
         .chain(configured)
-        .chain(nearby.get(1).cloned())
+        .chain(nearby.last().cloned())
         .chain(book.map(Path::to_owned))
     {
         let candidate = dir.join(name);
