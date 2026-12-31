@@ -1401,6 +1401,9 @@ impl Play<'_> {
     }
 
     fn attr(&mut self, base: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
+        if name == "changed" {
+            self.wants_decision(base);
+        }
         if let Expr::Name(n) = base {
             match n.as_str() {
                 "ansible_facts" => return self.fact(name.strip_prefix("ansible_").unwrap_or(name)),
@@ -2373,7 +2376,17 @@ impl Play<'_> {
                 }
             }
             _ if OF_RESULTS.contains(&name) => {
+                if matches!(name, "changed" | "change") {
+                    self.wants_decision(a);
+                }
                 let t = self.expr(a, None, line)?;
+                // A result from another module is a record with its decision.
+                if matches!(name, "changed" | "change")
+                    && let Ty::Record(fields) = &t.ty
+                    && matches!(fields.as_slice(), [f] if f.name == "changed" && f.ty == Ty::Bool)
+                {
+                    return self.attr(a, "changed", line);
+                }
                 let Ty::Result(kind) = t.ty else {
                     return Err(format!(
                         "the test {name} of a value that is no result is not converted"

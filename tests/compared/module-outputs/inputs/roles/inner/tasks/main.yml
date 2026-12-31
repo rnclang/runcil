@@ -1,0 +1,7 @@
+- command: "printf %s {{ word }}"
+  register: said
+  changed_when: false
+  check_mode: false
+- set_fact:
+    size: "{{ said.stdout }}"
+    names: [a, "b c", a]

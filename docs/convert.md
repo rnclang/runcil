@@ -836,7 +836,7 @@ and the default does not have. A key that a mapping does not have is no value:
 because Ansible shares the names of a role with the whole play:
 
 - a task reads a variable that a role set, with `register`, `set_fact` or its
-  `vars/main.yml`;
+  `vars/main.yml`, unless the module can publish it, as described below;
 - a role reads the result of a task of the play;
 - a task of the play reads the default of a role, and the play does not define
   the variable. After the role, a default that the scenario took over is a
@@ -857,6 +857,22 @@ because Ansible shares the names of a role with the whole play:
 - a task notifies a topic or a name, and a handler of another role or of the
   play has it too. Ansible runs all of these handlers, and a module knows its
   own. For a shared topic, keep a single queue in the scope of the play.
+
+**A module publishes what a later file reads.** If a role or a file of tasks
+sets a variable and something behind it reads the variable, the module gets an
+entry in `outputs`, and the caller reads it from the result of the call. A
+module that comes later gets it as an argument. Names that nothing outside
+reads stay in the module. This holds for:
+
+- a value of `set_fact` that is a text, a number, a Boolean or a list of these,
+  and that the module sets in every run;
+- the field `changed` of a registered result, also as `is changed`. The output
+  of a program stays in the module;
+- a value from a role that the module itself runs.
+
+The call must run once in every run, so it has no `when`, `loop` or tags, and
+no task of the module has tags. A value under `no_log` or from a secret stays
+in the module. Everything else is reported as above.
 
 Two adjacent, plain entries in `roles` can share a named action when each
 role flushes its handlers and leaves none pending. The second role can

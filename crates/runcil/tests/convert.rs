@@ -3353,9 +3353,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 1,
         has: &[
             "roles/web/tasks/main.yml:1: not converted: who is the result of a step",
-            "a.yml:7: not converted: found is set inside the module web",
+            "exec \"ask $(web_result.output.found)\"",
         ],
-        lacks: &[],
+        lacks: &["found is set inside the module"],
     },
     Row {
         name: "a role with the name of an operation",
@@ -8617,12 +8617,12 @@ other: "{{ {} | combine({true: 'a'}) }}"
             ("roles/setter/tasks/main.yml", "- set_fact: {v: fact}\n"),
         ],
         paths: &["play.yml"],
-        status: 1,
+        status: 0,
         has: &[
-            "play.yml:5: not converted: v is set inside the module setter, which keeps its names",
-            "the role setter only sets variables",
+            "setter as setter_result",
+            "exec \"echo $(setter_result.output.v)\"",
         ],
-        lacks: &["has no tasks"],
+        lacks: &["has no tasks", "only sets variables"],
     },
     Row {
         name: "a second caller has a value for a default of a nested role",
@@ -15573,6 +15573,116 @@ fn apt_removal_keeps_its_literal_selectors() {
                 assert_eq!(code,0,"{entry}: {log}");
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_module_publishes_only_what_another_file_reads() {
+    // Each row: the tasks of the role, the play behind the role, whether it
+    // converts, and lines that the module has to have.
+    let call = "    - include_role: {name: first}\n";
+    let command = "- command: tool\n  register: got\n  changed_when: false\n";
+    let size = "- set_fact: {size: '{{ got.stdout }}', other: x}\n";
+    let read = "    - debug: {msg: '{{ size }}'}\n";
+    let rows: [(String, String, bool, &[&str]); 11] = [
+        (
+            format!("{command}{size}"),
+            format!("{call}{read}"),
+            true,
+            &["outputs:", "    size: size"],
+        ),
+        (
+            command.into(),
+            format!("{call}    - debug: {{msg: x}}\n      when: got is changed\n"),
+            true,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            "- set_fact: {size: a}\n- set_fact: {size: '{{ size }}b'}\n".into(),
+            format!("{call}{read}"),
+            true,
+            &["    size: size_2"],
+        ),
+        (
+            "- set_fact: {size: only}\n".into(),
+            format!("{call}{read}"),
+            true,
+            &["    size: size"],
+        ),
+        // Nothing outside reads a value, so there is no output.
+        (format!("{command}{size}"), call.into(), true, &[]),
+        // The output of a program can hold anything.
+        (
+            command.into(),
+            format!("{call}    - debug: {{msg: '{{{{ got.stdout }}}}'}}\n"),
+            false,
+            &[],
+        ),
+        // The value is protected.
+        (
+            format!(
+                "{}{size}",
+                command.replace("  register", "  no_log: true\n  register")
+            ),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+        // The role does not always run, or not once.
+        (
+            format!("{command}{size}"),
+            format!("{call}      when: flag | bool\n{read}"),
+            false,
+            &[],
+        ),
+        (
+            format!("{command}{size}"),
+            format!("{call}      loop: [1, 2]\n{read}"),
+            false,
+            &[],
+        ),
+        (
+            format!("{command}{size}"),
+            format!("{call}      tags: [setup]\n{read}"),
+            false,
+            &[],
+        ),
+        // The role does not always set it.
+        (
+            "- set_fact: {size: a}\n  when: flag | bool\n".into(),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+    ];
+    for (i, (role, play, ok, lines)) in rows.iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("published-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("roles/first/tasks")).unwrap();
+        fs::write(dir.join("roles/first/tasks/main.yml"), role).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            format!("- hosts: all\n  gather_facts: false\n  tasks:\n{play}"),
+        )
+        .unwrap();
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(direct, if *ok { 0 } else { 3 }, "{i} {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{i} {log}");
+        let (exported, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(exported, 0, "{i} {log}");
+        let module = fs::read_to_string(dir.join("out/roles/first/first.rcl")).unwrap();
+        for line in *lines {
+            assert!(module.lines().any(|l| l == *line), "{i} {line}\n{module}");
+        }
+        assert_eq!(
+            module.contains("outputs:"),
+            !lines.is_empty(),
+            "{i} {module}"
+        );
+        assert!(!module.contains("    other: other"), "{i} {module}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

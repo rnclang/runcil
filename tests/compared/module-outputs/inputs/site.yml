@@ -1,0 +1,19 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  vars:
+    # The value of the task in the role wins over this one.
+    size: play
+  roles: [inspect, after, outer, uses]
+  tasks:
+    - import_tasks: chosen.yml
+    - copy:
+        dest: "{{ out }}/play"
+        mode: "0600"
+        content: "{{ size }} {{ chosen }} {{ proposed.changed }}"
+    - include_role: {name: inner}
+      vars: {word: second}
+    - copy:
+        dest: "{{ out }}/second"
+        mode: "0600"
+        content: "{{ size }}"

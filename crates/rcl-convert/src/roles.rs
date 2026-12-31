@@ -6,7 +6,7 @@
 mod shared;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -30,6 +30,7 @@ use crate::{Conversion, Error, Line, Origin};
 pub struct Project {
     shared: RefCell<Shared>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
+    pub(crate) names: RefCell<crate::published::Exchange>,
 }
 
 /// The file that makes the output directory a project.
@@ -710,6 +711,10 @@ pub struct Module {
     pub gives: bool,
     /// Handlers the next role can notify after this role's flush.
     pub(crate) offers: Rc<[crate::flush::Known]>,
+    /// The values that it gives to its caller.
+    pub(crate) outputs: Vec<crate::published::Output>,
+    /// Those of its names that are results of tasks.
+    pub(crate) results: HashSet<String>,
 }
 
 /// A variable of the caller of a module.
@@ -1367,7 +1372,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
 /// the unit sets, and those of them that are the `vars` of the role.
 fn close(
     mut p: Play<'_>,
-    file: File,
+    mut file: File,
     path: PathBuf,
     name: String,
     (sets, vars): (Vec<String>, Vec<String>),
@@ -1380,6 +1385,10 @@ fn close(
         }
     }
     let steps = file.has_steps();
+    let outputs = p.outputs(&path, &sets);
+    p.note_results(&sets);
+    let given = outputs.iter().map(|o| (o.field.clone(), o.code.clone()));
+    file.outputs = given.collect();
     if let Err(e) = p.project.write(&path, &file) {
         p.project.fail(e);
     }
@@ -1425,6 +1434,8 @@ fn close(
         gives,
         offers,
         steps,
+        outputs,
+        results: std::mem::take(&mut p.results),
     })
 }
 
@@ -2347,7 +2358,8 @@ impl Play<'_> {
         };
         self.takes_changes(&module);
         self.check_yaml_types(&module, node.line)?;
-        if !module.steps {
+        let runs = Self::always_runs(inh, when, each.is_some());
+        if !module.steps && (module.outputs.is_empty() || !runs) {
             let text = match module.sets.is_empty() {
                 true => format!("the role {name} has no tasks, so nothing invokes its module"),
                 false => format!(
@@ -2355,7 +2367,7 @@ impl Play<'_> {
                 ),
             };
             self.note(node.line, text);
-            self.keeps(&module);
+            self.keeps(&module, runs);
             return Ok(Vec::new());
         }
         if let Some(name) = module.vars.iter().find(|n| self.loses(n, &module, &before)) {
@@ -2765,8 +2777,9 @@ impl Play<'_> {
         };
         self.takes_changes(&module);
         self.check_yaml_types(&module, node.line)?;
-        if !module.steps {
-            self.keeps(&module);
+        let runs = Self::always_runs(inh, when, each.is_some());
+        if !module.steps && (module.outputs.is_empty() || !runs) {
+            self.keeps(&module, runs);
             return Ok(Vec::new());
         }
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
@@ -2812,14 +2825,27 @@ impl Play<'_> {
         done
     }
 
-    /// Hides the variables that a module sets: no value of this file is that
-    /// of the module.
-    fn keeps(&mut self, module: &Module) {
-        for name in &module.sets {
+    /// Hides the variables that a module sets, itself or in the modules that it
+    /// invokes: no value of this file is that of the module. `runs` says that
+    /// the module can publish them here.
+    fn keeps(&mut self, module: &Module, runs: bool) {
+        self.results.extend(module.results.iter().cloned());
+        let facts = &module.changes.facts;
+        let names: BTreeSet<&String> = module
+            .sets
+            .iter()
+            .chain(&facts.set)
+            .chain(&facts.included)
+            .collect();
+        for name in names {
             let reason = format!(
                 "{name} is set inside the module {}, which keeps its names",
                 module.name
             );
+            if runs {
+                let result = module.results.contains(name);
+                self.project.offers(&reason, &module.path, name, result);
+            }
             self.st.hidden.insert(name.clone(), reason);
         }
     }
@@ -3009,7 +3035,10 @@ impl Play<'_> {
                 }
                 Give::Value | Give::Omitted => {
                     match self.lookup(&take.name) {
-                        Some(Found::Hidden(reason)) => return Err(reason),
+                        Some(Found::Hidden(reason)) => {
+                            self.project.wants(&reason);
+                            return Err(reason);
+                        }
                         Some(Found::Value(v)) => {
                             self.typed = true;
                             // Keep records intact when the role reads fields of each map
@@ -3121,8 +3150,12 @@ impl Play<'_> {
                 ),
             );
         }
-        self.keeps(module);
+        let runs = Self::always_runs(inh, when, each.is_some());
+        self.keeps(module, runs);
         let mut step = Step::new(&alias, None);
+        if runs {
+            self.receives(module, &mut step);
+        }
         step.session = self.seat(inh, line)?;
         self.ask_for(module, inh);
         self.st.gaps += usize::from(module.gaps);
