@@ -27,6 +27,7 @@ handler restart_timesyncd:
 sudo.user item.name:
     title: "Create the administrators"
     each: item in admins
+    maxFailures: len(admins) + 1
     uid: item.uid
     shell: item.shell ?? "/bin/bash"
 

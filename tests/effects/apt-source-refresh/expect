@@ -1,0 +1,8 @@
+1 succeeds
+1 writes /etc/apt/sources.list
+1 writes /srv/refreshed
+1 writes /srv/apt-requests
+2 succeeds
+2 keeps /etc/apt/sources.list
+2 keeps /srv/refreshed
+2 keeps /srv/apt-requests

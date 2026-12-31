@@ -1,0 +1,9 @@
+1 succeeds
+1 writes /etc/apt/sources.list.d/packages.list
+1 writes /etc/apt/sources.list.d/packages_example_invalid_archive.list
+1 removes /etc/apt/sources.list.d/obsolete.list
+1 writes /srv/repository-installed
+2 succeeds
+2 keeps /etc/apt/sources.list.d/packages.list
+2 keeps /etc/apt/sources.list.d/packages_example_invalid_archive.list
+2 keeps /srv/repository-installed

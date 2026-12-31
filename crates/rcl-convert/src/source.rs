@@ -103,6 +103,8 @@ pub struct Group {
     pub tags: Vec<String>,
     /// The title, an expression.
     pub title: String,
+    /// The name of the result bound by the whole group.
+    pub alias: Option<String>,
     /// The properties before `steps`.
     pub props: Vec<Prop>,
     /// The handlers of the group.
@@ -191,6 +193,17 @@ pub struct Handler {
 /// A field of a record type: the name, the type and whether it is optional.
 pub type TypeField = (String, String, bool);
 
+/// A closed operation that runs an entire loop as one task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operation {
+    /// The name at its call site.
+    pub name: String,
+    /// The names and types of the values read from the caller.
+    pub params: Vec<Param>,
+    /// The repeated step or group.
+    pub body: Vec<Item>,
+}
+
 /// A scenario file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct File {
@@ -210,6 +223,8 @@ pub struct File {
     pub templates: Vec<Template>,
     /// Sessions of `sudo` as another user: the name and the expression for the user.
     pub sessions: Vec<(String, String)>,
+    /// Local operations that collect a whole task result.
+    pub operations: Vec<Operation>,
     /// Handlers.
     pub handlers: Vec<Handler>,
     /// The steps.
@@ -318,7 +333,8 @@ impl File {
         let _ = writeln!(out, "{}", mark(file, line));
     }
 
-    fn items(&self, out: &mut String, level: usize, list: &[Item]) {
+    /// Emits steps at the indentation of the caller.
+    pub(crate) fn items(&self, out: &mut String, level: usize, list: &[Item]) {
         for (i, item) in list.iter().enumerate() {
             // The formatter puts an empty line around a step with a block. One
             // with tags gets it too.
@@ -355,7 +371,11 @@ impl File {
         comments(out, level, &group.comments);
         tags(out, level, &group.tags);
         indent(out, level);
-        let _ = writeln!(out, "group {}:", group.title);
+        let _ = write!(out, "group {}", group.title);
+        if let Some(alias) = &group.alias {
+            let _ = write!(out, " as {alias}");
+        }
+        out.push_str(":\n");
         props(out, level + 1, &group.props);
         for h in &group.handlers {
             comments(out, level + 1, &h.comments);
@@ -487,6 +507,20 @@ impl File {
             for (name, user) in &self.sessions {
                 let _ = writeln!(s, "    {name}: sudo:\n        user: {user}");
             }
+            sections.push(s);
+        }
+        for op in &self.operations {
+            let mut s = String::new();
+            self.mark(&mut s, 0, &op.name);
+            let _ = writeln!(s, "operation {}:", op.name);
+            for p in &op.params {
+                let word = if p.secret { "secret" } else { "param" };
+                let _ = writeln!(s, "    {word} {}: {}", p.name, p.ty);
+            }
+            if !op.params.is_empty() {
+                s.push('\n');
+            }
+            self.items(&mut s, 1, &op.body);
             sections.push(s);
         }
         for h in &self.handlers {

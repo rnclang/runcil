@@ -306,6 +306,26 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/check-preview-mode.sh "$PWD/target/debug/runcil"
 
+      - name: Verify administrative sessions and CONNECT on a private PostgreSQL cluster
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          pg_bin=$(find /usr/lib/postgresql -name initdb -type f | sort -V | tail -1)
+          test -x "$pg_bin"
+          PATH="$(dirname "$pg_bin"):$PATH"
+          export PATH
+          bin="$PWD/target/debug/runcil"
+          out=$(mktemp -d "$RUNNER_TEMP/grant.XXXXXX")
+          cd tests/postgres-connect
+          "$bin" convert playbook.yml -o "$out/export"
+          "$bin" build -o "$out/exported" "$out/export/playbook.rcl"
+          "$bin" build -o "$out/direct" legacy.yml
+          "$bin" convert accounts.yml -o "$out/sessions"
+          "$bin" build -o "$out/account-export" "$out/sessions/accounts.rcl"
+          "$bin" build -o "$out/account-direct" accounts.yml
+          sh check.sh "$out/exported" "$out/account-export"
+          sh check.sh "$out/direct" "$out/account-direct"
+
       - name: Run a program that was built before
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"

@@ -8,6 +8,7 @@
 //! becomes a step `fail` with the text of the input above it, and a line of
 //! the report. docs/convert.md lists what is converted and how.
 
+mod apt_source;
 mod args;
 mod become_user;
 mod by_system;
@@ -27,8 +28,10 @@ mod listeners;
 mod lists;
 mod local;
 mod modules;
+mod notified_loop;
 mod options;
 mod over;
+mod package_manager;
 mod passwd;
 mod play;
 mod plays;

@@ -78,15 +78,15 @@ Nothing of the result stays then, so the command can run again.
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
 | `run_once` | Literal `false` keeps the per-host behavior. Literal `true` requires a play naming exactly one of `localhost`, `127.0.0.1` or `::1`. Run that exported play once without an inventory. A local connection alone can still select several hosts. A check on the first host can give a different answer on the second, so the same restrictions apply to assertions and imports. |
-| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A loop ends at the first item that fails, and in Ansible the other items run before the task fails. A note says so once; `maxFailures` lets more items run. A task that needs several steps for an item, such as `state: touch`, becomes a `group` with `each`; there `register` and `no_log` are reported |
+| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A host task runs the selected items in order. A failure reaches `rescue` after the last item. The generated `maxFailures` is one above the item count, so even if every item fails, the whole task can finish. A task that cannot use this limit reports when it could stop early. A task with several steps for an item uses a `group` with `each`. A registered group reports whether the task changed, failed or skipped every item. The converter reports `no_log` on a group and `register` on a group that includes a command. |
 | `with_subelements`, `loop` with the `subelements` filter | Iterate over pairs from a list of records and one named list field. An `each` over two nested comprehensions preserves order and duplicates. Read the parent as `item.0` and the child as `item[1]`. The lookup omits the child list from its copy of the parent. The filter keeps it. Neither changes the source. A Boolean `skip_missing` permits a missing list. A null value or a scalar still fails. A lookup needs at least one other field, all other fields required, and no `skipped` flag. Nested keys, a whole pair as a value, and computed indices need a manual step. |
 | `with_dict: "{{ labels }}"` | A loop over `labels` with `dict2items`. Each item has `key` and `value`. With `when: labels is defined`, both forms use an empty map if `labels` is missing. Other conditions still apply to each pair. A fixed record keeps the order of its fields. A map gives the keys in sorted order and the report says so. A literal YAML mapping, a list of mappings or text around the expression still needs a manual step. A task with two loop keywords is reported. |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
-| `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop with `ignore_errors` gets a note: a changed item notifies them, and in Ansible only a loop without a failed item does |
+| `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop runs in a local operation. Its caller notifies the handlers once when at least one item changed and no item failed, even with `ignore_errors`. A skipped item has no effect. The caller passes ordinary inputs and the play's `HostFacts` in `args` and binds explicit secrets separately in `using`. For a single-step loop, `no_log` covers the operation call and each item. The converter reports combinations that need a previous task result, a computed secret, `register` or `failed_when: false`. |
 | `become: true` | the session `sudo` before every step on the host |
 | `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. With `become: true` a task can also name a text parameter with a default using `become_user: "{{ account }}"`. The session reads that parameter at invocation. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
-| `ignore_errors: true` | `policy: allowFail: true`. A task can also use `"{{ ansible_check_mode }}"` or its negation to allow a failure in one mode only |
+| `ignore_errors` | `policy: allowFail` with a Boolean input or expression, including `"{{ ansible_check_mode }}"`. A task inherits a block or play condition and can override it with `false`. Its own variables apply when the step tests the condition. A failure still counts as failed for `register`. A condition on a loop must apply to the whole list. A group tolerates failures at the item boundary, so a failed precondition stops the current item. The converter reports a condition that depends on the item, a policy on `set_fact` or one that could let a task bypass a required step. |
 | `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen`. `failed_when: false` gives `allowFail: true` too, because `failedWhen` is evaluated only after the program ran, and a program that is not installed does not run. For another condition the run ends there, and a note says so unless Ansible fails too. Where the task goes on after a failure, the result of such a program has failed and changed nothing, whatever the two conditions say: a note says so where a handler or a later task can see it |
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen` with the opposite condition |
 | `tags` of a task | `@tags(...)` before the step |
@@ -97,6 +97,7 @@ Nothing of the result stays then, so the command can run again.
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
 | `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
+| `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
@@ -244,6 +245,13 @@ An octal integer such as `0400`, a string such as `"400"` and the free-form
 argument `mode=400` all give `0o400`. These rules apply to literal mode
 arguments. The operation must also support the requested permissions.
 
+For a local `copy` or `template`, a directory in place of a regular
+source file stops the search. If both `files/tool/` and `tool` exist,
+the converter reports the directory. It cannot replace a recursive
+copy with a copy of the other file. An absent `files/tool` still allows
+the playbook to use `tool` beside it. The same rule applies under
+`templates/` and in roles.
+
 For a local `copy` or `template` with `mode: preserve`, the converter
 reads the Unix permissions from the file that supplies the bytes. A
 template uses its own permissions before rendering. The exported `file`
@@ -295,7 +303,7 @@ case where the converter first makes a separate task for each file.
 | `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` (see [APT index updates and removals](#apt-index-updates-and-removals)), `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern outside the supported APT removals, a file, a URL and a group of packages are reported, and so is an empty list in the task. An update alone becomes `apt.refresh` for `apt` and `exec "pacman --sync --refresh"` for `pacman`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. With `daemon_reload: true`, `systemd.reload` of `std/systemd` runs first. A Boolean expression such as `"{{ unit is changed }}"` guards only that reload. The service step still runs when the unit is unchanged. A literal `masked` adds `systemd.mask`. The step sets or removes the persistent mask before the service checks whether the unit is enabled or running. A mask together with a request to start or enable the unit is reported, as are `scope` other than `system` and `daemon_reexec`. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks` and `trim_blocks`, here or in a first line `#jinja2:` of the template, change how the converter reads the template. The other options of that line, such as `variable_start_string`, are reported. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
-| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. `remote_src` is reported |
+| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. For `remote_src: true`, see [Files on the managed host](#files-on-the-managed-host). |
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`, `touch`), `owner`, `group`, `mode`, `src` of a link. `touch` becomes a step `fs.stat`, a `file` with an empty content if nothing is there, and a `file` with the attributes otherwise. A file that exists also gets the time of now, with the command `touch`, unless `modification_time` and `access_time` are `preserve`. If a directory is there, a `touch` with `owner`, `group` or `mode` fails. Ansible gives the `owner`, `group` and `mode` of a `directory` also to each directory that it creates above it, and the step creates those with the mode `0o755`: the first such task gets a note. `recurse` and `hard` are reported. The `owner`, `group` and `mode` of a link go to what it points to, as in Ansible, if something is there: that needs a whole path in `src`, and a relative one is reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way. A `directory` whose path is a symbolic link to one fails, and Ansible accepts the link. `link` also makes a link to a path that does not exist, and Ansible fails there without `force` |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. If `regexp` does not find the new line, the pattern is `(?:regexp)\|^the new line$`, so that the second run finds it. Flags such as `(?i)` move to the start of the pattern and hold for the new line too. If the pattern finds several lines, the step fails, and Ansible replaces the last of them: a note says so once. `state: absent` fails for a file that does not exist. A line with a line break, other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
@@ -305,7 +313,8 @@ case where the converter first makes a separate task for each file.
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
-| `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
+| `apt_repository` with `signed-by` | Private [source editor](#apt-source-entries-with-a-keyring) | One keyring, optional architecture, `filename`, `mode`, `state`, `update_cache`, `update_cache_retries` |
+| `apt_repository` without `signed-by` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
 | `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. A loop over fixed records can supply `mode: "{{ item.mode }}"` and `checksum: "sha256:{{ item.digest }}"`. Every value must be public and known, with ordinary permission bits and 64 hexadecimal digits for each digest. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body`, `body_format` (`raw` or `json`), `headers` (a mapping with literal names and text values, which may use secrets), `url_username`, `url_password`. With `body_format: json`, a string goes through as written. Other supported data becomes JSON. When the body reads a string parameter of a role, pass a plain YAML string to that role. The converter reports a different type before turning it into text. Spacing and escapes can differ. Use literal string keys in mappings. A JSON request gets `Content-Type: application/json` unless the task sets that header |
@@ -330,8 +339,9 @@ case where the converter first makes a separate task for each file.
 | `community.crypto.openssl_csr` | `tls.request` | `path`, `privatekey_path`, `common_name` for one DNS name, `owner`, `group` and an explicit `mode` of 0600, 0640 or 0644 |
 | `community.crypto.x509_certificate` | `tls.selfSigned` | `provider: selfsigned`, `path`, `privatekey_path`, `csr_path`, `selfsigned_not_after` in days such as `+90d`, `owner`, `group` and the same modes as a request |
 | `mount` | `mount.point` of `std/mount` | `path`, `src` as `source`, `fstype` as `type`, `opts` as the list `options`, `dump`, `passno` as `pass`, `fstab` as `table`, and the states `mounted`, `present` (`apply: false`), `absent` and `absent_from_fstab`. The directory stays with `absent`, and a note says so. The step fails if another file system is mounted at `path`. Swap space (`path: none`, `fstype: swap`) with the states `present` and `absent` becomes a `file.line` for the table. The other states, `boot: no`, `backup` and `opts_no_log: yes` are reported: write `no_log: true` for the task instead |
-| `postgresql_user` | `postgres.role` and `postgres.password` of `std/postgres` | `name`, `state`, `role_attr_flags` as `superuser`, `createDatabase` and the other attributes, `conn_limit` as `connectionLimit`, `password` as a second step, `login_host` or `login_unix_socket` as `host`, `login_port` as `port`, `login_user` as `user` (`postgres` without it, as in Ansible). A role that exists and cannot log in can do so after the step, and Ansible leaves that alone. `login_password` is reported: `psql` reads a password from `.pgpass`. So are an empty password, `expires`, `comment`, `configuration`, `priv` and `fail_on_user: no` |
-| `postgresql_db` | `postgres.database` of `std/postgres` | `name`, `state` (`present` and `absent`), `owner`, `encoding`, `lc_collate` as `collate`, `lc_ctype` as `ctype`, `template`, and the connection as above. `tablespace`, `conn_limit`, `comment`, `force` and the other states are reported |
+| `postgresql_user` | `postgres.role` and `postgres.password` of `std/postgres` | `name`, `state`, `role_attr_flags` as `superuser`, `createDatabase` and the other attributes, `conn_limit` as `connectionLimit`, `password` as a second step, `login_db` (formerly `db`) as `adminDatabase` on both steps, `login_host` or `login_unix_socket` as `host`, `login_port` as `port`, `login_user` as `user` (`postgres` without it, as in Ansible). A role that exists and cannot log in can do so after the step, and Ansible leaves that alone. `login_password` is reported: `psql` reads a password from `.pgpass`. So are an empty password, `expires`, `comment`, `configuration`, `priv` and `fail_on_user: no` |
+| `postgresql_db` | `postgres.database` of `std/postgres` | `name`, `state` (`present` and `absent`), `owner`, `encoding`, `lc_collate` as `collate`, `lc_ctype` as `ctype`, `template`, `maintenance_db` as `adminDatabase` and the connection as above. `tablespace`, `conn_limit`, `comment`, `force` and the other states are reported |
+| `postgresql_privs` | `postgres.connect` of `std/postgres` | `type: database`, `privs: CONNECT`, `state: present` or no state. One named role in `roles` gets a direct grant on `login_db` (also `database` or `db` from earlier collections). An explicit `objs` may select another single literal database. The session still uses `login_db` as `adminDatabase`. The other connection options work as for `postgresql_db`. If it refuses the connection, the grant fails. No lists, implicit roles, grant options or revocations |
 | `mysql_user`, `mariadb_user` | `mysql.user` and `mysql.password` of `std/mysql` | `name`, `host`, `state`, `priv` as `grants`, `password` as a second step, `login_host` as `server`, `login_port` as `port`, `login_user` as `login`, `config_file` as `optionFile`. A `priv` without `*.*` takes away the rights on the whole server, so the step names `*.*` with an empty list. Ansible also takes away the rights on every other object, and the step does not: a note says so. `_` in the name of a database is a pattern in Ansible, and stands for itself in the step. `login_unix_socket` is left out, with a note. A `priv` that a variable decides, `%` in the name of a database, rights on columns and routines, `append_privs: yes`, another `update_password` than `always`, `encrypted: yes`, `plugin`, `tls_requires`, `resource_limits` and `login_password` are reported |
 | `mysql_db`, `mariadb_db` | `mysql.database` of `std/mysql` | `name` (a step for each name of a list), `state` (`present` and `absent`), `encoding` as `characterSet`, `collation`, and the connection as above. `utf8` becomes `utf8mb3`, which is what the servers read. Ansible gives both only to a new database, and the step also changes them for one that exists: a note says so. `dump` and `import` are reported |
 | `hostname` | `system.hostName` of `std/system` | `name`. `use` is left out: the step writes `/etc/hostname` and the kernel itself. A name with other characters than letters, digits, `-` and dots fails. Ansible also changes the facts, and a scenario reads them once: a note says so |
@@ -348,6 +358,43 @@ On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
 Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
 fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
 directory that BusyBox creates has the mode `2755`.
+
+### APT source entries with a keyring
+
+A `deb` line with one `signed-by` path and optionally one `arch` becomes a
+call to `./generated/apt-source.rcl`. This module travels with the export.
+The native `apt.repository` operation still owns a whole deb822 file.
+Keep the keyring on the target. Neither conversion nor the source edit
+reads the key, fetches one or installs one. APT itself checks signatures
+when updating the index.
+
+The module searches the main list and the visible `*.list` files in
+`/etc/apt/sources.list.d`. It enables a matching commented entry in place.
+If the entry is missing, it appends it to `<filename>.list`. Without
+`filename`, the URL determines the name. `state: absent` removes only an
+enabled match, removing the file if the last line goes away. Matching
+compares the source text, including option order, before a trailing comment.
+Unrelated lists are left alone even when Ansible rewrites them.
+
+Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
+URL without credentials, one absolute `.asc` or `.gpg` path and a simple
+filename. For a flat archive use a suite ending in `/` and no components.
+Keep source files regular, root-owned and free of hard links. The module
+stops on ambiguous matches, nonstandard APT paths or unsupported modes.
+Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
+`mode`. Otherwise the module keeps existing permissions or applies the
+target's creation mask to `0666` for a new file. Give an explicit mode
+if the result would allow other users to write the source.
+
+After an edit the module calls `apt.refresh` immediately unless
+`update_cache: false`. Preview predicts the edit and leaves the index alone.
+A failed refresh restores the earlier contents if they still match the
+edit, then reports the failure. Run only one editor at a time. The update
+lock covers the index. It does not serialize edits to source lists.
+`update_cache_retries` sets the number of attempts, five by default.
+The conversion report notes the two-second retry interval, which differs
+from Ansible's randomized backoff, and the status record described below.
+An explicit retry delay limit is unsupported.
 
 ### APT index updates and removals
 
@@ -401,6 +448,24 @@ An explicit `autoremove: true` without names or an index request becomes
 `apt.removeUnused`. It can purge residual configuration only when requested.
 For `upgrade: dist` with `autoclean: true`, Ansible returns after the upgrade.
 The converter reports that behavior and emits no extra cache cleanup.
+
+### Files on the managed host
+
+For `copy` with `remote_src: true`, both `src` and `dest` are absolute
+file paths on the same host. The converter keeps the source out of the
+project. The generated `fs.stream` supplies the bytes to `file` in that
+session. This also works for binary files. The target needs `test` for the
+readability check. Preview uses `cmp` and `find` to predict replacement
+of an existing file. Application uses the result of `file` itself. The
+converter reports the restriction to regular files. A missing or unreadable source, a symbolic link or a
+directory stops the task before the write.
+
+Give an explicit mode or `mode: preserve` to take the source permissions.
+For replacement, give both `owner` and `group` to make the destination
+identity unambiguous. With `force: false`, an existing regular file keeps
+its bytes and attributes. The source must still be readable. The converter
+reports recursive copies, a computed `force`, `backup`, `validate`, link
+handling, and policies that could continue after a failed check.
 
 ### Secrets
 
@@ -1189,9 +1254,24 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
+| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
+
+The package manager observation runs only when a task needs it, including
+during preview and runs that select tags. Conversion embeds the observation
+in `generated/package-manager.sh`. Changing a package tool later in the play
+does not change the value seen by a subsequent role. A role converted on its
+own takes the value as an input. An explicit variable can supply a value when
+fact gathering is off. A cached fact or a later `setup` task needs review.
+
+The observation supports the Debian, Red Hat, Alpine, Arch and SUSE families.
+For example, the Red Hat check follows the target of `dnf` to distinguish
+`dnf5` and recognizes a booted OSTree system. Where APT might belong to RPM,
+a query for the owner of the executable can create a database, even during
+preview. The observation stops in this case. It also stops on an unsupported
+system. This translation does not select a manager for native package steps.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 

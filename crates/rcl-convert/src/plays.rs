@@ -463,7 +463,9 @@ impl Entry {
             match take.give {
                 Give::Host => call.host = Some(take.ident.clone()),
                 Give::Secret => call.secrets.push(take.ident.clone()),
-                Give::Value | Give::Omitted | Give::Nothing => call.given.push(take.ident.clone()),
+                Give::Value | Give::Omitted | Give::Manager | Give::Nothing => {
+                    call.given.push(take.ident.clone())
+                }
             }
         }
         self.calls.push(call);

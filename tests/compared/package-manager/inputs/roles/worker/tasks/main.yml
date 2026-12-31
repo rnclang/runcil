@@ -1,0 +1,5 @@
+- name: Save the name selected before the first task
+  copy:
+    dest: "{{ out }}/role"
+    content: "{{ ansible_facts.pkg_mgr }}"
+    mode: "0600"

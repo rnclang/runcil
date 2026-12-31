@@ -152,6 +152,7 @@ const MODULES: &[&str] = &[
     "mount",
     "postgresql_user",
     "postgresql_db",
+    "postgresql_privs",
     "mysql_user",
     "mysql_db",
 ];
@@ -318,6 +319,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "unarchive" => unarchive(p, args, line)?,
         "postgresql_user" => databases::postgresql_user(p, args, line)?,
         "postgresql_db" => databases::postgresql_db(p, args, line)?,
+        "postgresql_privs" => databases::postgresql_privs(p, args, line)?,
         "mysql_user" => databases::mysql_user(p, args, line)?,
         "mysql_db" => databases::mysql_db(p, args, line)?,
         "setup" => {
@@ -1491,7 +1493,7 @@ pub(crate) const GENERAL: [&str; 10] = [
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// The note about a loop with an item that fails, once in a report too.
-pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
+pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails in this form, and in Ansible the other items run before the task fails";
 
 /// The note about a search without a match.
 pub(crate) const NOTHING_FOUND: &str = "regex_search without a match gives an empty text here and None in Ansible: a comparison with a text and the text None can differ. This holds for every regex_search";
@@ -1536,11 +1538,163 @@ fn into_directory(dest: Arg, name: Option<&str>) -> Arg {
     }
 }
 
+/// Keep both paths in the same session. A dry run never reads a stream,
+/// so compare the files and the requested attributes on that host.
+fn host_copy(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    dest: &Arg,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let src = args.get(&["src"]).ok_or("remote_src needs src")?;
+    if args.has(&["content"]) {
+        return Err("remote_src with content is not converted".into());
+    }
+    for path in [&src, dest] {
+        if path.raw().is_some_and(|s| s.is_empty() || s.ends_with('/')) {
+            return Err("remote_src needs two file paths, without a trailing slash".into());
+        }
+    }
+    let src = p.path(&src, line)?;
+    let dest = p.path(dest, line)?;
+    let replace = opt_bool(p, args, &["force"], line)?.unwrap_or(true);
+    let owner = args
+        .get(&["owner"])
+        .map(|a| p.string(&a, line))
+        .transpose()?;
+    let group = args
+        .get(&["group"])
+        .map(|a| p.string(&a, line))
+        .transpose()?;
+    if replace && (owner.is_none() || group.is_none()) {
+        // Ansible can give a replacement file the identity of the caller.
+        // Runcil would instead keep the previous owner and group.
+        return Err("remote_src with replacement needs explicit owner and group".into());
+    }
+    let mode = args
+        .get(&["mode"])
+        .ok_or("remote_src needs mode or mode: preserve")?;
+    let original = p.free_ident("original");
+    let existing = p.free_ident("existing");
+    let payload = p.free_ident("payload");
+    let mode = if mode.literal_text() == Some("preserve") {
+        // The source check fails before a missing source can reach the write.
+        format!("{original}.output.permissions if {original}.output has value else 0o600")
+    } else {
+        p.mode(&mode, line)?
+    };
+
+    let inspect = |path: &str, alias: &str, test: &str| {
+        let mut step = Step::new("fs.stat", Some(path.to_owned()));
+        step.alias = Some(alias.to_owned());
+        let invalid = format!(
+            "result.failed or not startsWith({path}, \"/\") or endsWith({path}, \"/\") or ({test})"
+        );
+        Op {
+            looks: true,
+            required: true,
+            policy: vec![Prop::expr("failedWhen", invalid)],
+            ..Op::host(step)
+        }
+    };
+    let mut ops = vec![
+        inspect(
+            &src,
+            &original,
+            "result.output is null or result.output.kind != \"file\"",
+        ),
+        inspect(
+            &dest,
+            &existing,
+            "result.output has value and result.output.kind != \"file\"",
+        ),
+    ];
+    // A skipped write still requires a readable source on the target.
+    let readable = Step::new("exec.read", Some(format!("[\"test\", \"-r\", {src}]")));
+    ops.push(Op {
+        looks: true,
+        ..Op::host(readable)
+    });
+    let none = format!("{existing}.output is null");
+    let some = format!("{existing}.output has value");
+    let mut file = Step::new("file", Some(dest.clone()));
+    file.prop("content", format!("{payload}.output"));
+    file.prop("mode", &mode);
+    if let Some(user) = &owner {
+        file.prop("owner", user);
+    }
+    if let Some(name) = &group {
+        file.prop("group", name);
+    }
+    let mut write = Op::host(file);
+    if let (true, Some(user), Some(name)) = (replace, owner, group) {
+        // A preview cannot read the stream. During a real write, use the
+        // result of the operation itself to decide whether to notify.
+        let present = both(
+            Typed::test(
+                "run.dryRun".into(),
+                level::ATOM,
+                "not run.dryRun".into(),
+                level::NOT,
+            ),
+            Typed::test(some.clone(), level::TEST, none, level::TEST),
+        );
+        let compare = p.free_ident("comparison");
+        let mut bytes = Step::new(
+            "exec.read",
+            Some(format!("[\"cmp\", \"-s\", {src}, {dest}]")),
+        );
+        bytes.alias = Some(compare.clone());
+        bytes.prop("okCodes", "[0, 1]");
+        ops.push(Op {
+            when: Some(present.clone()),
+            looks: true,
+            ..Op::host(bytes)
+        });
+        // find works with names and numeric IDs on Linux and macOS. Never
+        // descend into the path, even if it changes after the initial stat.
+        let identity = p.free_ident("ownership");
+        let mut attrs = Step::new(
+            "exec.read",
+            Some(format!(
+                "[\"find\", {dest}, \"-prune\", \"-user\", {user}, \"-group\", {name}, \"-print\"]"
+            )),
+        );
+        attrs.alias = Some(identity.clone());
+        ops.push(Op {
+            when: Some(present),
+            looks: true,
+            ..Op::host(attrs)
+        });
+        write.changed = Some(format!(
+            "(({existing}.output.permissions if {some} else -1) != ({mode}) or ({compare}.exitCode ?? 1) != 0 or ({identity}.stdout ?? \"\") == \"\") if run.dryRun else (result.changed ?? false)"
+        ));
+    } else {
+        write.when = Some(Typed::test(none, level::TEST, some, level::TEST));
+        write.changed = Some("true".into());
+    }
+    let mut stream = Step::new("fs.stream", Some(src));
+    stream.alias = Some(payload);
+    ops.push(Op {
+        looks: true,
+        ..Op::host(stream)
+    });
+    ops.push(write);
+    p.note(line, "remote_src expects a regular source and a regular or absent destination on the same host. A link or directory stops the task".into());
+    Ok(ops)
+}
+
 /// `copy` and `template`: a file with a content.
 fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let dest = args
         .get(&["dest", "path"])
         .ok_or_else(|| format!("{module} needs dest"))?;
+    if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
+        if module != "copy" {
+            return Err("remote_src is only supported for copy".into());
+        }
+        return host_copy(p, args, &dest, line);
+    }
     let src = args.get(&["src"]);
     let name = src.as_ref().and_then(crate::sources::source_leaf);
     let slash = dest.clone();
@@ -1554,9 +1708,6 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
         return Err(format!(
             "{module} into a directory is not converted: give the path of the file"
         ));
-    }
-    if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
-        return Err("remote_src is not converted".into());
     }
     if opt_bool(p, args, &["follow"], line)? != Some(true) {
         p.note(line, THROUGH_LINKS.into());
@@ -1846,6 +1997,68 @@ fn flags_of(pattern: &str) -> (&str, &str) {
         flags.then_some(end + 3)
     });
     pattern.split_at(end.unwrap_or(0))
+}
+
+/// A check for lines that would be removed must never call the editor.
+/// Python reads text with universal newlines. A regexp sees the final LF
+/// of each terminated line. An equality test sees just the body.
+pub(crate) fn check_lines(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    line: usize,
+    hidden: bool,
+) -> Result<Vec<Op>, Reason> {
+    let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
+    if args.get(&["state"]).as_ref().and_then(Arg::literal_text) != Some("absent") {
+        return Err("check_mode of lineinfile needs state absent".into());
+    }
+    let literal = |a: Arg| match a.scalar() {
+        Some(Scalar::Str(s)) if !s.contains(['\r', '\n']) => Ok(s.clone()),
+        _ => Err("checking for a line needs a literal string without a line break"),
+    };
+    let test = if let Some(a) = args.get(&["regexp", "regex"]) {
+        let pattern = literal(a)?;
+        // Ansible also accepts a match just before the last LF for $.
+        // Keep only simple patterns whose syntax agrees in both engines.
+        let body = pattern.strip_suffix('$').unwrap_or(&pattern);
+        if body.contains(['$', '\\']) || body.contains("(?") || body.contains("[:") {
+            return Err("the pattern for a line check needs a common literal regexp".into());
+        }
+        checked_pattern(&pattern)?;
+        let pattern = if body == pattern {
+            pattern
+        } else {
+            format!(r"{body}(?:\n)?$")
+        };
+        format!("regex.matches(row[0], {})", source::string(&pattern))
+    } else if let Some(a) = args.get(&["search_string"]) {
+        format!("contains(row[0], {})", source::string(&literal(a)?))
+    } else if let Some(a) = args.get(&["line", "value"]) {
+        format!(
+            r#"replace(row[0], "\n", "") == {}"#,
+            source::string(&literal(a)?)
+        )
+    } else {
+        return Err("checking for absent lines needs a regexp, search_string or line".into());
+    };
+    let (mut probe, _, exists) = look(p, &path);
+    probe.policy.push(Prop::expr(
+        "failedWhen",
+        r#"result.output has value and result.output.kind != "file""#,
+    ));
+    let mut read = Step::new("fs.read", Some(path));
+    if !hidden {
+        read.prop("sensitive", "true");
+    }
+    let lines = r#"regex.findAll(replace(replace(result.output, "\r\n", "\n"), "\r", "\n"), '[^\n]*\n|[^\n]+')"#;
+    let changed = format!("len([row for row in {lines} when {test}]) > 0");
+    let inspect = Op {
+        when: Some(exists),
+        changed: Some(changed),
+        ..Op::host(read)
+    };
+    p.note(line, "check_mode of lineinfile reports whether any lines would be removed. It reads a regular UTF-8 file and never edits it. A missing file reports no change".into());
+    Ok(vec![probe, inspect])
 }
 
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
@@ -3306,7 +3519,7 @@ fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
 }
 
 /// The words of a text. An insertion belongs to the word that has it.
-fn words_of(text: &str) -> Vec<&str> {
+pub(crate) fn words_of(text: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let (mut depth, mut start) = (0, None);
     for (at, c) in text.char_indices() {
@@ -3383,13 +3596,17 @@ fn is_plain_line(raw: &str) -> bool {
 
 fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let repo = args.get(&["repo"]).ok_or("apt_repository needs repo")?;
-    let computed = repo.literal_text().is_none();
-    let repo = match &repo {
+    let original = repo;
+    let computed = original.literal_text().is_none();
+    let repo = match &original {
         Arg::Scalar { raw, .. } if !computed || is_plain_line(raw) => raw.trim().to_owned(),
         _ => return Err("a repo that a variable gives is not converted".into()),
     };
     if computed && p.task_loops() {
         return Err("a repo that is not literal is not converted in a loop".into());
+    }
+    if repo.contains("signed-by=") {
+        return crate::apt_source::repository(p, args, &original, &repo, line);
     }
     if let Some(a) = args.get(&["state"])
         && a.literal_text() != Some("present")

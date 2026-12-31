@@ -1,0 +1,16 @@
+- hosts: localhost
+  gather_facts: true
+  vars:
+    packageManager: unchanged
+    kind: "{{ 'deb' if ansible_facts.pkg_mgr == 'apt' else 'other' }}"
+  roles:
+    - role: worker
+      tags: [packages]
+  tasks:
+    - name: Save the same value seen by the role
+      copy:
+        dest: "{{ out }}/main"
+        content: "{{ ansible_pkg_mgr }}={{ kind }} {{ packageManager }}"
+        mode: "0600"
+      when: ansible_facts["pkg_mgr"] in ["apt", "dnf", "dnf5", "pacman", "apk", "zypper"]
+      tags: [packages]

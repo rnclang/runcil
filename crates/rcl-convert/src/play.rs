@@ -225,6 +225,9 @@ pub struct State {
     /// A comparison had the name of a system or of a connection that Runcil
     /// does not have.
     pub(crate) foreign: bool,
+    /// One package manager observation per play, passed to included modules.
+    pub(crate) manager: Option<String>,
+    pub(crate) manager_source: crate::package_manager::Source,
     /// The name of the step that finds systemd.
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
@@ -320,6 +323,13 @@ struct Lazy {
     reads: Vec<(String, String)>,
 }
 
+/// The binding of a repeated step and a limit that no list of this size
+/// can reach, even when every item fails.
+struct Repetition {
+    clause: String,
+    limit: String,
+}
+
 /// The keywords that a block or a task gives to the tasks inside it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Inherit {
@@ -331,9 +341,8 @@ pub(crate) struct Inherit {
     /// each task, with the variables of the task.
     pub reads: Vec<String>,
     pub elevation: Elevation,
-    /// The condition for allowFail. Only literals and the run mode can
-    /// be decided independently of the values of a task.
-    pub ignore_errors: Option<&'static str>,
+    /// Resolve an inherited condition in the task's own variable scope.
+    pub ignore_errors: Option<Arg>,
     /// A block around the task has `delegate_to: localhost`.
     pub local: bool,
     /// The tags that Ansible gives the task: its own and those of the blocks
@@ -1797,7 +1806,7 @@ impl<'a> Play<'a> {
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
-        self.check_mode(node, short)?;
+        let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
             && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
@@ -1867,7 +1876,15 @@ impl<'a> Play<'a> {
         let when = joined_and(&when);
         let title = node.get("name").map(|n| self.title(n)).transpose()?;
         if modules::is_include(short) {
-            let items = self.include(node, short, &mut args, &inh, title, &when, each);
+            let items = self.include(
+                node,
+                short,
+                &mut args,
+                &inh,
+                title,
+                &when,
+                each.map(|e| e.clause),
+            );
             self.st.item = None;
             return items;
         }
@@ -1897,7 +1914,20 @@ impl<'a> Play<'a> {
         if short == "assert" {
             not_asserted(node, &inh)?;
         }
-        let out = modules::call(self, short, &mut args, node.line)?;
+        let out = if check_lines {
+            if inh.ignore_errors.is_some()
+                || ["failed_when", "changed_when", "until", "retries"]
+                    .iter()
+                    .any(|k| node.get(k).is_some())
+            {
+                return Err("a line check with a task policy is not converted".into());
+            }
+            modules::Out::Ops(modules::check_lines(
+                self, &mut args, node.line, inh.hidden,
+            )?)
+        } else {
+            modules::call(self, short, &mut args, node.line)?
+        };
         args.finish()?;
         let ops = match out {
             modules::Out::Values(entries) => {
@@ -1918,18 +1948,21 @@ impl<'a> Play<'a> {
         items
     }
 
-    /// Only `check_mode: false` is converted: check mode performs the task too.
-    fn check_mode(&mut self, node: &Node, module: &str) -> Result<(), Reason> {
+    /// A true return value selects the read-only line check.
+    fn check_mode(&mut self, node: &Node, module: &str) -> Result<bool, Reason> {
         let Some(c) = node.get("check_mode") else {
-            return Ok(());
+            return Ok(false);
         };
         if modules::is_include(module) {
             return Err(keyword_reason("check_mode"));
         }
-        if self.boolean(&Arg::of(c), c.line)? != "false" {
-            return Err("check_mode is converted only with false: a step that never changes the machine is one that a dry run performs".into());
+        match self.boolean(&Arg::of(c), c.line)?.as_str() {
+            "false" => Ok(false),
+            "true" if module == "lineinfile" => Ok(true),
+            _ => Err(format!(
+                "check_mode is converted only with false for {module} outside a check for absent lines"
+            )),
         }
-        Ok(())
     }
 
     /// Reads the keywords that a task or a block passes on.
@@ -1957,13 +1990,9 @@ impl<'a> Play<'a> {
             }
         }
         if let Some(i) = node.get("ignore_errors").map(Arg::of) {
-            inh.ignore_errors = match self.boolean(&i, node.line)?.as_str() {
-                "true" => Some("true"),
-                "false" => None,
-                "run.dryRun" => Some("run.dryRun"),
-                "not run.dryRun" => Some("not run.dryRun"),
-                _ => return Err("an ignore_errors that a variable decides is not converted".into()),
-            };
+            // A literal false also overrides an enclosing condition.
+            let dynamic = matches!(i.scalar(), Some(Scalar::Template(_)));
+            inh.ignore_errors = (dynamic || self.boolean(&i, node.line)? != "false").then_some(i);
         }
         if let Some(n) = node.get("no_log").map(Arg::of) {
             // Only what the run shows depends on it, so a variable is no
@@ -2005,7 +2034,8 @@ impl<'a> Play<'a> {
                         && t.absent == Absent::Never
                         && !t.secret
                         && self.st.lines.len() == before.lines.len()
-                        && self.st.facts == before.facts =>
+                        && self.st.facts == before.facts
+                        && self.st.manager == before.manager =>
                 {
                     return Ok(t.code);
                 }
@@ -2065,7 +2095,7 @@ impl<'a> Play<'a> {
         name: &str,
         condition: Option<&Node>,
         when: &[Typed],
-    ) -> Result<String, Reason> {
+    ) -> Result<Repetition, Reason> {
         let flatten = keyword == "with_items";
         let input = match keyword {
             "with_dict" => Some(dict_items(l)?),
@@ -2079,6 +2109,7 @@ impl<'a> Play<'a> {
             .and_then(positions)
             .filter(|_| keyword == "loop");
         let mut pair = false;
+        let mut size = None;
         let list = match (input.as_ref(), &Arg::of(l)) {
             (_, arg) if keyword == "with_subelements" => {
                 pair = true;
@@ -2124,6 +2155,7 @@ impl<'a> Play<'a> {
                 if flatten && values.iter().any(|v| matches!(v.ty, Ty::List(_))) {
                     self.flattened(values)?
                 } else {
+                    size = Some(values.len());
                     self.list_of(values, "item")?
                 }
             }
@@ -2193,7 +2225,14 @@ impl<'a> Play<'a> {
         };
         self.st.used.remove(&binding.ident);
         self.st.item = Some((name.to_owned(), binding));
-        Ok(format!("{names} in {code}"))
+        let limit = match size {
+            Some(n) => (n + 1).to_string(),
+            None => format!("len({code}) + 1"),
+        };
+        Ok(Repetition {
+            clause: format!("{names} in {code}"),
+            limit,
+        })
     }
 
     /// The lists and the single values of `with_items` as one list.
@@ -2243,17 +2282,16 @@ impl<'a> Play<'a> {
         inh: &Inherit,
         title: Option<String>,
         when: &Typed,
-        each: Option<String>,
+        each: Option<Repetition>,
         delegate: bool,
     ) -> Result<Vec<Item>, Reason> {
         let line = node.line;
         // A step that looks for something belongs to one item, so a group
         // goes over the list. It keeps the names of its steps.
-        let grouped = each.is_some() && ops.iter().any(|op| op.looks);
-        if grouped && node.get("register").is_some() {
+        let grouped = each.is_some() && (ops.iter().any(|op| op.looks) || ops.len() > 1);
+        if grouped && node.get("register").is_some() && ops.iter().any(|op| op.process) {
             return Err(
-                "register of a loop that needs more than one step for an item is not converted"
-                    .into(),
+                "register of a loop with a command and additional steps is not converted".into(),
             );
         }
         if grouped && inh.hidden {
@@ -2280,8 +2318,62 @@ impl<'a> Play<'a> {
         // failedWhen judges only what the operation did, and Ansible goes on
         // after every failure then, such as a program that is not installed.
         let never_fails = never_fails(node);
-        let allow = never_fails.then_some("true").or(inh.ignore_errors);
+        let condition = inh
+            .ignore_errors
+            .as_ref()
+            .map(|arg| self.boolean(arg, line))
+            .transpose()?;
+        let allow = never_fails
+            .then_some("true")
+            .or(condition.as_deref().filter(|v| *v != "false"));
+        // maxFailures controls scheduling. A limit above the item count
+        // lets every item run. The original policy decides whether the first
+        // failure reaches rescue after the last item.
+        let aggregate = each.is_some() && !notify.is_empty();
+        if aggregate
+            && (node.get("register").is_some() || never_fails || ops.iter().any(|op| !op.host))
+        {
+            return Err(
+                "a loop that notifies needs host operations without register or failed_when: false"
+                    .into(),
+            );
+        }
+        let finish_loop = each.is_some()
+            && (grouped || matches!(&ops[..], [op] if op.host && !op.required))
+            && (allow != Some("true") || aggregate);
+        let mut call = Step::default();
+        if aggregate {
+            call.session.clone_from(&session);
+            if inh.hidden {
+                call.prop("sensitive", "true");
+            }
+            if !inh.hook {
+                call.tags = inh.own_tags();
+            }
+        }
+        if each.is_some()
+            && let Some(test) = allow
+            && test != "true"
+            && (!finish_loop
+                || self.st.item.as_ref().is_some_and(|(_, item)| {
+                    reads_ident(test, &item.ident)
+                        || item
+                            .position
+                            .as_ref()
+                            .is_some_and(|p| reads_ident(test, &p.value))
+                }))
+        {
+            return Err(
+                "a loop with a conditional ignore_errors needs host operations and a condition independent of the item".into(),
+            );
+        }
         let tolerated = allow.is_some();
+        if module == "apt_repository"
+            && ops.iter().any(|op| op.required)
+            && node.get("changed_when").is_some()
+        {
+            return Err("changed_when on a source-list edit is not converted".into());
+        }
         if ops.iter().any(|op| op.required)
             && (tolerated
                 || node.get("failed_when").is_some()
@@ -2294,7 +2386,11 @@ impl<'a> Play<'a> {
             );
         }
         if let Some(condition) = allow {
-            policy.push(Prop::expr("allowFail", condition));
+            if aggregate {
+                call.prop("policy.allowFail", condition);
+            } else if !grouped {
+                policy.push(Prop::expr("allowFail", condition));
+            }
         }
         let until = node.get("until").map(Arg::of);
         let retries = node.get("retries").map(Arg::of);
@@ -2358,6 +2454,7 @@ impl<'a> Play<'a> {
         // has something to do. Ansible judges the task in any case.
         let looked = match &ops[..] {
             [first, _] if first.looks => first.step.alias.clone(),
+            [first, .., last] if first.required && last.when.is_some() => first.step.alias.clone(),
             _ => None,
         };
         let judged = |c: &Typed| c.constant() != Some(false);
@@ -2414,14 +2511,12 @@ impl<'a> Play<'a> {
             self.note(line, CHANGED_WITHOUT_PROGRAM.to_owned());
         }
         let changed_when = changed_when.map(|c| c.code);
-        if each.is_some() && !tolerated && ops.iter().any(|op| op.host || op.process) {
+        if each.is_some()
+            && !finish_loop
+            && !tolerated
+            && ops.iter().any(|op| op.host || op.process)
+        {
             self.note(line, crate::modules::ENDS_EARLY.to_owned());
-        }
-        if !notify.is_empty() && each.is_some() && inh.ignore_errors.is_some() {
-            self.note(
-                line,
-                "a changed item notifies the handlers here even if another item fails, and in Ansible only a loop without a failed item does".to_owned(),
-            );
         }
         let mut others = Vec::new();
         let last_alias = register
@@ -2451,7 +2546,7 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
-            let silent = register.is_some()
+            let silent = (register.is_some() || finish_loop)
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()
                 && step.get("creates").is_none()
@@ -2473,7 +2568,7 @@ impl<'a> Play<'a> {
             } else {
                 when
             };
-            if host {
+            if host && !aggregate {
                 step.session.clone_from(&session);
             }
             let mut props = Vec::new();
@@ -2484,7 +2579,10 @@ impl<'a> Play<'a> {
                 props.push(Prop::expr("when", when.code.clone()));
             }
             if let Some(e) = each.as_ref().filter(|_| !grouped) {
-                props.push(Prop::expr("each", e.clone()));
+                props.push(Prop::expr("each", e.clause.clone()));
+                if finish_loop {
+                    props.push(Prop::expr("maxFailures", e.limit.clone()));
+                }
             }
             props.append(&mut step.props);
             if env {
@@ -2554,7 +2652,7 @@ impl<'a> Play<'a> {
                     value: Value::Block(policy),
                 });
             }
-            if !notify.is_empty() && !looks {
+            if !notify.is_empty() && !looks && (!aggregate || i + 1 == result) {
                 let own = notify.iter().cloned().map(Waiting::Own);
                 self.st.notified.extend(own);
                 self.order_note(line);
@@ -2566,13 +2664,18 @@ impl<'a> Play<'a> {
                 } else {
                     format!("[{}]", notify.join(", "))
                 };
-                props.push(Prop::expr("notify", list));
+                if aggregate {
+                    call.prop("notify", list);
+                } else {
+                    props.push(Prop::expr("notify", list));
+                }
             }
             step.props = props;
-            if !inh.hook && !grouped {
+            if !inh.hook && !grouped && !aggregate {
                 step.tags = inh.own_tags();
             }
-            if i + 1 < result
+            if !grouped
+                && i + 1 < result
                 && counts
                 && let Some(name) = &register
             {
@@ -2580,7 +2683,8 @@ impl<'a> Play<'a> {
                 others.push(alias.clone());
                 step.alias = Some(alias);
             }
-            if i + 1 == result
+            if !grouped
+                && i + 1 == result
                 && let Some(name) = &register
                 && let Some(alias) = last_alias.clone()
             {
@@ -2604,6 +2708,9 @@ impl<'a> Play<'a> {
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
+                } else if module == "lineinfile" {
+                    // The internal read never supplies slurp's content field.
+                    typed::Kind::Other
                 } else {
                     kind
                 };
@@ -2635,13 +2742,43 @@ impl<'a> Play<'a> {
         }
         if let Some(each) = each.filter(|_| grouped) {
             let place = format!("Loop at {}:{line}", self.input.path);
-            return Ok(vec![Item::Group(Group {
+            let mut props = vec![Prop::expr("each", each.clause)];
+            if finish_loop {
+                props.push(Prop::expr("maxFailures", each.limit));
+            }
+            if !aggregate && let Some(condition) = allow {
+                props.push(Prop::expr("policy.allowFail", condition));
+            }
+            if let (Some(name), Some(alias)) = (&register, &last_alias) {
+                // A skipped task skips the whole group. Otherwise a run of
+                // skipped children alone would count as an executed item.
+                if when.constant() != Some(true) {
+                    props.push(Prop::expr("when", when.code.clone()));
+                }
+                let task = Registered::of(node, typed::Kind::Other, true, tolerated);
+                self.st.registered.insert(alias.clone(), task);
+                let mut binding = Binding::new(alias.clone(), Ty::Result(typed::Kind::Loop));
+                binding.fact = true;
+                self.bind(name, binding);
+                if self.st.fed {
+                    self.st.protected.insert(alias.clone());
+                }
+            }
+            items = vec![Item::Group(Group {
                 title: title.unwrap_or_else(|| source::string(&place)),
-                props: vec![Prop::expr("each", each)],
-                tags: if inh.hook { Vec::new() } else { inh.own_tags() },
+                alias: last_alias,
+                props,
+                tags: if inh.hook || aggregate {
+                    Vec::new()
+                } else {
+                    inh.own_tags()
+                },
                 steps: items,
                 ..Group::default()
-            })]);
+            })];
+        }
+        if aggregate {
+            return self.loop_call(items, call, line);
         }
         Ok(items)
     }
@@ -2796,6 +2933,9 @@ impl<'a> Play<'a> {
         when: &Typed,
         looped: bool,
     ) -> Result<Vec<Item>, Reason> {
+        if inh.ignore_errors.is_some() {
+            return Err("set_fact with ignore_errors is not converted: a values block has no failure policy".into());
+        }
         let selected = self.settable(node, inh, looped, "set_fact")?;
         if when.constant() == Some(false) {
             for (k, _) in &entries {
@@ -3128,6 +3268,17 @@ impl<'a> Play<'a> {
             "debugger",
         ];
         self.outer.run = Elevation::outside();
+        if node.get("gather_facts").is_some_and(|flag| {
+            !matches!(
+                Arg::of(flag)
+                    .literal_text()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("true" | "yes" | "on" | "y" | "1")
+            )
+        }) {
+            self.st.manager_source = crate::package_manager::Source::Unavailable;
+        }
         self.read_play(node);
         self.outer.listeners = self.listeners_of_play(node);
         let mut file = File::default();
@@ -3209,11 +3360,6 @@ impl<'a> Play<'a> {
         }
         file.tags = inh.own_tags();
         inh.passed.clone_from(&inh.tags);
-        if let Some(v) = node.get("ignore_errors").map(Arg::of)
-            && v.scalar() == Some(&Scalar::Bool(true))
-        {
-            inh.ignore_errors = Some("true");
-        }
         let own = node.get("vars").and_then(Node::entries).unwrap_or_default();
         let own: Vec<String> = own
             .iter()
@@ -3431,17 +3577,19 @@ impl<'a> Play<'a> {
                 }
             }
         }
-        let systemd = || {
-            let step = Step::new("fs.stat", Some(source::string("/run/systemd/system")));
-            (step, self.st.systemd.clone())
-        };
-        // Each one goes before the last one.
-        let reads = [systemd(), (Step::new("facts", None), self.st.facts.clone())];
-        for (mut step, ident) in reads {
-            if ident.is_none() {
-                continue;
-            }
-            step.alias = ident;
+        // Inserting each read at the same position puts the facts first.
+        let systemd = self.st.systemd.as_ref().map(|name| {
+            let path = source::string("/run/systemd/system");
+            (Step::new("fs.stat", Some(path)), name.clone())
+        });
+        let facts = self
+            .st
+            .facts
+            .as_ref()
+            .map(|name| (Step::new("facts", None), name.clone()));
+        let reads = [systemd, self.manager_probe(), facts];
+        for (mut step, ident) in reads.into_iter().flatten() {
+            step.alias = Some(ident);
             // Ansible reads the facts in a run of any tags.
             if (self.st.tagged || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
@@ -3683,9 +3831,14 @@ impl<'a> Play<'a> {
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
                 } else if computed
-                    || [&self.st.facts, &self.st.systemd, &self.st.host]
-                        .into_iter()
-                        .any(read)
+                    || [
+                        &self.st.facts,
+                        &self.st.systemd,
+                        &self.st.manager,
+                        &self.st.host,
+                    ]
+                    .into_iter()
+                    .any(read)
                 {
                     if let Err(reason) = self.computed_default(line, name, arg, t, out) {
                         self.unread_value(line, name, shown_type(arg), &reason);
@@ -4154,7 +4307,9 @@ fn until_failed(c: &Typed, kind: typed::Kind, judged: bool) -> Option<String> {
 
 /// The file `src` of a template in one of the directories `dirs`.
 pub(crate) fn template_file(dirs: &[PathBuf], src: &str) -> Option<PathBuf> {
-    source_file(dirs, "templates", src)
+    crate::sources::selected_source(dirs, "templates", src, false)
+        .ok()
+        .flatten()
 }
 
 /// The file `src` below the directory `kind` of one of `dirs`, or right in it.

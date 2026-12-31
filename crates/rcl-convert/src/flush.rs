@@ -95,7 +95,8 @@ fn play_notifications(waiting: &[Waiting], steps: &[Item]) -> Option<std::ops::R
         || steps[start..].iter().any(|item| match item {
             Item::Values(..) => true,
             Item::Step(step) => step.alias.is_some(),
-            Item::Group(_) | Item::Comment(_) => false,
+            Item::Group(group) => group.alias.is_some(),
+            Item::Comment(_) => false,
         })
     {
         return None;

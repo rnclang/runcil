@@ -5,7 +5,7 @@ FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b50
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
-        acl apt-utils attr less python3 python3-apt python3-debian python3-venv \
+        acl apt-utils attr gpg less python3 python3-apt python3-debian python3-venv \
     && mkdir --parents /effects/repository \
     && cd /effects/repository \
     && apt-get download jq libjq1 libonig5 tree \

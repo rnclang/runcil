@@ -718,10 +718,10 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "exec [\"/bin/sh\", \"-c\", \"rm -rf $item\"]:\n    each: item in [\"/srv/cache/*\", \"/srv/a /srv/b\"]",
+            "exec [\"/bin/sh\", \"-c\", \"rm -rf $item\"]:\n    when: not run.dryRun\n    each: item in [\"/srv/cache/*\", \"/srv/a /srv/b\"]",
             "script: f|-\n        ls \"$item\"",
             "exec [\"/bin/sh\", \"-c\", \"ls \\\"$item\\\"\"]:",
-            "sh \"ls $item\":\n    each: item in [\"/srv/a\", \"b.txt\"]",
+            "sh \"ls $item\":\n    when: not run.dryRun\n    each: item in [\"/srv/a\", \"b.txt\"]",
             "exec [\"/bin/sh\", \"-c\", \"ls $(join(item, \" \"))\"]:",
         ],
         lacks: &["one word"],
@@ -1803,7 +1803,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "    when: disks has value and len(disks) > 1 and item.size is missing\n",
+            "    when: disks has value and len(disks) > 1 and item.size is missing and not run.dryRun\n",
             "    each: item in words ?? []\n",
         ],
         lacks: &["not converted", "words has value"],
@@ -2887,8 +2887,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 1,
         has: &[
             "param users: list[User]? = null\n",
-            "exec \"add $(item.name)\":\n    when: item.old is missing\n    each: item in users ?? []\n",
-            "    when: go\n    each: item in parts ?? []\n",
+            "exec \"add $(item.name)\":\n    when: item.old is missing and not run.dryRun\n    each: item in users ?? []\n",
+            "    when: go and not run.dryRun\n    each: item in parts ?? []\n",
             "a.yml:9: not converted: names can be undefined there",
             "a.yml:12: not converted: assert without a condition",
         ],
@@ -4488,9 +4488,83 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "a.yml:3: note: a changed item notifies the handlers here even if another item fails",
+            "operation runItems:",
+            "maxFailures: 3",
+            "policy.allowFail: true",
+            "notify: again",
         ],
-        lacks: &["a.yml:7"],
+        lacks: &["a changed item notifies", "a.yml:7"],
+    },
+    Row {
+        name: "a notified task passes exactly the inputs of the loop to its operation",
+        files: &[
+            (
+                "a.yml",
+                r#"
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    letters: [a, b, a]
+    go: true
+    runItems: project
+    unused: diagnostic
+  tasks:
+    - command: /bin/echo fact
+      register: observed
+      changed_when: false
+    - name: Compute {{ letters[pos] }}
+      copy:
+        dest: "{{ out }}/{{ runItems }}-{{ pos }}"
+        content: |
+          {{ letters[pos] }}
+          {{ row }}
+          unused and observed are literal text
+        mode: "0600"
+      vars:
+        row: "{{ runItems }}!"
+      loop: "{{ range(letters | length) | list }}"
+      loop_control:
+        loop_var: pos
+      when: go
+      tags: [one]
+      notify: [reload, inspect]
+    - name: Export {{ item }}
+      template:
+        src: line.j2
+        dest: "{{ out }}/record-{{ item }}"
+        mode: "0644"
+      loop: "{{ letters }}"
+      become: true
+      notify: inspect
+  handlers:
+    - name: reload
+      copy: {dest: "{{ out }}/reloaded", content: yes1, mode: "0600"}
+    - name: inspect
+      copy: {dest: "{{ out }}/inspected", content: yes2, mode: "0600"}
+"#,
+            ),
+            ("line.j2", "{{ item }} for {{ runItems }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "operation runItems_2:\n    param go: bool\n    param letters: list[string]\n    param out: string\n    param runItems: string",
+            "each: pos, element in letters\n        maxFailures: len(letters) + 1",
+            "unused and observed are literal text",
+            "@tags(one)\nrunItems_2:",
+            "notify: [reload, inspect]",
+            "operation runItems_3:",
+            "content: render(line, item: item, runItems: runItems)",
+            "sudo.runItems_3:",
+        ],
+        lacks: &[
+            "param unused:",
+            "param observed:",
+            "param pos:",
+            "param element:",
+            "sudo.file ",
+        ],
     },
     // Results of loops and of failures that a task ignores.
     Row {
@@ -4520,8 +4594,16 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["when: r.failed\n", "when: r.changed == true\n"],
-        lacks: &["iterations"],
+        has: &[
+            "maxFailures: 3",
+            "exec \"failed\":\n    when: r.failed\n",
+            "when: r.changed == true\n",
+        ],
+        lacks: &[
+            "a loop ends at the first item",
+            "policy.allowFail:",
+            "r.iterations",
+        ],
     },
     Row {
         name: "changed of a command that may fail",
@@ -6515,7 +6597,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "sysctl.value \"vm.swappiness\":\n    value: \"60\"\n    path: \"/etc/sysctl.conf\"\n",
             "sysctl.value \"net.c\":\n    value: \"1\"\n    path: \"/etc/sysctl.d/a.conf\"\n",
-            "sysctl.value item.name:\n    each: item in items\n    value: item.value\n    apply: load\n",
+            "sysctl.value item.name:\n    each: item in items\n    maxFailures: len(items) + 1\n    value: item.value\n    apply: load\n",
             "a.yml:7: note: sysctl of Ansible writes 1 for a value such as yes",
             "sysctl.value \"a\":\n    state: \"absent\"\n",
             "import \"std/system\" as system\n",
@@ -6568,7 +6650,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "a.yml:4: note: sleep: 0 of wait_for becomes a pause of one second",
             "    each: item in [80, 443]\n",
             "        sleep 10s\n",
-            "        net.check \"127.0.0.1\":\n            port: item\n            connectTimeout: 5s\n            policy:\n                allowFail: true\n                attempts: 20\n                delay: 1s\n                timeout: 20s\n",
+            "    policy.allowFail: true\n    steps:\n",
+            "        net.check \"127.0.0.1\":\n            port: item\n            connectTimeout: 5s\n            policy:\n                attempts: 20\n                delay: 1s\n                timeout: 20s\n",
         ],
         lacks: &[],
     },
@@ -6603,8 +6686,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "postgres.role app as made_2:\n    user: \"postgres\"\n    createDatabase: true\n    superuser: false\n    connectionLimit: 5\n",
             "postgres.password app as made:\n    user: \"postgres\"\n    using:\n        password: \"s3cret\"\n",
-            "postgres.role item.name:\n    each: item in users\n    host: \"/run/pg\"\n    user: \"postgres\"\n",
-            "postgres.password item.name:\n    when: item.password has value\n    each: item in users\n    host: \"/run/pg\"\n    user: \"postgres\"\n    using:\n        password: item.password\n",
+            "each: item in users\n    maxFailures: len(users) + 1\n    steps:\n        postgres.role item.name:\n            host: \"/run/pg\"\n            user: \"postgres\"\n",
+            "        postgres.password item.name:\n            when: item.password has value\n            host: \"/run/pg\"\n            user: \"postgres\"\n            using:\n                password: item.password\n",
             "postgres.role \"old\":\n    port: 5433\n    user: \"admin\"\n    state: \"absent\"\n    login: false\n",
             "postgres.database \"shop\":\n    host: \"db.example.com\"\n    user: \"postgres\"\n    owner: app\n    encoding: \"UTF-8\"\n    collate: \"C\"\n    template: \"template0\"\n",
             "postgres.database \"old\":\n    user: \"postgres\"\n    state: \"absent\"\n",
@@ -6627,7 +6710,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "a.yml:10: not converted: priv of postgresql_user",
             "a.yml:11: not converted: the state dump of postgresql_db",
             "a.yml:12: not converted: tablespace of postgresql_db",
-            "a.yml:13: not converted: another maintenance_db",
+            "postgres.database \"a\":\n    adminDatabase: \"other\"",
             "a.yml:14: not converted: the module other.collection.postgresql_db",
         ],
         lacks: &[],
@@ -6645,7 +6728,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "    login: \"root\"\n    grants:\n        \"$db.*\": [\"ALL\", \"GRANT OPTION\"]\n        \"my_log.*\": [\"SELECT\", \"INSERT\"]\n        \"x.y\": [\"DELETE\"]\n        \"*.*\": []\n",
             "a.yml:5: note: login_unix_socket is left out",
             "a.yml:5: note: mysql_user takes away the rights on every object",
-            "mysql.password item.name:\n    when: item.password has value\n    each: item in users\n    host: item.host\n    using:\n        password: item.password\n",
+            "each: item in users\n    maxFailures: len(users) + 1\n    steps:\n        mysql.user item.name:\n            host: item.host\n\n        mysql.password item.name:\n            when: item.password has value\n            host: item.host\n            using:\n                password: item.password\n",
             "mysql.user \"root\":\n    optionFile: \"/root/admin.cnf\"\n    grants:\n        \"*.*\": [\"ALL\", \"GRANT OPTION\"]\n",
             "mysql.user \"\":\n    host: host.name\n    state: \"absent\"\n",
             "mysql.database \"one\" as dbs_2:\n",
@@ -7892,8 +7975,16 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["a.yml:9: note: a loop ends at the first item that fails"],
-        lacks: &["a.yml:4: note", "a.yml:6: note", "a.yml:11: note"],
+        has: &[
+            "when: not run.dryRun\n    each: item in [\"a\", \"b\"]\n    maxFailures: 3",
+            "exec \"rm $item\":\n    when: not run.dryRun\n    each: item in [\"a\", \"b\"]\n    maxFailures: 3",
+        ],
+        lacks: &[
+            "a loop ends at the first item",
+            "a.yml:4: note",
+            "a.yml:6: note",
+            "a.yml:11: note",
+        ],
     },
     Row {
         name: "a default of a role that reads a secret",
@@ -8708,7 +8799,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "exec \"a\" as r:\n    title: \"Setting the password\"\n    when: not run.dryRun\n    sensitive: true\n",
             "exec \"b\":\n    when: (r.exitCode ?? 0) == 0",
-            "    each: item in [{name: \"u\"}]\n    sensitive: true\n",
+            "    each: item in [{name: \"u\"}]\n    maxFailures: 2\n    sensitive: true\n",
             "play.yml:10: note: no_log is decided by {{ hide }}: here nothing shows the arguments and the result, whatever its value",
             "exec \"c\":\n    sensitive: true\n",
             "more:\n    sensitive: true\n",
@@ -8779,7 +8870,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "file \"/run/b\" as b_2:\n    when: found_2.output is null\n    content: \"\"\n",
             "exec [\"touch\", \"-c\", \"/run/b\"] as b:\n    when: found_2.output has value\n    policy:\n        changedWhen: true\n",
             "message \"touched\":\n    when: b_2.changed == true or b.changed == true\n",
-            "group \"Loop at a.yml:9\":\n    each: item in [\"c\", \"d\"]\n    steps:\n        fs.stat \"/run/$item\" as found_3\n",
+            "group \"Loop at a.yml:9\":\n    each: item in [\"c\", \"d\"]\n    maxFailures: 3\n    steps:\n        fs.stat \"/run/$item\" as found_3\n",
             "        file \"/run/$item\":\n            when: found_3.output is null\n            content: \"\"\n",
             "a.yml:11: not converted: a touch that keeps one of the two times is not converted",
             "a.yml:12: not converted: this modification_time is not converted",
@@ -8799,7 +8890,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "fs.stat \"/etc/b\" as found_2\n",
             "file \"/etc/b\":\n    when: again or found_2.output is null\n    content: \"x\"\n    notify: reload\n",
             "file \"/etc/c\":\n    content: \"x\"\n",
-            "group \"Loop at a.yml:7\":\n    each: item in [\"d\", \"e\"]\n    steps:\n        fs.stat \"/etc/$item\" as found_3\n        file \"/etc/$item\":\n            when: found_3.output is null\n            content: \"x\"\n",
+            "group \"Loop at a.yml:7\":\n    each: item in [\"d\", \"e\"]\n    maxFailures: 3\n    steps:\n        fs.stat \"/etc/$item\" as found_3\n        file \"/etc/$item\":\n            when: found_3.output is null\n            content: \"x\"\n",
             "file \"/etc/f\":\n    content: \"x\"\n",
             "fs.stat \"/etc/g\" as found_4:\n    when: again\n",
             "message \"left out\":\n    when: found_4.skipped\n",
@@ -8816,9 +8907,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "@tags(conf)\ngroup \"Enable $item\":\n    each: item in [\"x\", \"y\"]\n    steps:\n        link \"/e/$item\":\n            when: go and item != \"y\"\n            to: \"/a/$item\"\n            notify: again\n",
-            "        file \"/a/$item\":\n            when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n            mode: 0o644\n            notify: again\n",
-            "a.yml:9: not converted: register of a loop that needs more than one step for an item is not converted",
+            "operation runItems:\n    param go: bool\n\n    group \"Enable $item\":\n        each: item in [\"x\", \"y\"]\n        maxFailures: 3\n        steps:\n            link \"/e/$item\":\n                when: go and item != \"y\"\n                to: \"/a/$item\"\n",
+            "            file \"/a/$item\":\n                when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n                mode: 0o644\n",
+            "@tags(conf)\nrunItems:\n    args:\n        go: go\n    notify: again\n",
+            "a.yml:9: not converted: register of a loop with a command and additional steps is not converted",
             "a.yml:12: not converted: no_log of a loop that needs more than one step for an item is not converted",
         ],
         lacks: &[],
@@ -9970,6 +10062,200 @@ fn apt_index_preconditions_cannot_be_bypassed() {
         assert!(
             !scenario.contains("apt.refresh") && !scenario.contains("package \""),
             "{scenario}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn apt_sources_keep_the_keyring_order_scope_and_permissions() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  become: yes
+  vars:
+    k: /usr/share/keyrings/tool.gpg
+    suite: bookworm
+    repo_url: https://packages.example.invalid/archive
+  tasks:
+    - apt_repository:
+        repo: "deb [arch=amd64 signed-by={{ k }}] {{ repo_url }} {{ suite }} main contrib"
+        filename: tools
+        mode: '0640'
+        update_cache: false
+      register: edit
+    - ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/old.asc arch=arm64] https://old.example.invalid stable main"
+        filename: tools
+        state: absent
+        update_cache_retries: 1
+      when: edit.changed
+    - apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/flat.gpg] file:///opt/repo ./"
+"#;
+    let (dir, status, scenario, report) = convert_text("apt-line-project", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(
+        scenario
+            .matches("import \"./generated/apt-source.rcl\"")
+            .count(),
+        1
+    );
+    assert_eq!(
+        scenario.matches("sudo.listedSource ").count(),
+        3,
+        "{scenario}"
+    );
+    assert_eq!(scenario.matches("filename: \"tools\"").count(), 2);
+    assert_eq!(scenario.matches("refresh: false").count(), 1);
+    assert_eq!(report.matches("/var/lib/apt/runcil-refresh").count(), 2);
+    for text in [
+        "keyring: k",
+        "createMode: 0o640",
+        "architecture: \"amd64\"",
+        "components: [\"main\", \"contrib\"]",
+        "when: edit.changed",
+        "keyringFirst: true",
+        "keyring: \"/etc/apt/keyrings/old.asc\"",
+        "enable: false",
+        "attempts: 1",
+        "components: []",
+    ] {
+        assert!(scenario.contains(text), "{text}\n{scenario}");
+    }
+    assert!(!scenario.contains("apt.repository") && !scenario.contains("apt.key"));
+    for input in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+        assert_eq!(code, 0, "{input}\n{log}");
+    }
+    let (code, log) = runcil(&dir, &["fmt", "--check", "out/generated/apt-source.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn apt_sources_do_not_discard_unsupported_options_or_change_trust() {
+    let signed = "signed-by=/etc/apt/keyrings/demo.gpg";
+    for (i, (options, address, args, task)) in [
+        ("signed-by=", "https://host stable main", "", ""),
+        (
+            "signed-by=keys/demo.asc",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/../demo.asc",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/a.asc,/keys/b.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        ("signed-by=/keys/key", "https://host stable main", "", ""),
+        (
+            "signed-by=/keys/a.gpg signed-by=/keys/b.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/a.gpg trusted=yes",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "arch=amd64 arch=i386 signed-by=/keys/a.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "arch=amd64,i386 signed-by=/keys/a.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (signed, "https://host stable", "", ""),
+        (signed, "https://host ./ main", "", ""),
+        (signed, "https://host stable  main", "", ""),
+        (signed, "https://host stable main # note", "", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", filename: ../other",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", filename: .hidden",
+            "",
+        ),
+        (signed, "https://host stable main", ", mode: '0666'", ""),
+        (signed, "https://host stable main", ", mode: '0755'", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", mode: '0600', state: absent",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", update_cache_retries: 0",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", update_cache_retry_max_delay: 8",
+            "",
+        ),
+        (signed, "https://host stable main", ", state: disabled", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", validate_certs: false",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            "",
+            "ignore_errors: true",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            "",
+            "changed_when: false",
+        ),
+        (signed, "https://host stable main", "", "failed_when: false"),
+        (signed, "https://host stable main", "", "check_mode: false"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - apt_repository: {{repo: \"deb [{options}] {address}\"{args}}}\n      {task}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("apt-line-refusal-{i}"), &play);
+        assert_eq!(code, 1, "{play}\n{scenario}\n{report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(
+            !scenario.contains("import \"./generated/apt-source.rcl\""),
+            "{play}\n{scenario}"
+        );
+        assert!(!dir.join("out/generated/apt-source.rcl").exists());
+        assert_eq!(
+            runcil(&dir, &["check", "--os", "linux", "a.yml"]).0,
+            3,
+            "{play}"
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -11485,6 +11771,105 @@ fn preserved_permissions_need_an_ordinary_local_source() {
 }
 
 #[test]
+fn a_directory_shadows_a_later_copy_or_template_source() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (i, (kind, module, anchored)) in [
+        ("files", "copy", false),
+        ("templates", "template", false),
+        ("files", "copy", true),
+        ("templates", "template", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dir.join(i.to_string());
+        let (base, name, job) = if anchored {
+            let role = root.join("roles/agent");
+            fs::create_dir_all(role.join("tasks")).unwrap();
+            fs::write(
+                root.join("entry.yml"),
+                "- hosts: localhost\n  gather_facts: false\n  roles: [agent]\n",
+            )
+            .unwrap();
+            (role, "agent/tool", "roles/agent/tasks/main.yml")
+        } else {
+            (root.clone(), "tool", "entry.yml")
+        };
+        let preferred = base.join(kind).join(name);
+        let later = base.join(name);
+        fs::create_dir_all(&preferred).unwrap();
+        fs::create_dir_all(later.parent().unwrap()).unwrap();
+        fs::write(preferred.join("nested"), "nested payload").unwrap();
+        fs::write(later, "later payload").unwrap();
+        let value = if anchored {
+            "{{ role_name }}/tool"
+        } else {
+            "tool"
+        };
+        let task = format!(r#"- {module}: {{src: "{value}", dest: /srv/out, mode: "0640"}}"#);
+        let text = if anchored {
+            task
+        } else {
+            format!("- hosts: localhost\n  gather_facts: false\n  tasks:\n    {task}\n")
+        };
+        fs::write(root.join(job), text).unwrap();
+        let check = ["check", "--project-root", ".", "--os", "linux", "entry.yml"];
+        let (code, log) = runcil(&root, &check);
+        assert_eq!(code, 3, "{i}: {log}");
+        assert!(log.contains("regular source file"), "{i}: {log}");
+        let (code, log) = runcil(
+            &root,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "entry.yml",
+                "-o",
+                "export",
+            ],
+        );
+        assert_eq!(code, 1, "{i}: {log}");
+        assert!(log.contains("regular source file"), "{i}: {log}");
+        for bytes in tree(&root.join("export")).values() {
+            assert!(!String::from_utf8_lossy(bytes).contains("payload"), "{i}");
+        }
+
+        // If the preferred path is absent, lookup must still reach the later file.
+        fs::remove_dir_all(&preferred).unwrap();
+        let (code, log) = runcil(&root, &check);
+        assert_eq!(code, 0, "{i}: {log}");
+        fs::write(&preferred, "selected payload").unwrap();
+        let (code, log) = runcil(
+            &root,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "entry.yml",
+                "-o",
+                "chosen",
+            ],
+        );
+        assert_eq!(code, 0, "{i}: {log}");
+        let output = tree(&root.join("chosen"));
+        assert!(
+            output
+                .values()
+                .any(|b| String::from_utf8_lossy(b).contains("selected payload")),
+            "{i}"
+        );
+        assert!(
+            output
+                .values()
+                .all(|b| !String::from_utf8_lossy(b).contains("later payload")),
+            "{i}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -12648,6 +13033,232 @@ fn numeric_modes_cannot_grant_special_bits_implicitly() {
 }
 
 #[test]
+fn failure_conditions_follow_the_task_scope() {
+    for (name, vars, task, expected) in [
+        (
+            "task",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "binding",
+            "  vars: {tolerant: false}\n",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "local",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      vars: {tolerant: true}",
+            "allowFail: true",
+        ),
+        (
+            "override",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      ignore_errors: false",
+            "",
+        ),
+        (
+            "nested",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "block:\n        - command: sample\n      ignore_errors: '{{ bypass }}'",
+            "allowFail: bypass",
+        ),
+        (
+            "negation",
+            "",
+            "command: sample\n      ignore_errors: '{{ not tolerant }}'",
+            "allowFail: not tolerant",
+        ),
+        (
+            "compound",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant or ansible_check_mode }}'",
+            "allowFail: tolerant or run.dryRun",
+        ),
+        (
+            "failed",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      failed_when: false",
+            "allowFail: true",
+        ),
+        (
+            "partial",
+            "",
+            "command: sample\n      when: ready\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "logical",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerate | bool }}'",
+            "allowFail: tolerate",
+        ),
+        (
+            "blocklocal",
+            "  vars: {tolerant: false}\n",
+            "block:\n        - command: sample\n          vars: {tolerant: true}\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: true",
+        ),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{vars}  tasks:\n    - {task}\n");
+        let (dir, status, scenario, report) = convert_text(&format!("tolerated-{name}"), &play);
+        assert_eq!(status, 0, "{name}: {report}");
+        let policies: Vec<_> = scenario
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("allowFail:"))
+            .collect();
+        assert_eq!(policies.join("\n"), expected, "{name}: {scenario}");
+        if matches!(name, "override" | "nested" | "local") {
+            assert!(!scenario.contains("param tolerant:"), "{scenario}");
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{name}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_notified_loop_keeps_the_play_facts_and_hides_both_invocations() {
+    let source = r#"- hosts: localhost
+  connection: local
+  gather_facts: true
+  tasks:
+    - name: Keep host information in order
+      copy:
+        dest: "{{ out }}/{{ item.name }}"
+        content: "{{ item.data }}"
+        mode: '0600'
+      loop:
+        - {name: machine, data: "{{ ansible_hostname }}"}
+        - {name: family, data: "{{ ansible_system }}"}
+      notify: refresh
+      no_log: true
+  handlers:
+    - name: refresh
+      copy:
+        dest: "{{ out }}/recorded"
+        content: 'yes'
+        mode: '0600'
+"#;
+    let (dir, status, scenario, report) = convert_text("notify-host", source);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(scenario.matches("facts as system").count(), 1);
+    assert!(scenario.contains("param system: HostFacts"), "{scenario}");
+    assert!(scenario.contains("system: system.output"), "{scenario}");
+    assert_eq!(scenario.matches("sensitive: true").count(), 2, "{scenario}");
+    assert_eq!(scenario.matches("notify: refresh").count(), 1);
+    for input in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+        assert_eq!(code, 0, "{log}\n{scenario}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_notified_loop_cannot_lose_its_result_or_capture_another_task() {
+    for (name, flags, reason) in [
+        ("result", "register: records", "without register"),
+        ("suppress", "failed_when: false", "without register"),
+        ("prior", "when: earlier.rc == 0", "the input earlier"),
+    ] {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - command: inspect\n      register: earlier\n    - command: sample\n      loop: [one, two]\n      notify: reload\n      {flags}\n  handlers:\n    - name: reload\n      command: apply\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("notify-{name}"), &play);
+        assert_eq!(status, 1, "{name}: {report}\n{scenario}");
+        assert!(report.contains(reason), "{name}: {report}");
+        assert!(
+            !scenario.contains("operation runItems:")
+                && !scenario.lines().any(|line| line.trim() == "notify: reload")
+        );
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{name}: {log}");
+        assert!(log.contains(reason), "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn failure_conditions_cannot_be_dropped_or_guessed() {
+    for (name, vars, task, reason) in [
+        (
+            "invalid",
+            "  vars: {tolerant: maybe}\n",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "not a Boolean",
+        ),
+        (
+            "unsupported",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant | imaginary }}'",
+            "filter imaginary",
+        ),
+        (
+            "list",
+            "",
+            "command: sample\n      ignore_errors: [true]",
+            "a Boolean is expected",
+        ),
+        (
+            "ignored_setfact",
+            "",
+            "set_fact: {x: 1}\n      ignore_errors: '{{ tolerant | imaginary }}'",
+            "set_fact with ignore_errors",
+        ),
+        (
+            "setfact",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "set_fact: {x: 1}",
+            "set_fact with ignore_errors",
+        ),
+        (
+            "loop",
+            "",
+            "command: sample\n      loop: [true, false]\n      ignore_errors: '{{ item }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "indexed_value",
+            "  vars: {choices: [true, false]}\n",
+            "command: sample\n      loop: '{{ range(choices | length) | list }}'\n      ignore_errors: '{{ choices[item] }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "indexed_position",
+            "  vars: {choices: [true, false]}\n",
+            "command: sample\n      loop: '{{ range(choices | length) | list }}'\n      ignore_errors: '{{ item == 1 }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "role",
+            "",
+            "include_role: {name: service}\n      ignore_errors: '{{ tolerant }}'",
+            "ignore_errors on include_role",
+        ),
+        (
+            "required",
+            "",
+            "apt: {name: worker, update_cache: true}\n      ignore_errors: '{{ tolerant }}'",
+            "required steps cannot override failures",
+        ),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{vars}  tasks:\n    - {task}\n");
+        let (dir, status, scenario, report) = convert_text(&format!("tolerated-{name}"), &play);
+        assert_eq!(status, 1, "{name}: {report}\n{scenario}");
+        assert!(report.contains(reason), "{name}: {report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{name}: {log}");
+        assert!(log.contains(reason), "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn urlencode_keeps_text_paths_separate_from_query_parameters() {
     let source = r#"- hosts: all
   vars:
@@ -12692,6 +13303,105 @@ fn a_long_path_does_not_exhaust_the_nesting_limit() {
     let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(status, 0, "{report}");
+}
+
+#[test]
+fn postgres_session_is_carried_by_every_operation() {
+    for (i, (task, copies)) in [
+        ("postgresql_user: {name: worker, login_db: tenant}", 1),
+        (
+            "postgresql_user: {name: worker, db: tenant, password: sample}",
+            2,
+        ),
+        ("postgresql_db: {name: reports, maintenance_db: tenant}", 1),
+        (
+            "postgresql_db: {name: reports, maintenance_db: tenant, state: absent}",
+            1,
+        ),
+        ("postgresql_user: {name: worker}", 0),
+        ("postgresql_db: {name: reports}", 0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!("- hosts: all\n  tasks:\n    - {task}\n");
+        let (dir, code, scenario, report) = convert_text(&format!("postgres-session-{i}"), &book);
+        assert_eq!(code, 0, "{task}\n{report}");
+        assert_eq!(
+            scenario.matches("adminDatabase: \"tenant\"").count(),
+            *copies,
+            "{scenario}"
+        );
+        if *copies == 0 {
+            assert!(!scenario.contains("adminDatabase:"), "{scenario}");
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (status, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(status, 0, "{task}\n{log}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    for (i,task) in [
+        "postgresql_user: {name: worker, login_db: ''}",
+        "postgresql_user: {name: worker, login_db: a, db: b}",
+        "postgresql_db: {name: reports, maintenance_db: ''}",
+        "postgresql_db: {name: reports, maintenance_db: [a, b]}",
+        "postgresql_db: {name: reports, maintenance_db: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+    ].iter().enumerate() {
+        let book=format!("- hosts: all\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("pg-session-refuse-{i}"),&book);
+        let (direct,log)=runcil(&dir,&["check","--os","linux","a.yml"]);
+        let _=fs::remove_dir_all(&dir);
+        assert_eq!(code,1,"{report}\n{scenario}");
+        assert_eq!(direct,3,"{log}");
+    }
+}
+
+#[test]
+fn postgres_connect_names_one_database_and_role() {
+    for (i,(task,want)) in [
+        ("community.postgresql.postgresql_privs: {login_db: '{{ catalog }}', roles: '{{ reader }}', type: database, privs: CONNECT}", "postgres.connect catalog:\n    grantee: reader\n    adminDatabase: catalog\n    user: \"postgres\""),
+        ("postgresql_privs: {database: shop, roles: 'Night Crew', type: database, privs: connect, state: present}", "postgres.connect \"shop\":\n    grantee: \"Night Crew\"\n    adminDatabase: \"shop\""),
+        ("postgresql_privs: {db: shop, role: reader, type: database, priv: CONNECT, login_user: admin, login_unix_socket: /srv/pg, login_port: 5433}", "host: \"/srv/pg\"\n    port: 5433\n    user: \"admin\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: shop}", "postgres.connect \"shop\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, state: absent}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, grant_option: false}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: other}", "postgres.connect \"other\":\n    grantee: \"reader\"\n    adminDatabase: \"shop\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: ALL_IN_SCHEMA}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: 'other,shop'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: '{{ other }}'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, session_role: owner}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, login_password: password}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: 'CONNECT,CREATE'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: '{{ rights }}'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: schema, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {roles: reader, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: 'reader,writer', type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: 'shop,other', roles: reader, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: Public, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: CURRENT_USER, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: '', type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, extra: true}", ""),
+        ("other.collection.postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT}", ""),
+    ].iter().enumerate() {
+        let play=format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("pg-grant-{i}"),&play);
+        assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
+        if want.is_empty() {
+            assert!(report.contains("not converted:"),"{report}");
+            assert!(!scenario.contains("\npostgres.connect "),"{scenario}");
+        } else {
+            assert!(scenario.contains(want),"{task}: {scenario}");
+            for entry in ["a.yml","out/a.rcl"] {
+                let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
+                assert_eq!(code,0,"{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
@@ -13180,6 +13890,145 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
 }
 
 #[test]
+fn package_manager_fact_is_observed_once_per_play_on_the_target() {
+    let source = r#"- hosts: all
+  gather_facts: yes
+  vars:
+    packageManager: other
+    index: "{{ 'deb' if ansible_facts.pkg_mgr == 'apt' else 'rpm' }}"
+  tasks:
+    - debug: {msg: "{{ ansible_pkg_mgr }}={{ index }} {{ packageManager }}"}
+      when: ansible_facts["pkg_mgr"] in ["apt", "dnf", "dnf5", "pacman"]
+      tags: [packages]
+"#;
+    let (dir, status, scenario, report) = convert_text("manager-fact", source);
+    assert_eq!(status, 0, "{report}");
+    assert_eq!(scenario.matches("exec.read ").count(), 1, "{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    assert!(
+        scenario.contains("always") && !scenario.contains("param ansible_pkg_mgr"),
+        "{scenario}"
+    );
+    assert!(
+        report.contains("pkg_mgr") && report.contains("Linux"),
+        "{report}"
+    );
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn package_manager_fact_does_not_replace_an_explicit_variable_or_an_absent_fact() {
+    for (i, (vars, expr, ok)) in [
+        ("{ansible_pkg_mgr: custom}", "ansible_pkg_mgr", true),
+        ("{}", "ansible_pkg_mgr", false),
+        ("{}", "ansible_facts.pkg_mgr", false),
+        ("{}", "ansible_facts['pkg_mgr']", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {vars}\n  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("manager-shadow-{i}"), &input);
+        assert_eq!(status, i32::from(!ok), "{i} {report}");
+        assert!(!scenario.contains("exec.read "), "{scenario}");
+        if !ok {
+            assert!(
+                report.contains("gather_facts") && report.contains("pkg_mgr"),
+                "{report}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn package_manager_fact_distinguishes_the_map_from_the_injected_name() {
+    for (i, (vars, expr, ok)) in [
+        (
+            "{ansible_facts: {pkg_mgr: different}}",
+            "ansible_facts.pkg_mgr",
+            true,
+        ),
+        (
+            "{ansible_facts: {pkg_mgr: different}}",
+            "ansible_facts['pkg_mgr']",
+            true,
+        ),
+        ("{}", "ansible_facts.ansible_pkg_mgr", false),
+        ("{}", "ansible_facts['ansible_pkg_mgr']", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = format!(
+            "- hosts: all\n  gather_facts: true\n  vars: {vars}\n  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("manager-map-{i}"), &input);
+        assert_eq!(status, i32::from(!ok), "{i}\n{report}\n{scenario}");
+        assert!(!scenario.contains("exec.read "), "{scenario}");
+        if *ok {
+            assert!(scenario.contains("different"), "{scenario}");
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{log}");
+            }
+        } else {
+            assert!(report.contains("pkg_mgr"), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn package_manager_fact_obeys_the_play_that_calls_a_role() {
+    for (i, (gather, ok)) in [("false", false), ("true", true)].iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("package-manager-roles-{}-{i}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("roles/outer/tasks")).unwrap();
+        fs::create_dir_all(dir.join("roles/inner/tasks")).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("roles/outer/tasks/main.yml"),
+            "- include_role: {name: inner}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("roles/inner/tasks/main.yml"),
+            "- debug: {msg: \"{{ ansible_facts.pkg_mgr }} / {{ ansible_pkg_mgr }}\"}\n",
+        )
+        .unwrap();
+        let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{i}\n{report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        assert_eq!(
+            scenario.matches("exec.read ").count(),
+            usize::from(*ok),
+            "{scenario}"
+        );
+        if *ok {
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{log}");
+            }
+        } else {
+            assert!(report.contains("gather_facts"), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn passwd_home_is_read_from_the_target_after_the_query() {
     for (i, read) in [
         "ansible_facts['getent_passwd'][account][4]",
@@ -13439,6 +14288,205 @@ fn guarded_dictionary_loops_skip_only_the_missing_input() {
         let (_, status, scenario, report) = convert_text(&format!("unguarded-map-{i}"), &text);
         assert_eq!(status, 1, "{text}\n{report}");
         assert_eq!(scenario.matches("fail ").count(), 2, "{text}\n{scenario}");
+    }
+}
+
+#[test]
+fn remote_copy_uses_one_session_and_checks_before_writing() {
+    for (i, (module, args, policy, want)) in [
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', owner: root, group: root",
+            "",
+            "mode: 0o640",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, owner: root, group: root",
+            "",
+            "original.output.permissions",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', force: false",
+            "",
+            "when: existing.output is null",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "original.output.permissions",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', group: root",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: '0640', owner: root",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: relative, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: relative, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model/, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out/, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, follow: true",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, backup: yes",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, validate: 'check %s'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, content: text",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "content: text, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: '{{ replace }}'",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false, checksum: bad",
+            "",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "ignore_errors: yes",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "failed_when: false",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "retries: 3",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "check_mode: false",
+            "",
+        ),
+        (
+            "copy",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "changed_when: true",
+            "",
+        ),
+        (
+            "template",
+            "src: /tmp/model, dest: /srv/out, mode: preserve, force: false",
+            "",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {module}: {{remote_src: true, {args}}}\n      {policy}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("host-copy-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(want.is_empty()),
+            "{play}: {report}\n{scenario}"
+        );
+        if want.is_empty() {
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("fs.stream"), "{scenario}");
+        } else {
+            assert!(scenario.contains(want), "{play}: {scenario}");
+            assert!(report.contains("regular source"), "{report}");
+            let (before, after) = scenario.split_once("fs.stream \"/tmp/model\"").unwrap();
+            assert!(before.contains("fs.stat \"/tmp/model\""), "{before}");
+            assert!(before.contains("fs.stat \"/srv/out\""), "{before}");
+            assert!(
+                before.contains("[\"test\", \"-r\", \"/tmp/model\"]"),
+                "{before}"
+            );
+            assert!(
+                !scenario.contains("@embed") && !scenario.contains("fs.read"),
+                "{scenario}"
+            );
+            assert!(
+                after.contains("file \"/srv/out\"") && after.contains("content: payload.output"),
+                "{after}"
+            );
+            if !args.contains("force: false") {
+                assert!(before.contains("okCodes: [0, 1]"), "{before}");
+            }
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -14738,6 +15786,97 @@ fn apt_removal_keeps_its_literal_selectors() {
                 let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
                 assert_eq!(code,0,"{entry}: {log}");
             }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn checking_absent_lines_only_inspects_the_target() {
+    for (i, (options, controls, field, ok)) in [
+        (
+            "state: absent, regexp: '^DEFAULT=[^0]'",
+            "",
+            "changed",
+            true,
+        ),
+        ("state: absent, regexp: '^ready$'", "", "skipped", true),
+        ("state: absent, search_string: 'a+b'", "", "failed", true),
+        ("state: absent, line: 'exact'", "", "changed", true),
+        ("state: present, line: 'text'", "", "changed", false),
+        ("state: absent", "", "changed", false),
+        (
+            "state: absent, regexp: '{{ pattern }}'",
+            "",
+            "changed",
+            false,
+        ),
+        ("state: absent, regexp: '(?=a)'", "", "changed", false),
+        (
+            "state: absent, regexp: 'x', search_string: 'y'",
+            "",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, regexp: 'x', line: 'other'",
+            "",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'y', mode: '0640'",
+            "",
+            "changed",
+            false,
+        ),
+        ("state: absent, line: 'x'", "", "content", false),
+        ("state: absent, line: 'x'", "", "found", false),
+        (
+            "state: absent, line: 'x'",
+            "failed_when: false",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "ignore_errors: true",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "changed_when: true",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "until: proposed.changed",
+            "changed",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - check_mode: true\n      ansible.builtin.lineinfile: {{path: /srv/settings, {options}}}\n      register: proposed\n      {controls}\n    - debug: {{msg: '{{{{ proposed.{field} }}}}'}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("checked-lines-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, i32::from(!ok), "{i} {report}\n{scenario}");
+        assert!(!scenario.contains("file.line "), "{i} {scenario}");
+        if *ok {
+            assert_eq!(direct, 0, "{i} {text}");
+            for expected in ["fs.stat ", "fs.read ", "sensitive: true", "changedWhen:"] {
+                assert!(scenario.contains(expected), "{i} {scenario}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        } else {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
         }
         fs::remove_dir_all(dir).unwrap();
     }
