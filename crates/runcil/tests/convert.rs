@@ -12641,6 +12641,151 @@ fn the_controller_directory_is_a_portable_input() {
 }
 
 #[test]
+fn list_indices_bind_the_position_and_the_corresponding_value() {
+    for (i, (names, bound, index, use_value)) in [
+        (
+            "[red, blue, red]",
+            "range(servers | length)",
+            "item",
+            "servers[item]",
+        ),
+        (
+            "[red, blue, red]",
+            "range(0, servers | length)",
+            "pos",
+            "servers[pos]",
+        ),
+        (
+            "[red, blue]",
+            "range(0, servers | count, 1)",
+            "pos",
+            "servers[pos]",
+        ),
+        (
+            "[10, 20]",
+            "range((servers | length))",
+            "element",
+            "servers[element]",
+        ),
+        (
+            "[true, false]",
+            "range(servers | length)",
+            "item",
+            "servers[item]",
+        ),
+        (
+            "[{name: a}, {name: b}]",
+            "range(servers | length)",
+            "i",
+            "servers[i].name",
+        ),
+        ("[a, b]", "range(servers | length)", "pos", "pos"),
+        (
+            "[a, b]",
+            "range(0, servers | length, 1)",
+            "pos",
+            "servers[pos] | upper",
+        ),
+        (
+            "[a, b]",
+            "range(servers | length)",
+            "pos",
+            "servers[pos] ~ servers[pos]",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n  vars:\n    servers: {names}\n  tasks:\n    - debug: {{msg: '{{{{ {use_value} }}}}'}}\n      loop: '{{{{ {bound} | list }}}}'\n      loop_control: {{loop_var: {index}}}\n      when: {index} != 1\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("list-index-{i}"), &book);
+        assert_eq!(status, 0, "{book}\n{report}");
+        assert!(scenario.contains(&format!("each: {index}, ")), "{scenario}");
+        assert!(scenario.contains(" in servers\n"), "{scenario}");
+        assert!(!scenario.contains(&format!("param {index}:")), "{scenario}");
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{book}\n{file}\n{scenario}\n{log}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn list_indices_do_not_guess_a_position_or_a_different_collection() {
+    for (i, (vars, input, index, expr)) in [
+        ("", "range(1, servers | length) | list", "i", "servers[i]"),
+        (
+            "",
+            "range(0, servers | length, 2) | list",
+            "i",
+            "servers[i]",
+        ),
+        (
+            "",
+            "range(0, servers | length, -1) | list",
+            "i",
+            "servers[i]",
+        ),
+        (
+            "",
+            "range(0, servers | length, 0) | list",
+            "i",
+            "servers[i]",
+        ),
+        ("", "range(servers | length)", "i", "servers[i]"),
+        ("", "range(servers | length + 1) | list", "i", "servers[i]"),
+        ("", "range(servers | length) | list", "i", "servers[i + 1]"),
+        ("", "range(servers | length) | list", "i", "other[i]"),
+        (
+            "",
+            "range(servers | length) | list",
+            "i",
+            "servers[unrelated]",
+        ),
+        ("", "range(other | length) | list", "i", "servers[i]"),
+        (
+            "",
+            "range(servers | length) | list",
+            "servers",
+            "servers[servers]",
+        ),
+        (
+            "    range: hidden\n",
+            "range(servers | length) | list",
+            "i",
+            "servers[i]",
+        ),
+        (
+            "    text: abc\n",
+            "range(text | length) | list",
+            "i",
+            "text[i]",
+        ),
+        (
+            "    labels: {red: 0, blue: 1}\n",
+            "range(labels | length) | list",
+            "i",
+            "labels[i]",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n  vars:\n    servers: [red, blue]\n    other: [left, right]\n{vars}  tasks:\n    - debug: {{msg: '{{{{ {expr} }}}}'}}\n      loop: '{{{{ {input} }}}}'\n      loop_control: {{loop_var: {index}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("wrong-index-{i}"), &book);
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status, 1, "{book}\n{report}\n{scenario}");
+        assert_eq!(direct, 3, "{book}\n{log}");
+        assert!(!scenario.contains("each:"), "{scenario}");
+    }
+}
+
+#[test]
 fn two_loop_keywords_do_not_discard_an_input() {
     let loops = [
         "loop: [a]",
@@ -13538,4 +13683,63 @@ fn inventory_references_bound_the_expansion() {
         "{report}"
     );
     assert!(!output.contains("n24:") && output.len() < 100_000);
+}
+
+#[test]
+fn list_indices_honor_inventory_shadowing_of_range() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-indices-shadow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("hosts.yml"),
+        "all:\n  vars: { range: 2 }\n  hosts: { web: {} }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        r#"- hosts: all
+  vars: { names: [red, blue] }
+  tasks:
+    - debug: {msg: "{{ names[item] }}"}
+      loop: "{{ range(0, names | length) | list }}"
+"#,
+    )
+    .unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "hosts.yml", "-o", "out"]);
+    assert_eq!(status, 1, "{report}");
+    assert!(
+        report.contains("hides") && report.contains("range"),
+        "{report}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn list_indices_pass_the_selected_value_to_a_file_template() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-indices-template-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("templates")).unwrap();
+    fs::write(
+        dir.join("a.yml"),
+        r#"- hosts: all
+  gather_facts: false
+  vars: {servers: [red, blue]}
+  tasks:
+    - template: {src: row.j2, dest: "/tmp/row-{{ pos }}"}
+      loop: "{{ range(servers | length) | list }}"
+      loop_control: {loop_var: pos}
+"#,
+    )
+    .unwrap();
+    let row = dir.join("templates/row.j2");
+    fs::write(&row, "{{ servers[pos] }} {{ servers[pos] }}\n").unwrap();
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(status, 0, "{file}\n{report}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

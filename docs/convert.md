@@ -126,6 +126,19 @@ including through other variables. A use before the first registration can
 still require a parameter. Reading the variable after a second registration
 uses the second result.
 
+### Indexing a list in a loop
+
+A loop over `{{ range(0, servers | length) | list }}` can use both the position
+and the value of the current element. With `loop_var: pos`, the result is
+`each: pos, element in servers`. A reference to `servers[pos]` reads
+`element`. A guard can skip a position. Later positions keep their original
+numbers, even when two values are equal. Both names belong to this task.
+
+The list must be a named value. The range starts at zero, ends at the
+length of that list (`length` or `count`) and advances by one. The start
+and step may be omitted. A different list or a computed offset cannot
+use the same binding. These forms require review.
+
 ## Tags
 
 `runcil run --tags` and `--skip-tags` select the steps as `ansible-playbook`

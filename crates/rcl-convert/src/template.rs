@@ -415,8 +415,13 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Option<Result<Typed, Reason>> {
+        // Capture the element together with its index expression. Passing
+        // just the list would leave the task's element outside the template.
+        let name = match e {
+            Expr::Index(base, at) if self.position_binding(base, at).is_some() => root(base)?,
+            _ => root(e)?,
+        };
         let render = self.st.render.as_mut()?;
-        let name = root(e)?;
         if render.locals.iter().any(|l| l == name) {
             return None;
         }

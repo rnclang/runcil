@@ -34,9 +34,53 @@ pub(crate) const WAIT: &str = "\u{0}wait";
 /// The reason of a variable whose value reads itself.
 pub(crate) const CYCLE: &str = "the variables of the task refer to each other in a cycle";
 
+/// A loop over the positions of one list. The data binding belongs to
+/// the same task as the position, including when a template hides a name.
+#[derive(Clone, Debug)]
+pub(crate) struct Position {
+    list: String,
+    code: String,
+    value: String,
+}
+
+/// The index list must start at zero and end at exactly the list length.
+/// A bare range cannot be stored as the value of an Ansible loop.
+fn positions(e: &Expr) -> Option<&str> {
+    let Expr::Filter(range, list, outer) = e else {
+        return None;
+    };
+    if list != "list" || !outer.list.is_empty() || !outer.named.is_empty() {
+        return None;
+    }
+    let Expr::Call(f, args) = range.as_ref() else {
+        return None;
+    };
+    if !matches!(f.as_ref(), Expr::Name(n) if n == "range") || !args.named.is_empty() {
+        return None;
+    }
+    let end = match args.list.as_slice() {
+        [end] | [Expr::Int(0), end] | [Expr::Int(0), end, Expr::Int(1)] => end,
+        _ => return None,
+    };
+    let Expr::Filter(base, length, inner) = end else {
+        return None;
+    };
+    if !matches!(length.as_str(), "length" | "count")
+        || !inner.list.is_empty()
+        || !inner.named.is_empty()
+    {
+        return None;
+    }
+    let Expr::Name(name) = base.as_ref() else {
+        return None;
+    };
+    Some(name)
+}
+
 /// A name of the scenario.
 #[derive(Debug, Clone)]
 pub(crate) struct Binding {
+    pub(crate) position: Option<Box<Position>>,
     pub ident: String,
     pub ty: Ty,
     /// The original type of a plain YAML value, before conversion.
@@ -97,6 +141,7 @@ impl Binding {
         Binding {
             ident,
             ty,
+            position: None,
             yaml_type: None,
             absent: Absent::Never,
             known: None,
@@ -1951,6 +1996,47 @@ impl<'a> Play<'a> {
         Ok(source::string(raw))
     }
 
+    /// Match both the list and the visible position binding. An inner
+    /// template loop can hide the task's position.
+    pub(crate) fn position_binding(&self, base: &Expr, at: &Expr) -> Option<Box<Position>> {
+        let (Expr::Name(list), Expr::Name(pos)) = (base, at) else {
+            return None;
+        };
+        let Found::Bound(binding) = self.lookup(pos)? else {
+            return None;
+        };
+        binding.position.filter(|index| *list == index.list)
+    }
+
+    /// A computed index is safe when each supplied this exact position
+    /// and element. Require both the source name and the original binding.
+    pub(crate) fn at_position(
+        &mut self,
+        base: &Expr,
+        at: &Expr,
+        line: usize,
+    ) -> Result<Option<Typed>, Reason> {
+        // A template can only read the selected element as a parameter.
+        if self.st.render.is_some() {
+            return Ok(None);
+        }
+        let Some(index) = self.position_binding(base, at) else {
+            return Ok(None);
+        };
+        let source = self.expr(base, None, line)?.present()?;
+        let Ty::List(element) = source.ty else {
+            return Err("the indexed name no longer gives a list".into());
+        };
+        if source.code != index.code {
+            return Err("the indexed list changed inside the task".into());
+        }
+        Ok(Some(Typed {
+            secret: source.secret,
+            given: source.given.element(),
+            ..Typed::new(index.value, *element, level::ATOM)
+        }))
+    }
+
     /// The property `each` of a loop, with the variable `name` bound. `when`
     /// has the conditions of the blocks around the task.
     fn each(
@@ -1964,11 +2050,26 @@ impl<'a> Play<'a> {
         let flatten = keyword == "with_items";
         let input = match keyword {
             "with_dict" => Some(dict_items(l)?),
+            "loop" => loop_input(l).ok().flatten(),
             _ if condition.is_some() => loop_input(l).ok().flatten(),
             _ => None,
         };
         let tested = |e: &Expr| condition.is_some_and(|w| uses::tests(w, e));
+        let positions = input
+            .as_ref()
+            .and_then(positions)
+            .filter(|_| keyword == "loop");
         let list = match (input.as_ref(), &Arg::of(l)) {
+            _ if let Some(source) = positions => {
+                if self.lookup("range").is_some()
+                    || self.project.in_inventory("range")
+                    || source == name
+                {
+                    return Err("a variable hides range or the list it numbers".into());
+                }
+                let base = Expr::Name(source.into());
+                self.expr(&base, None, l.line)?.present()?
+            }
             (Some(Expr::Filter(e, filter, args)), _) if filter == "dict2items" && tested(e) => {
                 self.items_of(e, args, l.line, true)?
             }
@@ -2016,7 +2117,6 @@ impl<'a> Play<'a> {
             _ => return Err("the loop is not over a list".into()),
         };
         let ident = self.fresh(name, l.line, "loop variable");
-        self.st.used.remove(&ident);
         self.st.loops.insert(ident.clone());
         // A step reads its list before its condition.
         let mut tests: Vec<String> = Vec::new();
@@ -2030,13 +2130,35 @@ impl<'a> Play<'a> {
             true => list.code.clone(),
             false => format!("{} if {} else []", list.at(level::OR), tests.join(" and ")),
         };
-        let binding = Binding {
-            secret: list.secret,
-            given: list.given.element(),
-            ..Binding::new(ident.clone(), ty)
+        let (names, binding) = if let Some(source) = positions {
+            let item = self.free_ident("element");
+            self.st.loops.insert(item.clone());
+            let position = Position {
+                list: source.to_owned(),
+                code: list.code,
+                value: item.clone(),
+            };
+            (
+                format!("{ident}, {item}"),
+                Binding {
+                    secret: list.secret,
+                    position: Some(Box::new(position)),
+                    ..Binding::new(ident, Ty::Int)
+                },
+            )
+        } else {
+            (
+                ident.clone(),
+                Binding {
+                    secret: list.secret,
+                    given: list.given.element(),
+                    ..Binding::new(ident, ty)
+                },
+            )
         };
+        self.st.used.remove(&binding.ident);
         self.st.item = Some((name.to_owned(), binding));
-        Ok(format!("{ident} in {code}"))
+        Ok(format!("{names} in {code}"))
     }
 
     /// The lists and the single values of `with_items` as one list.

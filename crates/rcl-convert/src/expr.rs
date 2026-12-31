@@ -1667,6 +1667,9 @@ impl Play<'_> {
         if let Some(t) = self.by_fact(base, index, missing, line)? {
             return Ok(t);
         }
+        if let Some(item) = self.at_position(base, index, line)? {
+            return Ok(item);
+        }
         element_at(self.expr(base, None, line)?, index)
     }
 
