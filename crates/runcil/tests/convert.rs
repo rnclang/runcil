@@ -7493,6 +7493,58 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "positions count the resulting list, including duplicates",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {words: [c, a, a]}\n  tasks:\n    - template: {src: sample.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/sample.j2",
+                "{% for word in words | default([]) %}{{ loop.index }}:{{ word }}\n{% endfor %}\n{% for loop_index in words | sort %}{{ loop.last }} {{ loop_index }}\n{% endfor %}\n{% for n in [2, 2] %}{{ loop.last }} {{ n }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: loop_index, word in words",
+            "each: loop_index_2, loop_index in sort(words)",
+            "loop_index_2 + 1 == len(sort(words))",
+            "each: loop_index, n in [2, 2]",
+            "loop_index + 1 == len([2, 2])",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a computed list grants no index to a filtered or nested loop",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {words: [c, a, a]}\n  tasks:\n    - template: {src: filtered.j2, dest: /srv/list}\n    - template: {src: nested.j2, dest: /srv/list}\n    - template: {src: mapping.j2, dest: /srv/list}\n",
+            ),
+            (
+                "templates/filtered.j2",
+                "{% for word in words | default([]) if word != 'x' %}{{ loop.index }} {{ word }}\n{% endfor %}\n",
+            ),
+            (
+                "templates/nested.j2",
+                "{% for word in words | sort %}{{ loop.index }}\n{% for part in words %}{{ loop.last }}:{{ part }}\n{% endfor %}{% endfor %}\n",
+            ),
+            (
+                "templates/mapping.j2",
+                "{% for key, value in options.items() %}{{ loop.index }}:{{ key }}:{{ value }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "in the template filtered.j2",
+            "in the template nested.j2",
+            "in the template mapping.j2",
+        ],
+        lacks: &["loop_index + 1"],
+    },
+    Row {
         name: "a loop position outside an unfiltered list section or another field",
         files: &[
             (
