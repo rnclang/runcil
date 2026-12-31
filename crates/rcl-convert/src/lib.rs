@@ -16,6 +16,7 @@ mod databases;
 mod deb822;
 mod disk;
 mod expr;
+mod find;
 mod flush;
 mod integers;
 mod inventory;

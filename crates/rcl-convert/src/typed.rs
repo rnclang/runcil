@@ -28,6 +28,8 @@ pub enum Ty {
     Map(Box<Ty>),
     /// The result of an operation.
     Result(Kind),
+    /// An entry of a file search. Only its path has a translation.
+    FileMatch,
     /// `r.stat` of the result of the module `stat`.
     Stat,
     /// `r.stat.mode`, which Ansible gives as a string of octal digits.
@@ -65,6 +67,8 @@ pub struct Field {
 pub enum Kind {
     /// `exec` and `sh`.
     Process,
+    /// A directory search in traversal order.
+    Find,
     /// `fs.stat`.
     Stat,
     /// `fs.read`.
@@ -739,7 +743,7 @@ impl Typed {
                 t.code
             )),
             Ty::ServiceManager => Err(SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a whole result in a text is not converted: write its fields".into())
             }
         }

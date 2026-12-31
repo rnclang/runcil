@@ -337,11 +337,14 @@ impl Play<'_> {
     }
 
     fn value_of(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
+        if let Some(passed) = self.passed(e, want, line) {
+            return passed;
+        }
         if let Some(home) = self.passwd_home(e, line)? {
             return Ok(home);
         }
-        if let Some(passed) = self.passed(e, want, line) {
-            return passed;
+        if let Some(member) = self.found_member(e) {
+            return member;
         }
         match e {
             Expr::Str(s) => Ok(Typed::text(s)),
@@ -676,6 +679,9 @@ impl Play<'_> {
                 Found::Bound(b) if self.st.inside.contains(&b.ident) => Err(format!(
                     "the default of {name} in its role reads a fact, and only the role has the value: set {name} in the vars of the play"
                 )),
+                Found::Bound(b) if matches!(b.ty, Ty::FileMatch | Ty::Result(Kind::Find)) => {
+                    Err("read the path of a find entry or a field of the search result".into())
+                }
                 Found::Bound(b) => Ok(self.bound(&b)),
                 Found::Hidden(reason) => Err(reason),
             };
@@ -1484,7 +1490,12 @@ impl Play<'_> {
 
     /// The value of a field of a result where the step can be skipped: `rc`
     /// is the code of a step that `creates` or `removes` skips.
-    fn result_field(&mut self, r: &Typed, kind: Kind, name: &str) -> Result<Typed, Reason> {
+    pub(crate) fn result_field(
+        &mut self,
+        r: &Typed,
+        kind: Kind,
+        name: &str,
+    ) -> Result<Typed, Reason> {
         if let Some(field) = self.registered(r, name)? {
             return Ok(field);
         }
@@ -2755,6 +2766,9 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
+        if let Some(paths) = self.found_filter(e, name, args) {
+            return paths;
+        }
         if matches!(name, "default" | "d") {
             return self.default(e, args, want, line);
         }

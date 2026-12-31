@@ -14976,3 +14976,170 @@ fn list_indices_pass_the_selected_value_to_a_file_template() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn discovered_paths_preserve_order_without_inventing_metadata() {
+    for (i, (options, controls, next, ok)) in [
+        ("paths: /srv/files, patterns: ['*.ini', '*.conf']", "", "debug: {msg: \"{{ found.files | map(attribute='path') | list | to_json }}\"}", true),
+        ("path: /home/, file_type: directory, depth: 1", "", "debug: {msg: \"{{ found['files'] | map(attribute='path') | map('basename') | list | to_json }}\"}", true),
+        ("paths: ['/srv/data'], recurse: false", "", "debug: {msg: '{{ item.path }}'}\n      loop: '{{ found.files }}'\n      when: found.files | length > 0", true),
+        ("paths: '{{ root }}/config/', patterns: '*.conf'", "", "debug: {msg: \"{{ entry['path'] }}\"}\n      loop: \"{{ found['files'] }}\"\n      loop_control: {loop_var: entry}", true),
+        ("paths: /srv/files", "", "debug: {msg: 'count={{ found.matched }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: '{{ item }}'}\n      loop: '{{ found.files }}'", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ item.mode }}'}\n      loop: '{{ found.files }}'", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | first | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.stdout }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: \"{{ found.files | map(attribute='mode') | list | to_json }}\"}", false),
+        ("paths: /srv/files", "when: false", "debug: {msg: '{{ found.files | length }}'}", false),
+        ("paths: /srv/files", "ignore_errors: true", "debug: {msg: '{{ found.matched }}'}", false),
+        ("paths: /srv/files", "no_log: true", "debug: {msg: \"{{ found.files | map(attribute='path') | list | to_json }}\"}", false),
+        ("paths: /srv/files", "failed_when: false", "debug: {msg: done}", false),
+        ("paths: /srv/files", "changed_when: true", "debug: {msg: done}", false),
+        ("paths: /srv/files, age: 2d", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, use_regex: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, file_type: any", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, patterns: '{{ pat }}'", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, patterns: '[!a]*'", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, recurse: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, follow: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, get_checksum: true", "", "debug: {msg: done}", false),
+        ("paths: [/one, /two]", "", "debug: {msg: done}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files[0].size }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.examined }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | length }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.changed }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: 'done'}\n      when: found.failed", true),
+        ("paths: /srv/files, hidden: true, pattern: '*.cfg', exclude: '*.old.cfg'", "", "debug: {msg: '{{ found.matched }}'}", true),
+        ("paths: /srv/files, patterns: '*.cfg,*.conf'", "", "debug: {msg: done}", false),
+        ("paths: /srv//files", "", "debug: {msg: done}", false),
+        ("paths: /srv/../files", "", "debug: {msg: done}", false),
+        ("paths: /srv/data, depth: 2", "", "debug: {msg: done}", false),
+        ("paths: /srv/data, contains: alpha", "", "debug: {msg: done}", false),
+        ("paths: ./data", "", "debug: {msg: done}", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - ansible.builtin.find: {{{options}}}\n      register: found\n      {controls}\n    - {next}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("discovery-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, i32::from(!ok), "{i} {report}\n{scenario}");
+        if *ok {
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(scenario.contains("exec.read"), "{i} {scenario}");
+            assert!(!scenario.contains("sort("), "{i} {scenario}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        } else {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_template_gets_the_values_of_a_search_as_parameters() {
+    for (i, (template, params)) in [
+        ("{{ found.matched }}\n", 1),
+        ("{{ found['matched'] }} of {{ found.matched }}\n", 1),
+        ("{{ found.files | length }}\n", 1),
+        (
+            "{% for p in found.files | map(attribute='path') | list %}\n{{ p }}\n{% endfor %}\n",
+            1,
+        ),
+        (
+            "{{ found['files'] | map(attribute='path') | join(' ') }} {{ found.changed }}\n",
+            2,
+        ),
+        ("{{ item.path }} {{ item['path'] | basename }}\n", 1),
+        ("{% if found.matched > 0 %}\nsome\n{% endif %}\n", 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("search-template-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("templates")).unwrap();
+        fs::write(dir.join("templates/list.j2"), template).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - find: {paths: /srv/files}
+      register: found
+    - template: {src: list.j2, dest: "/srv/out/{{ item.path | basename }}"}
+      loop: "{{ found.files }}"
+"#,
+        )
+        .unwrap();
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, 0, "{template}: {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, 0, "{template}: {log}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{template}: {log}\n{scenario}");
+        let declared = scenario.matches("\n    param ").count();
+        assert_eq!(declared, *params, "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_template_gets_the_home_directory_of_a_lookup_as_a_parameter() {
+    for (i, (template, ok)) in [
+        (
+            "{{ ansible_facts.getent_passwd[account][4] }}/.config\n",
+            true,
+        ),
+        (
+            "home={{ ansible_getent_passwd[account][4] | upper }}\n",
+            true,
+        ),
+        (
+            "{% if ansible_getent_passwd[account][4] != '/root' %}\nplain\n{% endif %}\n",
+            true,
+        ),
+        ("{{ ansible_getent_passwd['other'][4] }}\n", false),
+        (
+            "{% for user in ['worker'] %}\n{{ ansible_getent_passwd[user][4] }}\n{% endfor %}\n",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("home-template-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("templates")).unwrap();
+        fs::write(dir.join("templates/home.j2"), template).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            r#"- hosts: all
+  gather_facts: false
+  vars: {account: worker}
+  tasks:
+    - getent: {database: passwd, key: "{{ account }}"}
+    - template: {src: home.j2, dest: /srv/home}
+"#,
+        )
+        .unwrap();
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(direct, if *ok { 0 } else { 3 }, "{template}: {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{template}: {log}");
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        assert_eq!(status, 0, "{template}: {log}\n{scenario}");
+        assert_eq!(scenario.contains("\n    param "), *ok, "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
