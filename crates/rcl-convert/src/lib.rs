@@ -180,10 +180,11 @@ impl Conversion {
 ///
 /// An input is outside the root, cannot be read, or cannot be converted.
 pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conversion, Error> {
-    convert_with_roles(root, paths, limits, &[])
+    convert_with_roles(root, paths, limits, &[], &[])
 }
 
-/// Like [`convert_in`], with explicit role search directories.
+/// Like [`convert_in`], with explicit role search directories and the
+/// collections of the project.
 ///
 /// # Errors
 ///
@@ -193,6 +194,7 @@ pub fn convert_with_roles(
     paths: &[PathBuf],
     limits: Limits,
     role_dirs: &[PathBuf],
+    collections: &[PathBuf],
 ) -> Result<Conversion, Error> {
     let dir = root
         .canonicalize()
@@ -203,7 +205,8 @@ pub fn convert_with_roles(
             root.display()
         )));
     }
-    let roles = RoleDirs::new(&dir, role_dirs).map_err(|e| Error::new(e.to_string()))?;
+    let roles = RoleDirs::new(&dir, role_dirs, collections, limits.file)
+        .map_err(|e| Error::new(e.to_string()))?;
     let (result, reads) = disk::below(&dir, Some(root), &roles, limits, || {
         for path in paths {
             if !disk::inside(path) {

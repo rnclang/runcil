@@ -1,0 +1,5 @@
+- copy:
+    dest: "{{ out }}/base-paint"
+    mode: "0600"
+    content: "vendored {{ role_name }} {{ ansible_role_name }}"
+- include_role: {name: helper}

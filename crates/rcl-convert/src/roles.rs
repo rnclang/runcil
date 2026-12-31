@@ -993,6 +993,12 @@ pub(crate) fn find_role(
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if plain
+        && let Some(found) = disk::collection_role(name, dirs, book)
+            .map_err(|error| format!("the role {name}: {error}"))?
+    {
+        return Ok(found);
+    }
     let found = if plain && disk::explicit_roles() {
         return disk::named_role(rel, dirs, book)
             .map_err(|error| format!("the role {name}: {error}"))?
@@ -1063,6 +1069,48 @@ pub(crate) fn name_of(project: &Project, dir: &Path, full: bool) -> String {
     match full.then(collection).flatten() {
         Some(collection) => format!("{collection}.{name}"),
         None => name,
+    }
+}
+
+/// The collection of the project that holds the role in `dir`, and the name of
+/// the role there: the last part of a full name, and a short name as it is.
+pub(crate) fn name_in_collection(called: &str, dir: &Path) -> Option<(String, String)> {
+    let collection = disk::collection_of(dir)?;
+    let name = match disk::full_name(called) {
+        Some((_, rest)) => rest.rsplit('.').next().unwrap_or(rest),
+        None => called,
+    };
+    Some((collection, name.to_owned()))
+}
+
+impl Play<'_> {
+    /// `role_name`, or `ansible_role_name` if `full`, in the role of this file.
+    pub(crate) fn role_name(&self, full: bool) -> String {
+        let role = self.outer.sources.role.as_ref();
+        let role = role.and_then(|(called, dir)| name_in_collection(called, dir));
+        if let Some((collection, name)) = role {
+            return match full {
+                true => format!("{collection}.{name}"),
+                false => name,
+            };
+        }
+        name_of(self.project, &self.dir, full)
+    }
+
+    /// An error if a module of the collection around this file has the short
+    /// name `module`.
+    pub(crate) fn not_hidden(&self, module: &str) -> Result<(), Reason> {
+        if module.contains('.') {
+            return Ok(());
+        }
+        let book = self.outer.sources.book.as_deref();
+        match disk::collection_module(module, &self.role_dirs, book) {
+            Ok(None) => Ok(()),
+            Ok(Some(collection)) => Err(format!(
+                "the collection {collection} has a module {module} of its own, which Ansible runs here: write ansible.builtin.{module} for the other one"
+            )),
+            Err(error) => Err(format!("the plugins of the collection: {error}")),
+        }
     }
 }
 

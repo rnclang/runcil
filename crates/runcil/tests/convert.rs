@@ -16057,6 +16057,62 @@ fn explicit_role_directories_follow_the_project_across_entries() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_collection_never_selects_another_role() {
+    use std::os::unix::fs::symlink;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("collections-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: site}\n";
+    put("site.yml", "- hosts: all\n  roles: [fresh.site.paint]\n");
+    put(
+        "roles/fresh.site.paint/tasks/main.yml",
+        "- debug: {msg: wrong}\n",
+    );
+    put("own/galaxy.yml", galaxy);
+    put("own/roles/real/tasks/main.yml", "- debug: {msg: right}\n");
+    put("linked/other.yml", galaxy);
+    symlink("real", dir.join("own/roles/paint")).unwrap();
+    symlink("other.yml", dir.join("linked/galaxy.yml")).unwrap();
+    symlink("own", dir.join("alias")).unwrap();
+    // The link to the role is an error at the call, and the search ends there.
+    let options = ["--project-root", ".", "--collection"];
+    let run = |command: &str, collection: &str| {
+        let mut args = vec![command];
+        args.extend(options);
+        args.extend([collection, "site.yml"]);
+        if command == "convert" {
+            args.extend(["-o", "out"]);
+        }
+        runcil(&dir, &args)
+    };
+    let (code, log) = run("check", "own");
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    let (code, log) = run("convert", "own");
+    assert_eq!(code, 1, "{log}");
+    fs::remove_dir_all(dir.join("out")).unwrap();
+    // A link to the directory or to galaxy.yml is an error of the command.
+    for collection in ["alias", "linked", "missing", "../own", "roles"] {
+        for command in ["check", "convert"] {
+            let (code, log) = run(command, collection);
+            assert_eq!(code, 2, "{command} {collection}: {log}");
+            assert!(
+                log.contains("--collection"),
+                "{command} {collection}: {log}"
+            );
+            assert!(!dir.join("out").exists());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))

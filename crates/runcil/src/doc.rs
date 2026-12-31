@@ -40,7 +40,7 @@ fn options<'a>(args: &[&'a str]) -> Result<Options<'a>, Failure> {
             options.paths.push(arg);
             continue;
         }
-        if key != "--role-dir" && !seen.insert(key) {
+        if !matches!(key, "--role-dir" | "--collection") && !seen.insert(key) {
             return Err(Failure::Usage(format!("repeated option {key}")));
         }
         let mut value = || {

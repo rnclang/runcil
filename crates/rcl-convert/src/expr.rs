@@ -690,9 +690,7 @@ impl Play<'_> {
             };
         }
         if let ("role_name" | "ansible_role_name", Some(_)) = (name, &self.role) {
-            let full = name == "ansible_role_name";
-            let name = crate::roles::name_of(self.project, &self.dir, full);
-            return Ok(Typed::text(&name));
+            return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
             return self.fact(fact, line);

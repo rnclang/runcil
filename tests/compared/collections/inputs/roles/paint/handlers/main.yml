@@ -1,0 +1,5 @@
+- name: painted
+  copy:
+    dest: "{{ out }}/site-handler"
+    mode: "0600"
+    content: "{{ color }}"

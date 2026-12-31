@@ -798,6 +798,26 @@ playbook. The first matching directory wins, even if the role has an error.
 To include the project's top-level `roles/`, give `--role-dir roles` at
 the desired position. The exported files need no search option.
 
+A playbook can name a role by its collection, such as `fresh.site.paint`. If
+the collection is in the project, give its directory with `--collection`. For
+a project that is a collection itself, this is `--collection .`:
+
+```sh
+runcil check --project-root . --collection . playbooks/site.yml
+runcil convert --project-root . --collection . --collection vendor/base playbooks/site.yml -o out
+```
+
+The file `galaxy.yml` in the directory says the namespace and the name. The
+role is then `roles/paint` of this directory. A playbook inside the directory
+and a role of the collection also find its roles by their short names, before
+those in `roles/` beside the playbook, as in Ansible. A name with a hyphen is
+no full name there, and Ansible does not find such a role either. A module of
+the collection is not converted. If it has the short name of another module,
+such as `stat`, a task with this name is reported.
+
+The tool looks for no other collection, reads no `ansible.cfg` and downloads
+nothing. A project without the option converts as before.
+
 A literal path that starts with `../` uses the same nearby directories
 in order. For example, `../roles/web` from `playbooks/site.yml` can select
 `playbooks/roles/web` first and then `roles/web` in the project. Give

@@ -177,11 +177,14 @@ impl Runner {
             }
         };
         let mut options = Vec::new();
-        if !case.role_dirs.is_empty() {
+        if !(case.role_dirs.is_empty() && case.collections.is_empty()) {
             options.extend(["--project-root".to_owned(), ".".to_owned()]);
-            for dir in &case.role_dirs {
-                options.extend(["--role-dir".to_owned(), path(dir)]);
-            }
+        }
+        for dir in &case.role_dirs {
+            options.extend(["--role-dir".to_owned(), path(dir)]);
+        }
+        for dir in &case.collections {
+            options.extend(["--collection".to_owned(), path(dir)]);
         }
         let mismatch = match &case.act {
             ConvertAct::Convert { paths, reported } => {

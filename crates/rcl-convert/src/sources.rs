@@ -193,11 +193,15 @@ fn resolve(
                 .ok_or("a source under role_name needs a role")?;
             // A role invoked by a relative path can have that entire path
             // as its name. Do not turn it into the directory's last component.
+            // A role of a collection has the name after the collection.
+            let short = crate::roles::name_in_collection(role, dir).map(|(_, name)| name);
+            let known = short.is_some() || *role == crate::roles::name_of(p.project, dir, false);
+            let role = short.as_ref().unwrap_or(role);
             if role.is_empty()
                 || !role
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-                || *role != crate::roles::name_of(p.project, dir, false)
+                || !known
                 || !Path::new(rest)
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
