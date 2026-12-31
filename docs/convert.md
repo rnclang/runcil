@@ -935,9 +935,10 @@ task reads it. So these places are reported:
 - A handler of a role reads a variable, directly or through another one, that a
   later task or role sets before the handler runs. A second call of the same
   role only gets a note.
-- A role runs a second time as a dependency, which Ansible leaves out, and sets
-  a variable that another file has set in between, or something reads a result
-  or a computed value of it.
+- A role runs a second time as a dependency, or for each item of a loop over
+  `include_role`. Ansible leaves this out. It is reported if the role sets a
+  variable that another file has set in between, or if something reads a result
+  or a computed value of it. Otherwise it gets a note.
 
 Two adjacent, plain entries in `roles` can share a named action when each
 role flushes its handlers and leaves none pending. The second role can
