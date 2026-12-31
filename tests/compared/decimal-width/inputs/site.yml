@@ -1,0 +1,13 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    items: [-9223372036854775808, -12786, -999, -7, 0, 7, 88, 9999, 12345, 9223372036854775807]
+  tasks:
+    - template:
+        src: ports.j2
+        dest: "{{ out }}/ports"
+        mode: "0600"
+    - copy:
+        dest: "{{ out }}/service"
+        content: "{{ 'port-%%-%03d!' | format(7) }}{{ '%020d' | format(-9223372036854775808) }}"
+        mode: "0640"

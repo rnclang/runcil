@@ -1548,7 +1548,7 @@ fn data(e: &crate::jinja::Expr) -> Option<Arg> {
         Expr::Int(n) => Arg::plain(Scalar::Int(*n)),
         Expr::Float(f) => Arg::plain(Scalar::Float(*f)),
         Expr::Neg(e) => match e.as_ref() {
-            Expr::Int(n) => Arg::plain(Scalar::Int(-n)),
+            Expr::Int(n) => Arg::plain(Scalar::Int(n.checked_neg()?)),
             Expr::Float(f) => Arg::plain(Scalar::Float(-f)),
             _ => return None,
         },
