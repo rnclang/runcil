@@ -512,8 +512,8 @@ impl Parser<'_> {
                 self.bump();
                 self.prefix_hook(open, token, Hook::Always)
             }
-            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify"
-            | "deferHandlers" | "sensitive" => {
+            "when" | "title" | "each" | "concurrency" | "maxFailures" | "sharedLimit"
+            | "notify" | "deferHandlers" | "sensitive" => {
                 self.bump();
                 self.prefix_line(open, token)
             }

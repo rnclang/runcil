@@ -1019,6 +1019,7 @@ impl<'a> Checker<'a> {
             each,
             concurrency: limits.concurrency,
             max_failures: limits.max_failures,
+            shared_limit: limits.shared,
             guard,
             title,
             policies,

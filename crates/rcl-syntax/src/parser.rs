@@ -94,10 +94,11 @@ pub(crate) fn head_word(word: &str) -> bool {
 }
 
 /// Words that cannot be the name of an argument (`PropertyWord`).
-const PROPERTY_WORDS: [&str; 14] = [
+const PROPERTY_WORDS: [&str; 15] = [
     "each",
     "concurrency",
     "maxFailures",
+    "sharedLimit",
     "when",
     "title",
     "sensitive",
@@ -1258,9 +1259,8 @@ impl<'a> Parser<'a> {
             }
             "output" => Property::Output(self.output_value(true)?),
             "forward" if self.starts_forward() => Property::Forward(self.forward(false)?),
-            "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" | "deferHandlers" => {
-                self.control()?
-            }
+            "each" | "concurrency" | "maxFailures" | "sharedLimit" | "sensitive" | "notify"
+            | "deferHandlers" => self.control()?,
             "policy" | "args" | "outputs" | "using" => return self.field_property(false),
             word if PROPERTY_WORDS.contains(&word) => {
                 return Err(self.unexpected(token, "the name of an argument"));
@@ -1452,9 +1452,8 @@ impl<'a> Parser<'a> {
         match self.text(token.span) {
             "when" | "title" => self.guard_or_title(),
             "output" => Ok(Property::Output(self.output_value(false)?)),
-            "each" | "concurrency" | "maxFailures" | "notify" | "deferHandlers" | "sensitive" => {
-                self.control()
-            }
+            "each" | "concurrency" | "maxFailures" | "sharedLimit" | "notify" | "deferHandlers"
+            | "sensitive" => self.control(),
             "policy" | "outputs" | "args" | "using" => self.field_property(true),
             "forward" if self.starts_forward() => Ok(Property::Forward(self.forward(true)?)),
             word if PROPERTY_WORDS.contains(&word) => {

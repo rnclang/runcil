@@ -51,11 +51,12 @@ pub(crate) struct HandlerInfo {
     span: Span,
 }
 
-/// `concurrency` and `maxFailures` of a step.
+/// `concurrency`, `maxFailures` and `sharedLimit` of a step.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Limits {
     pub(crate) concurrency: Option<Limit>,
     pub(crate) max_failures: Option<Limit>,
+    pub(crate) shared: Option<Limit>,
     /// Whether `concurrency` is given and is not the constant 1.
     parallel: bool,
 }
@@ -386,7 +387,7 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// `concurrency` and `maxFailures`: an `int` of at least 1
+    /// `concurrency`, `maxFailures` and `sharedLimit`: an `int` of at least 1
     /// (execution.md, section 5.1).
     pub(crate) fn step_limits(&mut self, props: &[Property], place: Place) -> Option<Limits> {
         let mut limits = Limits::default();
@@ -417,11 +418,13 @@ impl<'a> Checker<'a> {
                 at: self.pos(value.span()),
                 value: checked,
             };
-            if name.name == "concurrency" {
-                limits.parallel = constant != Some(1);
-                limits.concurrency = Some(limit);
-            } else {
-                limits.max_failures = Some(limit);
+            match name.name.as_str() {
+                "concurrency" => {
+                    limits.parallel = constant != Some(1);
+                    limits.concurrency = Some(limit);
+                }
+                "sharedLimit" => limits.shared = Some(limit),
+                _ => limits.max_failures = Some(limit),
             }
         }
         (!failed).then_some(limits)
@@ -952,6 +955,7 @@ impl<'a> Checker<'a> {
             each,
             concurrency: limits.concurrency,
             max_failures: limits.max_failures,
+            shared_limit: limits.shared,
             guard,
             title: title?,
             policies,

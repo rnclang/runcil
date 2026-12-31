@@ -119,8 +119,8 @@ impl Parser<'_> {
                     value,
                 }))
             }
-            "title" | "each" | "concurrency" | "maxFailures" | "when" | "policy" | "on"
-            | "always" | "output" | "outputs" | "deferHandlers" => {
+            "title" | "each" | "concurrency" | "maxFailures" | "sharedLimit" | "when"
+            | "policy" | "on" | "always" | "output" | "outputs" | "deferHandlers" => {
                 self.part().map(|p| GroupPart::Property(Box::new(p)))
             }
             _ => Err(self.unexpected(token, "a part of the group")),

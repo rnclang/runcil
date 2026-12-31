@@ -960,18 +960,23 @@ impl<'a> Gen<'a> {
         self.prop(key, &seq.at, Word::Null, Word::Ptr(name))
     }
 
-    /// `each`, `concurrency` and `maxFailures`.
+    /// `each`, `concurrency`, `maxFailures` and `sharedLimit`.
     fn repetition(
         &mut self,
         each: Option<&Each>,
         concurrency: Option<&Limit>,
         max_failures: Option<&Limit>,
+        shared: Option<&Limit>,
         props: &mut Vec<Row>,
     ) -> Result<(), Error> {
         if let Some(each) = each {
             props.push(self.value_prop("each", &each.source)?);
         }
-        for (key, limit) in [("concurrency", concurrency), ("maxFailures", max_failures)] {
+        for (key, limit) in [
+            ("concurrency", concurrency),
+            ("maxFailures", max_failures),
+            ("sharedLimit", shared),
+        ] {
             if let Some(limit) = limit {
                 props.push(self.value_prop_at(key, &limit.at, &limit.value)?);
             }
@@ -1040,6 +1045,7 @@ impl<'a> Gen<'a> {
             op.each.as_ref(),
             op.concurrency.as_ref(),
             op.max_failures.as_ref(),
+            op.shared_limit.as_ref(),
             &mut props,
         )?;
         self.head(
@@ -1128,6 +1134,7 @@ impl<'a> Gen<'a> {
             group.each.as_ref(),
             group.concurrency.as_ref(),
             group.max_failures.as_ref(),
+            group.shared_limit.as_ref(),
             &mut props,
         )?;
         self.head(

@@ -553,7 +553,7 @@ pub enum Property {
     Each(Each),
     /// A concurrency or failure limit on a repeated step.
     Limit {
-        /// `concurrency` or `maxFailures`.
+        /// `concurrency`, `maxFailures` or `sharedLimit`.
         name: Ident,
         /// The limit expression.
         value: Expr,
