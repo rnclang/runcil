@@ -96,6 +96,21 @@ pub(crate) fn file_candidate(dir: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `dir` is in the project, or without one in the directory `own` of
+/// the playbook.
+pub(crate) fn inside_project(dir: &Path, own: &Path) -> bool {
+    let own = if own.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        own
+    };
+    let root = ROOT.with_borrow(|root| root.as_ref().map(|root| root.dir.clone()));
+    let root = root.or_else(|| canonicalize(own).ok());
+    let dir = canonicalize(dir).ok();
+    dir.zip(root)
+        .is_some_and(|(dir, root)| dir.starts_with(root))
+}
+
 /// Whether Ansible finds something at the path. It follows links, and an
 /// error other than a missing part of the path counts as something.
 pub(crate) fn exists(path: &Path) -> bool {

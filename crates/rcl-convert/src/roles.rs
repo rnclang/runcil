@@ -853,12 +853,30 @@ fn named_below(book: &Path, src: &str) -> Vec<PathBuf> {
     let Some((literal, _)) = rest.1.split_once("{{") else {
         return Vec::new();
     };
-    let Some((dir, _)) = literal.rsplit_once('/') else {
-        return Vec::new();
-    };
-    let dir = book.join(dir);
     let name = &rest.1[literal.rfind('/').map_or(0, |at| at + 1)..];
-    let mut files = files_below(&dir);
+    let dir = match literal.rsplit_once('/') {
+        Some((dir, _)) => book.join(dir),
+        None => book.to_owned(),
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        dir
+    };
+    if !disk::inside_project(&dir, book) {
+        return Vec::new();
+    }
+    let mut files = if name.split("}}").skip(1).any(|part| part.contains('/')) {
+        files_below(&dir)
+    } else {
+        // The rest of the name has no directory of its own, but the value of
+        // the expression can have one. Beside the playbook that would be the
+        // whole project.
+        let beside = !literal.contains('/');
+        let mut files = files_below_to(&dir, if beside { 1 } else { usize::MAX });
+        files.sort();
+        files
+    };
     files.retain(|file| {
         let below = file.strip_prefix(&dir).map(|f| f.to_string_lossy());
         below.is_ok_and(|below| crate::sources::can_be(name, &below))
@@ -1185,14 +1203,21 @@ fn own_names(node: &Node) -> Vec<String> {
 
 /// The files below `dir`, in the order of their names.
 pub(crate) fn files_below(dir: &Path) -> Vec<PathBuf> {
+    files_below_to(dir, usize::MAX)
+}
+
+/// The files in `depth` levels of directories, of which `dir` is the first.
+fn files_below_to(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut todo = vec![dir.to_owned()];
-    while let Some(dir) = todo.pop() {
+    let mut todo = vec![(dir.to_owned(), depth)];
+    while let Some((dir, depth)) = todo.pop() {
         for entry in disk::read_dir(&dir).into_iter().flatten().flatten() {
             let path = dir.join(entry.file_name());
             // A link to a directory could lead back here.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                todo.push(path);
+                if depth > 1 {
+                    todo.push((path, depth - 1));
+                }
             } else if disk::is_file(&path) {
                 out.push(path);
             }

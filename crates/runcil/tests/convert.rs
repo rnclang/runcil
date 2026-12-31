@@ -15815,6 +15815,25 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
             1,
             "the roles r and s have different defaults for bar",
         ),
+        // The same beside the playbook itself.
+        (
+            "looped-beside",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/t-{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0644'}\n  loop: [x, y]\n",
+                ),
+                ("t-x.j2", "{{ bar | default('none') }}\n"),
+                ("t-y.j2", "y\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
         // A role of both plays has the directory of each of them.
         (
             "shared-role",
