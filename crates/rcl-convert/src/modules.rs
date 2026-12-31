@@ -160,7 +160,8 @@ const MODULES: &[&str] = &[
 /// The short name of a module of the subset, or `None` for any other
 /// module. `ansible.builtin.copy` is `copy`.
 pub fn short_name(module: &str) -> Option<&'static str> {
-    if let Some(short) = databases::short_name(module).or_else(|| crate::tls::short_name(module)) {
+    let own = databases::short_name(module).or_else(|| crate::tls::short_name(module));
+    if let Some(short) = own.or_else(|| crate::compose::short_name(module)) {
         return Some(short);
     }
     let short = module
@@ -315,6 +316,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "cron" => cron(p, args, line)?,
         "ini_file" => ini_file(p, args, line)?,
         "git" => git(p, args, line)?,
+        "docker_compose_v2" => crate::compose::convert(p, args, line)?,
         "mount" => mount(p, args, line)?,
         "unarchive" => unarchive(p, args, line)?,
         "postgresql_user" => databases::postgresql_user(p, args, line)?,
@@ -481,7 +483,7 @@ fn other_scheme(url: &str) -> Option<String> {
     (known && !matches!(scheme.as_str(), "http" | "https")).then_some(scheme)
 }
 
-fn optional_bool(
+pub(crate) fn optional_bool(
     p: &mut Play<'_>,
     args: &mut Args,
     names: &[&str],

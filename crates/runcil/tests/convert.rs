@@ -14883,6 +14883,150 @@ fn list_indices_bind_the_position_and_the_corresponding_value() {
 }
 
 #[test]
+fn a_compose_project_keeps_its_options_or_is_reported() {
+    let task = |args: &str| {
+        format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{when_to_pull: policy}}\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {args}}}\n      register: app\n      notify: tell\n    - debug: {{msg: '{{{{ app.changed }}}}'}}\n  handlers:\n    - name: tell\n      command: tell\n"
+        )
+    };
+    // The options, what the scenario has, and what is reported.
+    let cases: [(&str, &[&str], &str); 26] = [
+        (
+            "state: present",
+            &["compose.project \"/srv/app\"", "notify: tell"],
+            "",
+        ),
+        (
+            "files: [a.yml, b.yml], project_name: web, services: [one], profiles: [x], cli_context: far",
+            &[
+                "files: [\"a.yml\", \"b.yml\"]",
+                "name: \"web\"",
+                "services: [\"one\"]",
+                "profiles: [\"x\"]",
+                "context: \"far\"",
+            ],
+            "",
+        ),
+        (
+            "files: 'a.yml,b.yml'",
+            &["files: [\"a.yml\", \"b.yml\"]"],
+            "",
+        ),
+        (
+            "pull: always, remove_orphans: true",
+            &["pull: \"always\"", "removeOrphans: true"],
+            "",
+        ),
+        ("pull: policy, recreate: auto, build: policy", &[], ""),
+        ("pull: '{{ when_to_pull }}'", &["== \"policy\" else"], ""),
+        (
+            "state: absent, remove_orphans: true, pull: always, recreate: always",
+            &["state: \"absent\"", "removeOrphans: true"],
+            "",
+        ),
+        // Ansible does not read the files with a name, so orphans go too.
+        (
+            "state: absent, project_name: web",
+            &["name: \"web\"", "removeOrphans: true"],
+            "",
+        ),
+        (
+            "state: absent, project_name: web, files: [a.yml], remove_orphans: false",
+            &["removeOrphans: false"],
+            "",
+        ),
+        (
+            "state: restarted, services: [one], remove_orphans: true",
+            &["compose.restart \"/srv/app\"", "services: [\"one\"]"],
+            "",
+        ),
+        ("state: stopped", &[], "state: stopped is not converted"),
+        (
+            "state: '{{ when_to_pull }}'",
+            &[],
+            "a state that a variable decides",
+        ),
+        (
+            "recreate: always",
+            &[],
+            "recreate is converted only with auto",
+        ),
+        ("build: always", &[], "build is converted only with policy"),
+        (
+            "dependencies: false, services: [one]",
+            &[],
+            "dependencies: false is not converted",
+        ),
+        (
+            "state: absent, services: [one]",
+            &[],
+            "services with state: absent",
+        ),
+        (
+            "state: absent, remove_volumes: true",
+            &[],
+            "remove_volumes of docker_compose_v2 is not",
+        ),
+        (
+            "state: restarted, dependencies: false, services: [one]",
+            &["compose.restart"],
+            "",
+        ),
+        (
+            "state: absent, project_name: web, files: []",
+            &["removeOrphans: true"],
+            "",
+        ),
+        (
+            "state: absent, project_name: '{{ web_name | default(omit) }}'",
+            &[],
+            "a project_name that can be missing",
+        ),
+        (
+            "project_name: '{{ web_name | default(omit) }}'",
+            &["name: args.web_name"],
+            "",
+        ),
+        (
+            "check_files_existing: false",
+            &[],
+            "check_files_existing: false is not converted",
+        ),
+        (
+            "check_files_existing: false, files: [a.yml], wait_timeout: 3",
+            &[],
+            "",
+        ),
+        ("env_files: [a.env]", &[], "env_files"),
+        (
+            "files: ['~/a.yml']",
+            &[],
+            "a file of the project is not converted",
+        ),
+        ("timeout: 3", &[], "timeout"),
+    ];
+    for (i, (args, has, why)) in cases.into_iter().enumerate() {
+        let (dir, status, scenario, report) = convert_text(&format!("compose-{i}"), &task(args));
+        assert_eq!(status, i32::from(!why.is_empty()), "{args}: {report}");
+        assert!(report.contains(why), "{args}: {report}");
+        for text in has {
+            assert!(scenario.contains(text), "{args}: {text}\n{scenario}");
+        }
+        if why.is_empty() {
+            assert!(
+                scenario.contains("import \"std/compose\" as compose"),
+                "{scenario}"
+            );
+            assert!(report.contains("needs Docker Compose 2.29"), "{report}");
+        }
+        if args.contains("policy,") {
+            assert!(!scenario.contains("    pull:"), "{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn list_indices_do_not_guess_a_position_or_a_different_collection() {
     for (i, (vars, input, index, expr)) in [
         ("", "range(1, servers | length) | list", "i", "servers[i]"),
