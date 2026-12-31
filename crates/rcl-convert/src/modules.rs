@@ -1154,9 +1154,10 @@ fn apt_selectors(names: &Arg) -> Result<(), Reason> {
     Ok(())
 }
 
-/// `dnf` with `update_cache` and no package. The module reads the metadata of
-/// every repository again and reports no change on any run. With dnf5,
-/// `makecache` alone keeps what has not expired. The command writes to the
+/// `dnf` with `update_cache` and no package. The module reports no change on
+/// any run. With dnf5 it reads the metadata of every repository again, and
+/// `makecache` alone keeps what has not expired. With dnf4 the module keeps
+/// that too, so `--refresh` can read more there. The command writes to the
 /// cache of dnf, so a preview must not start it.
 fn dnf_metadata(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let mut argv = ["dnf", "--quiet", "--refresh"].map(source::string).to_vec();

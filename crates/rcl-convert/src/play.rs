@@ -2546,6 +2546,9 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
+            if unplanned && changed_when.as_ref().is_some_and(|c| c != "false") {
+                return Err("changed_when of a metadata refresh is not converted: a preview leaves the step out, and in Ansible the task counts as changed there".into());
+            }
             let silent = (register.is_some() || finish_loop)
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()

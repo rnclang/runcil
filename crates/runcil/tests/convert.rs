@@ -15698,6 +15698,7 @@ fn a_dnf_metadata_refresh_needs_no_package() {
         ("dnf: {update_cache: true, disablerepo: crb}", None),
         ("dnf: {update_cache: true, use_backend: dnf5}", None),
         ("dnf: {update_cache: true, state: nonsense}", None),
+        ("dnf: {update_cache: true}\n      changed_when: true", None),
         ("dnf: {update_cache: true, name: ''}", None),
         ("package: {update_cache: true}", None),
     ]
