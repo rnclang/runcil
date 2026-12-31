@@ -774,8 +774,13 @@ pub struct Play<'a> {
     pub(crate) in_handler: bool,
     /// The variables that the handlers of the file read.
     pub(crate) late: BTreeSet<String>,
-    /// What the files had set before each role ran for the first time.
-    pub(crate) before_first: HashMap<PathBuf, HashMap<String, BTreeSet<String>>>,
+    /// What was set around the first run of each role.
+    pub(crate) runs: crate::plays::Runs,
+    /// The variables that the modules set, also where their callers give them.
+    pub(crate) nested: BTreeSet<String>,
+    /// The variables of the includes whose tasks stand in this file, around
+    /// the task that is converted. They win over `set_fact`.
+    pub(crate) placed: Vec<String>,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -842,7 +847,9 @@ impl<'a> Play<'a> {
             changes: crate::plays::Changes::default(),
             in_handler: false,
             late: BTreeSet::new(),
-            before_first: HashMap::new(),
+            runs: HashMap::new(),
+            nested: BTreeSet::new(),
+            placed: Vec::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,

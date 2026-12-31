@@ -883,11 +883,12 @@ task reads it. So these places are reported:
   import or a dependency. In Ansible the value of the task wins there. The
   `vars` of `include_role` and `include_tasks` and the parameters of a role win
   over the task, as they do in the scenario.
-- A role gets a variable as a parameter or from the `vars` of its include, and
-  a role inside it sets this variable.
+- A role gets a variable as a parameter, from the `vars` of its include or as
+  the name of a loop, and a role inside it sets this variable. The same holds
+  for the `vars` of `include_tasks`.
 - A handler of a role reads a variable, directly or through another one, that a
-  later task or role sets before the handler runs. This does not hold for a
-  second call of the same role.
+  later task or role sets before the handler runs. A second call of the same
+  role only gets a note.
 - A role runs a second time as a dependency, which Ansible leaves out, and sets
   a variable that another file has set in between, or something reads a result
   or a computed value of it.

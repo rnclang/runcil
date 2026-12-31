@@ -3,6 +3,7 @@
 //! variable becomes a `match` over the fact. With a condition, or where the
 //! version of the system or a list of names decides, it becomes an `if`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Args};
@@ -15,7 +16,7 @@ use crate::play::{
     Binding, Found, Inherit, Input, Play, Reason, WAIT, names_read, names_set, not_read,
     source_file,
 };
-use crate::plays::Facts;
+use crate::plays::{Changes, Facts};
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
 use crate::typed::{Absent, Given, Ty, Typed, level};
@@ -247,10 +248,14 @@ impl Play<'_> {
     pub(crate) fn note_changes(&mut self, node: &Node) {
         if node.get("block").is_none() {
             let (set, included) = self.names_below(node);
-            for name in set.iter().chain(&included) {
-                let files = self.changes.setters.entry(name.clone()).or_default();
-                files.insert(self.input.path.to_string());
-            }
+            let file = BTreeSet::from([self.input.path.to_string()]);
+            let setters = set.iter().chain(&included);
+            let setters = setters.map(|name| (name.clone(), file.clone())).collect();
+            self.sets_since(&setters);
+            self.changes.add(&Changes {
+                setters,
+                ..Changes::default()
+            });
             self.changes.facts.set.extend(set);
             self.changes.facts.included.extend(included);
         }

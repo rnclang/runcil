@@ -15875,7 +15875,81 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
                 ),
                 ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
             ],
-            Some("x is given to b and also set by a task of a role inside it"),
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        // The role keeps the given value, and a role inside it does not.
+        (
+            "nested-fact-kept",
+            "  roles: [{role: b, x: param}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- set_fact: {x: usual}\n  when: x is not defined\n- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        (
+            "given-kept",
+            "  roles: [{role: b, x: param}]\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: usual}\n  when: x is not defined\n- debug: {msg: '{{ x }}'}\n",
+            )],
+            None,
+        ),
+        // The tasks of the file stand in the play, because one notifies.
+        (
+            "nested-fact-placed",
+            "  tasks:\n    - include_tasks: t.yml\n      vars: {x: param}\n  handlers:\n    - name: h\n      command: a\n",
+            vec![
+                (
+                    "t.yml",
+                    "- include_role: {name: c}\n- command: show {{ x }}\n  notify: h\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to the tasks of this file and also set in c"),
+        ),
+        (
+            "nested-fact-loop",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: x}\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        // The play sets the variable before the first run and after it.
+        (
+            "repeated-same-file",
+            "  tasks:\n    - set_fact: {x: early}\n    - import_role: {name: b}\n    - set_fact: {x: custom}\n    - import_role: {name: c}\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The second run is in a file of tasks.
+        (
+            "repeated-in-file",
+            "  roles: [b]\n  tasks:\n    - include_tasks: t.yml\n",
+            vec![
+                ("t.yml", "- include_role: {name: c}\n"),
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {x: custom}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
         ),
         (
             "repeated-value",

@@ -99,9 +99,28 @@ pub(crate) struct Changes {
     /// give. In Ansible the value of `set_fact` and `register` wins over
     /// them, but not over the `vars` of `include_role` and `include_tasks`.
     pub weak: HashSet<String>,
-    /// The files whose tasks set each variable.
-    pub setters: HashMap<String, BTreeSet<String>>,
+    pub setters: Setters,
 }
+
+/// The files whose tasks set each variable.
+pub(crate) type Setters = HashMap<String, BTreeSet<String>>;
+
+fn add_setters(all: &mut Setters, other: &Setters) {
+    for (name, files) in other {
+        let all = all.entry(name.clone()).or_default();
+        all.extend(files.iter().cloned());
+    }
+}
+
+/// What the tasks around the first run of a role set.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Around {
+    pub before: Setters,
+    pub since: Setters,
+}
+
+/// The roles that ran, by their directories.
+pub(crate) type Runs = HashMap<PathBuf, Around>;
 
 impl Changes {
     pub(crate) fn add(&mut self, other: &Changes) {
@@ -111,10 +130,7 @@ impl Changes {
         for (name, words) in &other.inside {
             self.hides(name, words);
         }
-        for (name, files) in &other.setters {
-            let all = self.setters.entry(name.clone()).or_default();
-            all.extend(files.iter().cloned());
-        }
+        add_setters(&mut self.setters, &other.setters);
     }
 
     /// Notes that `name` has another value for a part with these words.
@@ -150,6 +166,30 @@ impl Changes {
 pub(crate) type Early = HashMap<String, bool>;
 
 impl Play<'_> {
+    /// Notes that tasks set variables after the roles that ran before them.
+    pub(crate) fn sets_since(&mut self, setters: &Setters) {
+        for around in self.runs.values_mut() {
+            add_setters(&mut around.since, setters);
+        }
+    }
+
+    /// Notes that the roles `dirs` ran in `module`. `earlier` has what was set
+    /// before it. Only the first run of a role counts.
+    pub(crate) fn first_runs<'d>(
+        &mut self,
+        dirs: impl Iterator<Item = &'d PathBuf>,
+        module: &Module,
+        earlier: &Setters,
+    ) {
+        for dir in dirs {
+            self.runs.entry(dir.clone()).or_insert_with(|| {
+                let mut around = module.runs.get(dir).cloned().unwrap_or_default();
+                add_setters(&mut around.before, earlier);
+                around
+            });
+        }
+    }
+
     /// Notes that something reads `name` here, and with it the variables in
     /// its value.
     pub(crate) fn read_early(&mut self, name: &str) {

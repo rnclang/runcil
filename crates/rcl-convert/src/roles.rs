@@ -673,6 +673,10 @@ pub struct Module {
     pub(crate) early: crate::plays::Early,
     /// See [`crate::plays::Changes`].
     pub(crate) changes: crate::plays::Changes,
+    /// What was set around the first run of each role in it.
+    pub(crate) runs: crate::plays::Runs,
+    /// The variables that the modules in it set, also where they are given.
+    pub(crate) nested: BTreeSet<String>,
     /// The names in the `vars` of the role.
     pub(crate) vars: Vec<String>,
     /// Those of them that it sets also where its caller gives them.
@@ -1427,6 +1431,8 @@ fn close(
         sets,
         early: std::mem::take(&mut p.early),
         changes: p.changed(&vars),
+        runs: std::mem::take(&mut p.runs),
+        nested: std::mem::take(&mut p.nested),
         vars,
         fixed: std::mem::take(&mut p.st.fixed),
         role: handlers.is_some(),
@@ -1457,6 +1463,25 @@ fn real_dir(dir: &Path) -> PathBuf {
         false => dir,
     };
     disk::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
+}
+
+impl Module {
+    /// The variables that its tasks, or those of a module in it, set also
+    /// where the caller gives them.
+    fn sets_anyway(&self) -> impl Iterator<Item = &String> {
+        let own = self.replaces.iter();
+        let own = own.filter(|name| self.changes.facts.set.contains(*name));
+        own.chain(&self.nested)
+    }
+}
+
+/// The name of the element in the loop of this task.
+fn loop_name(node: &Node) -> Option<String> {
+    if !crate::play::LOOPS.iter().any(|key| node.get(key).is_some()) {
+        return None;
+    }
+    let name = node.get("loop_control").and_then(|c| c.get("loop_var"));
+    Some(name.and_then(Node::text).unwrap_or("item").to_owned())
 }
 
 /// Whether the task is `include_tasks` or `include_role`.
@@ -2372,8 +2397,9 @@ impl Play<'_> {
             }
         };
         let earlier = self.changes.setters.clone();
+        let ran = self.runs.clone();
         self.takes_changes(&module);
-        self.keeps_awaited(&module, inh)?;
+        self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
@@ -2394,7 +2420,7 @@ impl Play<'_> {
             ));
         }
         self.overrules(&module, &before)?;
-        self.repeats(&module, &earlier)?;
+        self.repeats(&module, &ran)?;
         // Of several handlers with one name, Ansible runs the last one of
         // the play, also for the tasks of another role.
         for (handler, text) in &module.handlers {
@@ -2412,30 +2438,38 @@ impl Play<'_> {
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
         }
+        self.first_runs(std::iter::once(&key), &module, &earlier);
+        self.has_run(&module, &format!("the role {name}"), &earlier, node.line);
+        Ok(vec![Item::Step(step)])
+    }
+
+    /// Notes the roles that ran in `module`, and those that ran again.
+    fn has_run(
+        &mut self,
+        module: &Module,
+        what: &str,
+        earlier: &crate::plays::Setters,
+        line: usize,
+    ) {
         let again: Vec<String> = self
-            .again(&module)
+            .again(module)
             .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
             .collect();
         if !again.is_empty() {
             self.note(
-                node.line,
+                line,
                 format!(
-                    "the role {name} runs {} again: Ansible runs a role once in a play with the same variables",
+                    "{what} runs {} again: Ansible runs a role once in a play with the same variables",
                     again.join(", ")
                 ),
             );
         }
-        let own = [key.clone()];
-        for dir in module.ran.iter().map(|(dir, _)| dir).chain(&own) {
-            let first = self.before_first.entry(dir.clone());
-            first.or_insert_with(|| earlier.clone());
-        }
+        self.first_runs(module.ran.iter().map(|(dir, _)| dir), module, earlier);
         for role in &module.ran {
             if !self.st.ran.contains(role) {
                 self.st.ran.push(role.clone());
             }
         }
-        Ok(vec![Item::Step(step)])
     }
 
     /// The roles inside `module` that ran before with the same variables.
@@ -2448,12 +2482,9 @@ impl Play<'_> {
 
     /// An error if such a role gives a variable its value back that a task of
     /// another file has replaced, or if the results of its tasks are read:
-    /// they are those of the second run. `earlier` has what was set before.
-    fn repeats(
-        &self,
-        module: &Module,
-        earlier: &HashMap<String, BTreeSet<String>>,
-    ) -> Result<(), Reason> {
+    /// they are those of the second run. `ran` has what was set around the
+    /// first runs, without this module.
+    fn repeats(&self, module: &Module, ran: &crate::plays::Runs) -> Result<(), Reason> {
         for dir in self.again(module) {
             let Some(role) = self.project.module(dir) else {
                 continue;
@@ -2461,17 +2492,18 @@ impl Play<'_> {
             let mut names: Vec<_> = role.changes.setters.iter().collect();
             names.sort();
             // What was set before its first run did not replace its value.
-            let first = self.before_first.get(dir);
             let other = |(name, files): &(&String, &BTreeSet<String>)| {
-                let old = first.and_then(|first| first.get(*name));
-                let mut all = earlier.get(*name).into_iter().flatten();
-                all.any(|file| !files.contains(file) && !old.is_some_and(|old| old.contains(file)))
+                let since = ran.get(dir).and_then(|around| around.since.get(*name));
+                let inside = module.runs.get(dir);
+                let inside = inside.and_then(|around| around.before.get(*name));
+                let mut all = since.into_iter().chain(inside).flatten();
+                all.any(|file| !files.contains(file))
             };
             let replaced = names.into_iter().find(other).map(|(name, _)| name);
             let read = role.outputs.iter().find_map(|o| o.of_a_run());
             if let Some(name) = replaced.or(read) {
                 return Err(format!(
-                    "the role {} runs {} again, which sets {name} again: Ansible runs a role once in a play with the same variables, and {name} keeps its value there",
+                    "{} runs {} again, which sets {name} again: Ansible runs a role once in a play with the same variables, and {name} keeps its value there",
                     module.name, role.name
                 ));
             }
@@ -2783,6 +2815,12 @@ impl Play<'_> {
         let mut sets = Vec::new();
         self.reading(input, |p| p.sets(list, &mut sets));
         self.settled(&own_names(node), &sets, &input.path)?;
+        self.keeps_given(sets.iter(), &input.path)?;
+        let mut placed = self.placed.clone();
+        if crate::play::evaluated_once(node) {
+            placed.extend(own_names(node));
+            placed.extend(loop_name(node));
+        }
         let mut inner = inh.clone();
         if let Some(w) = node.get("when") {
             // The caller read the condition too, so what it tells is known
@@ -2799,10 +2837,12 @@ impl Play<'_> {
             _ => format!("The tasks of {}", input.path),
         };
         let mut out = vec![Item::Comment(vec![about])];
+        let outer = std::mem::replace(&mut self.placed, placed);
         out.extend(self.reading(input, |p| {
             let end = p.input.lines.len() + 1;
             p.tasks(Some(list), end, &inner)
         }));
+        self.placed = outer;
         Ok(out)
     }
 
@@ -2839,16 +2879,20 @@ impl Play<'_> {
             }
         };
         let before = self.project.facts();
+        let earlier = self.changes.setters.clone();
+        let ran = self.runs.clone();
         self.takes_changes(&module);
-        self.keeps_awaited(&module, inh)?;
+        self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         self.overrules(&module, &before)?;
+        self.repeats(&module, &ran)?;
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
             self.keeps(&module, runs);
             return Ok(Vec::new());
         }
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
+        self.has_run(&module, &module.name, &earlier, node.line);
         Ok(vec![Item::Step(step)])
     }
 
@@ -2922,15 +2966,45 @@ impl Play<'_> {
         self.scoped_source |= module.sources.is_some();
         self.project.sets(&module.changes.facts);
         self.changes.add(&module.changes);
+        self.sets_since(&module.changes.setters);
+        self.nested.extend(module.sets_anyway().cloned());
     }
 
     /// An error if the module sets what a handler reads that still waits.
-    fn keeps_awaited(&self, module: &Module, inh: &Inherit) -> Result<(), Reason> {
+    fn keeps_awaited(&mut self, module: &Module, inh: &Inherit, line: usize) -> Result<(), Reason> {
         if inh.handler {
             return Ok(());
         }
         let facts = &module.changes.facts;
-        self.not_awaited(facts.set.iter().chain(&facts.included), Some(&module.path))
+        self.not_awaited(facts.set.iter().chain(&facts.included), Some(&module.path))?;
+        let waiting = self.st.notified.iter().filter_map(Waiting::late);
+        let mut own = waiting.filter(|late| late.module == module.path);
+        let name = own.find_map(|late| late.names.iter().find(|name| facts.set.contains(*name)));
+        if let Some(name) = name {
+            self.note(
+                line,
+                format!(
+                    "a handler of {} reads {name}, which each call sets: the handler has the value of the last call that notified it, and in Ansible that of the last call",
+                    module.name
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// An error if one of the names `sets` is a variable of an include whose
+    /// tasks stand here: the variable of the include wins in Ansible.
+    fn keeps_given<'n>(
+        &self,
+        mut sets: impl Iterator<Item = &'n String>,
+        what: &str,
+    ) -> Result<(), Reason> {
+        match sets.find(|name| self.placed.contains(name)) {
+            Some(name) => Err(format!(
+                "{name} is given to the tasks of this file and also set in {what}: give one of them another name"
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The changes of this file, for its module. `vars` are the names in the
@@ -3010,12 +3084,17 @@ impl Play<'_> {
             self.read_late(name.clone());
         }
         self.settled(names, &module.replaces, &module.name)?;
+        self.keeps_given(module.sets_anyway(), &module.name)?;
         // A module inside it sets the name, and the given value wins there.
-        let inner = module.changes.facts.set.iter();
-        let mut inner = inner.filter(|name| !module.sets.contains(name));
-        if let Some(name) = inner.find(|name| names.contains(name)) {
+        // So does the name of a loop, also over the tasks of the module.
+        let item = each.as_ref().and_then(|_| loop_name(node));
+        let mut inner = module.nested.iter().filter(|name| names.contains(name));
+        let mut all = module
+            .sets_anyway()
+            .filter(|name| Some(*name) == item.as_ref());
+        if let Some(name) = inner.next().or_else(|| all.next()) {
             return Err(format!(
-                "{name} is given to {} and also set by a task of a role inside it: give one of them another name",
+                "{name} is given to {} and also set by a task inside it: give one of them another name",
                 module.name
             ));
         }
