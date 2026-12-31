@@ -247,6 +247,42 @@ fn float(f: f64, raw: &str) -> Result<Typed, Reason> {
     Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM))
 }
 
+/// Split a single decimal placeholder from its literal surroundings.
+/// A pair of percent signs is text and consumes no argument.
+fn decimal_field(mut pattern: &str) -> Option<(String, usize, String)> {
+    let mut field = None;
+    let mut text = String::new();
+    while let Some((before, after)) = pattern.split_once('%') {
+        text.push_str(before);
+        if let Some(rest) = after.strip_prefix('%') {
+            text.push('%');
+            pattern = rest;
+            continue;
+        }
+        if field.is_some() {
+            return None;
+        }
+        let (flags, rest) = after.split_once('d')?;
+        let width = if flags.is_empty() {
+            1
+        } else {
+            let digits = flags.strip_prefix('0')?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
+                return None;
+            }
+            digits
+                .parse::<usize>()
+                .ok()
+                .filter(|w| (1..=20).contains(w))?
+        };
+        field = Some((std::mem::take(&mut text), width));
+        pattern = rest;
+    }
+    text.push_str(pattern);
+    let (prefix, width) = field?;
+    Some((prefix, width, text))
+}
+
 impl Play<'_> {
     /// Translates an expression. `want` is the type that its place needs, if
     /// one is known: a variable that nothing defines gets it. What is computed
@@ -2631,6 +2667,9 @@ impl Play<'_> {
         if matches!(name, "default" | "d") {
             return self.default(e, args, want, line);
         }
+        if name == "format" {
+            return self.decimal_text(e, args, line);
+        }
         if name == "comment" {
             let t = self.expr(e, Some(&Ty::Str), line)?;
             let t = self.string_of(t)?;
@@ -2991,6 +3030,41 @@ impl Play<'_> {
 
     /// Require strings at role calls, including when a choice or a default
     /// can select a parameter. A conversion to string accepts other types.
+    /// One decimal field. Count the sign but put it before the padding.
+    /// Use the signed text once so the most negative integer works too.
+    fn decimal_text(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let (Expr::Str(pattern), [argument], []) = (e, args.list.as_slice(), args.named.as_slice())
+        else {
+            return Err("the filter format needs a literal decimal pattern and one integer".into());
+        };
+        let (prefix, width, suffix) = decimal_field(pattern).ok_or(
+            "the filter format needs one %d or zero-padded decimal field with width 1 to 20",
+        )?;
+        let number = self.expr(argument, Some(&Ty::Int), line)?.present()?;
+        if number.ty != Ty::Int {
+            return Err("a decimal field of format needs an integer".into());
+        }
+        let text = if let Expr::Int(n) = argument {
+            return Ok(Typed::text(&format!("{prefix}{n:0width$}{suffix}")));
+        } else if width <= 1 {
+            format!("json({})", number.code)
+        } else {
+            let digits = self.free_ident("digits");
+            self.st.used.remove(&digits);
+            let zeros = vec!["\"0\""; width].join(", ");
+            format!(
+                "[(\"-\" if startsWith({digits}, \"-\") else \"\") + \
+                 join(drop([{zeros}], len({digits})), \"\") + \
+                 replace({digits}, \"-\", \"\") for {digits} in [json({})]][0]",
+                number.code
+            )
+        };
+        let mut parts = vec![Part::Text(prefix)];
+        parts.extend(Typed::new(text, Ty::Str, level::ATOM).into_parts()?);
+        parts.push(Part::Text(suffix));
+        Ok(Typed::joined(parts))
+    }
+
     fn required_string(&mut self, e: &Expr, line: usize, reason: &str) -> Result<Typed, Reason> {
         let text = self.expr(e, Some(&Ty::Str), line)?.present()?;
         if text.ty != Ty::Str {

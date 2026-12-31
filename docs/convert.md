@@ -998,6 +998,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
+| `"%04d" \| format(n)` | A literal format with one integer and one field, `%d` or `%01d` through `%020d`. A pair `%%` prints one percent sign. The minimum width includes the minus sign. Extra digits stay intact. |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
 | `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A numbered capture with a fallback, such as `((x \| regex_search('id=(\d+)', '\1')) or ['unknown'])[0]`, reads the captured text or the literal fallback. Patterns that can skip a group are reported. Without a fallback or a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 

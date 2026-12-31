@@ -8827,6 +8827,68 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "decimal fields preserve text and bind the number once",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {digits: 7}
+  tasks:
+    - debug: {msg: "{{ 'rack-%%-%03d!' | format(7) }}"}
+    - debug: {msg: "{{ '%d' | format(digits) }}"}
+    - debug: {msg: "{{ '%%Ω-%020d%%' | format(digits) }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "rack-%-007!",
+            "json(digits)",
+            "%Ω-",
+            "join(drop(",
+            "replace(",
+        ],
+        lacks: &["for digits in [json(digits)]"],
+    },
+    Row {
+        name: "refuse other formats without dropping arguments",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {label: '%03d'}
+  tasks:
+    - debug: {msg: "{{ '%09x' | format(12) }}"}
+    - debug: {msg: "{{ '%021d' | format(0) }}"}
+    - debug: {msg: "{{ '%09999999999999999999999d' | format(0) }}"}
+    - debug: {msg: "{{ '%03d %d' | format(12) }}"}
+    - debug: {msg: "{{ '%d%' | format(3) }}"}
+    - debug: {msg: "{{ '%%d' | format(3) }}"}
+    - debug: {msg: "{{ '%d' | format(3, 5) }}"}
+    - debug: {msg: "{{ '%d' | format(number=3) }}"}
+    - debug: {msg: "{{ label | format(3) }}"}
+    - debug: {msg: "{{ '%d' | format(1.5) }}"}
+    - debug: {msg: "{{ '%d' | format('3') }}"}
+    - debug: {msg: "{{ '%d' | format(true) }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: the filter format needs one %d",
+            "a.yml:5: not converted: the filter format needs one %d",
+            "a.yml:6: not converted: the filter format needs one %d",
+            "a.yml:7: not converted: the filter format needs one %d",
+            "a.yml:8: not converted: the filter format needs one %d",
+            "a.yml:9: not converted: the filter format needs one %d",
+            "a.yml:10: not converted: the filter format needs a literal",
+            "a.yml:11: not converted: the filter format needs a literal",
+            "a.yml:12: not converted: the filter format needs a literal",
+            "a.yml:13: not converted: a decimal field of format needs an integer",
+            "a.yml:14: not converted: a decimal field of format needs an integer",
+            "a.yml:15: not converted: a decimal field of format needs an integer",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "jobs of cron",
         files: &[(
             "a.yml",

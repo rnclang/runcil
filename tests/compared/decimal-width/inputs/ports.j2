@@ -1,0 +1,3 @@
+{% for n in items %}
+slot{{ "%04d" | format(loop.index) }}={{ '9%03d' | format(loop.index) }}:{{ "%04d" | format(n) }}
+{% endfor %}
