@@ -1333,7 +1333,7 @@ impl<'a> Play<'a> {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
             Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
             Ty::Major => Typed { ty: Ty::Int, ..t }.present(),
@@ -1860,6 +1860,14 @@ impl<'a> Play<'a> {
             self.st.item = None;
             return items;
         }
+        if short == "find"
+            && (inh.ignore_errors.is_some()
+                || ["failed_when", "changed_when", "until", "retries"]
+                    .iter()
+                    .any(|k| node.get(k).is_some()))
+        {
+            return Err("a search with a task policy is not converted".into());
+        }
         if short == "getent" {
             let selected = self.settable(node, &inh, each.is_some(), short)?;
             if selected
@@ -2070,6 +2078,10 @@ impl<'a> Play<'a> {
                 let base = Expr::Name(source.into());
                 self.expr(&base, None, l.line)?.present()?
             }
+            (Some(e), _) if let Some(paths) = self.found_paths(e) => Typed {
+                ty: Ty::List(Box::new(Ty::FileMatch)),
+                ..paths?
+            },
             (Some(Expr::Filter(e, filter, args)), _) if filter == "dict2items" && tested(e) => {
                 self.items_of(e, args, l.line, true)?
             }
@@ -2304,7 +2316,11 @@ impl<'a> Play<'a> {
             .rposition(|op| !op.looks)
             .map_or(ops.len(), |i| i + 1);
         let last = ops[..result].last();
-        let kind = last.map_or(typed::Kind::Other, |op| kind_of(&op.step.head));
+        let kind = if module == "find" {
+            typed::Kind::Find
+        } else {
+            last.map_or(typed::Kind::Other, |op| kind_of(&op.step.head))
+        };
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
         self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));

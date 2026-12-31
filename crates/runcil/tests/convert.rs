@@ -14303,3 +14303,68 @@ fn list_indices_pass_the_selected_value_to_a_file_template() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn discovered_paths_preserve_order_without_inventing_metadata() {
+    for (i, (options, controls, next, ok)) in [
+        ("paths: /srv/files, patterns: ['*.ini', '*.conf']", "", "debug: {msg: \"{{ found.files | map(attribute='path') | list | to_json }}\"}", true),
+        ("path: /home/, file_type: directory, depth: 1", "", "debug: {msg: \"{{ found['files'] | map(attribute='path') | map('basename') | list | to_json }}\"}", true),
+        ("paths: ['/srv/data'], recurse: false", "", "debug: {msg: '{{ item.path }}'}\n      loop: '{{ found.files }}'\n      when: found.files | length > 0", true),
+        ("paths: '{{ root }}/config/', patterns: '*.conf'", "", "debug: {msg: \"{{ entry['path'] }}\"}\n      loop: \"{{ found['files'] }}\"\n      loop_control: {loop_var: entry}", true),
+        ("paths: /srv/files", "", "debug: {msg: 'count={{ found.matched }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: '{{ item }}'}\n      loop: '{{ found.files }}'", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ item.mode }}'}\n      loop: '{{ found.files }}'", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | first | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.stdout }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: \"{{ found.files | map(attribute='mode') | list | to_json }}\"}", false),
+        ("paths: /srv/files", "when: false", "debug: {msg: '{{ found.files | length }}'}", false),
+        ("paths: /srv/files", "ignore_errors: true", "debug: {msg: '{{ found.matched }}'}", false),
+        ("paths: /srv/files", "no_log: true", "debug: {msg: \"{{ found.files | map(attribute='path') | list | to_json }}\"}", false),
+        ("paths: /srv/files", "failed_when: false", "debug: {msg: done}", false),
+        ("paths: /srv/files", "changed_when: true", "debug: {msg: done}", false),
+        ("paths: /srv/files, age: 2d", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, use_regex: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, file_type: any", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, patterns: '{{ pat }}'", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, patterns: '[!a]*'", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, recurse: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, follow: true", "", "debug: {msg: done}", false),
+        ("paths: /srv/files, get_checksum: true", "", "debug: {msg: done}", false),
+        ("paths: [/one, /two]", "", "debug: {msg: done}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found | to_json }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files[0].size }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.examined }}'}", false),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.files | length }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: '{{ found.changed }}'}", true),
+        ("paths: /srv/files", "", "debug: {msg: 'done'}\n      when: found.failed", true),
+        ("paths: /srv/files, hidden: true, pattern: '*.cfg', exclude: '*.old.cfg'", "", "debug: {msg: '{{ found.matched }}'}", true),
+        ("paths: /srv/files, patterns: '*.cfg,*.conf'", "", "debug: {msg: done}", false),
+        ("paths: /srv//files", "", "debug: {msg: done}", false),
+        ("paths: /srv/../files", "", "debug: {msg: done}", false),
+        ("paths: /srv/data, depth: 2", "", "debug: {msg: done}", false),
+        ("paths: /srv/data, contains: alpha", "", "debug: {msg: done}", false),
+        ("paths: ./data", "", "debug: {msg: done}", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - ansible.builtin.find: {{{options}}}\n      register: found\n      {controls}\n    - {next}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("discovery-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, i32::from(!ok), "{i} {report}\n{scenario}");
+        if *ok {
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(scenario.contains("exec.read"), "{i} {scenario}");
+            assert!(!scenario.contains("sort("), "{i} {scenario}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        } else {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

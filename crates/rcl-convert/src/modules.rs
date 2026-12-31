@@ -120,6 +120,7 @@ const MODULES: &[&str] = &[
     "group",
     "authorized_key",
     "stat",
+    "find",
     "getent",
     "slurp",
     "debug",
@@ -234,6 +235,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "user" => user(p, args, line)?,
         "group" => group(p, args, line)?,
         "authorized_key" => authorized_key(p, args, line)?,
+        "find" => crate::find::find(p, args, line)?,
         "stat" => {
             let path = required_path(p, args, &["path", "dest", "name"], line)?;
             if opt_bool(p, args, &["follow"], line)? == Some(true) {
