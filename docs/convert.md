@@ -1256,7 +1256,7 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
-| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play |
+| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. If a role reads a fact by such a name, a later call that gives the name another value is reported, and so is a default of the role with the name of a fact |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |

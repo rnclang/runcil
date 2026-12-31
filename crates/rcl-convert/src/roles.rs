@@ -6,7 +6,7 @@
 mod shared;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -713,6 +713,8 @@ pub struct Module {
     by_caller: bool,
     /// The variables that choose one of its source files.
     pub(crate) chosen: Vec<Chosen>,
+    /// The names that it reads as facts, with the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults that became secrets for the caller for which it was
     /// converted.
     pub(crate) sealed: Vec<String>,
@@ -1426,6 +1428,16 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.role_dirs = dirs_of(&role.dir);
+    let defaults = role.defaults.iter().filter_map(|(_, node)| node.entries());
+    for name in defaults.flatten().filter_map(|(k, _)| k.text()) {
+        if crate::expr::is_fact(name) {
+            let reason = format!(
+                "{name} is a default of the role {} and the name of a fact, and a gathered fact wins over a default: give the default another name",
+                role.name
+            );
+            p.clash.insert(name.to_owned(), reason);
+        }
+    }
     for (_, values) in role.defaults.iter().chain(role.vars.iter()) {
         p.read_types(Some(values));
     }
@@ -1545,6 +1557,7 @@ fn close(
         kept: std::mem::take(&mut p.kept),
         by_caller: p.by_caller,
         chosen: std::mem::take(&mut p.chosen),
+        observed: std::mem::take(&mut p.observed),
         sealed: std::mem::take(&mut p.sealed),
         gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
@@ -3067,6 +3080,20 @@ impl Play<'_> {
                 module.name
             ));
         }
+        // The module was converted for a caller without a value for them.
+        let given = |name: &&String| {
+            names.contains(name)
+                || self.lookup(name).is_some()
+                || self.outer.hints.contains_key(*name)
+                || self.outer.foreign.contains_key(*name)
+        };
+        if let Some(name) = module.observed.iter().find(given) {
+            return Err(format!(
+                "{name} has a value here, and the module {} reads the fact with this name: give the variable another name",
+                module.name
+            ));
+        }
+        self.observed.extend(module.observed.iter().cloned());
         if let Some(name) = module.kept.iter().find(|n| self.wins(n)) {
             return Err(format!(
                 "{name} has a value here, and a role inside the module {} was converted without one: declare a parameter for it in the module and give it to that role",

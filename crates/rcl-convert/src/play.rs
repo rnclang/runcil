@@ -802,6 +802,9 @@ pub struct Play<'a> {
     /// A source file stands beside the tasks of a role, so the roles that
     /// call it matter.
     pub(crate) by_caller: bool,
+    /// The names that it reads as facts because nothing defines them here,
+    /// also those of the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
@@ -849,6 +852,7 @@ impl<'a> Play<'a> {
             sealed: Vec::new(),
             chosen: Vec::new(),
             by_caller: false,
+            observed: BTreeSet::new(),
         }
     }
 

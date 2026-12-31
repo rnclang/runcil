@@ -223,6 +223,27 @@ pub(crate) fn foreign_name(name: &str) -> bool {
     names.any(|n| n.to_ascii_lowercase() == name)
 }
 
+/// Whether the name of a variable is that of a fact that expressions read.
+pub(crate) fn is_fact(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("ansible_"),
+        Some(
+            "pkg_mgr"
+                | "distribution"
+                | "os_family"
+                | "distribution_major_version"
+                | "distribution_version"
+                | "distribution_release"
+                | "nodename"
+                | "hostname"
+                | "architecture"
+                | "machine"
+                | "system"
+                | "service_mgr"
+        )
+    )
+}
+
 /// The reason for something of Jinja2 or Python that is not in the list.
 fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
@@ -695,6 +716,8 @@ impl Play<'_> {
             return Ok(Typed::text(&name));
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
+            // Another caller of the module can have a variable with the name.
+            self.observed.insert(name.to_owned());
             return self.fact(fact, line);
         }
         match name {
