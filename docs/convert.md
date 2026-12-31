@@ -1018,6 +1018,14 @@ keep their order, because the input gives the keys.
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |
 
+For an unconditional loop, `probes.results | map(attribute='stat.exists') | list`
+gives one Boolean per `stat` call, including a false value for each missing
+file. On a loop of ordinary `command` or `shell` tasks, use `stdout` or `rc`
+as the attribute. An unguarded command skipped only in preview keeps its
+position and gives empty text and status zero. Runcil uses the ordered
+`iterations` of the step for these lists. Conditions, tolerated failures,
+protected results, default values and other fields require manual review.
+
 For a registered `command` or `shell` without `creates` or `removes`, a preview
 skips the process. The converter adds `not run.dryRun` to the step's condition
 and supplies empty output streams and status zero to later tasks. For example,
@@ -1030,8 +1038,9 @@ A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
 `r.exitCode ?? -1`; Ansible stops at an undefined variable there. Where the task
 tolerates a failure it is `r.exitCode ?? 2`, because Ansible gives a program
-that is not installed the status 2. The results of a loop are reported. In `until`, `failed_when` and `changed_when`, the
-registered name becomes `result`. `changed` of a command is always true in
+that is not installed the status 2. Other uses of loop results are reported.
+In `until`, `failed_when` and `changed_when`, the registered name becomes
+`result`. `changed` of a command is always true in
 Ansible, or what `changed_when` gives, so `r is changed` becomes `true` or that
 condition there. `until` becomes `failedWhen` with the opposite
 condition, or nothing where it asks whether the command succeeded. A command

@@ -2640,6 +2640,11 @@ impl Play<'_> {
             return self.indent(e, args, line);
         }
         if crate::lists::FILTERS.contains(&name) {
+            if name == "map"
+                && let Some(projection) = self.loop_projection(e, args)?
+            {
+                return Ok(projection);
+            }
             return self.list_filter(e, name, args, line);
         }
         if name == "split" {
