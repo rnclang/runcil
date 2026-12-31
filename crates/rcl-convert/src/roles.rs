@@ -999,10 +999,9 @@ pub(crate) fn find_role(
     {
         return Ok(found);
     }
-    let found = if plain && disk::explicit_roles() {
-        return disk::named_role(rel, dirs, book)
-            .map_err(|error| format!("the role {name}: {error}"))?
-            .ok_or_else(|| format!("the role {name} is missing from the role search directories"));
+    let explicit = plain && disk::explicit_roles();
+    let found = if explicit {
+        disk::named_role(rel, dirs, book).map_err(|error| format!("the role {name}: {error}"))?
     } else if plain {
         dirs.iter()
             .map(|dir| dir.join(rel))
@@ -1016,7 +1015,18 @@ pub(crate) fn find_role(
     } else {
         None
     };
-    found.ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
+    let found = found.ok_or_else(|| match explicit {
+        true => format!("the role {name} is missing from the role search directories"),
+        false => format!("the role {name} is not {place}: put it there and convert again"),
+    })?;
+    // Ansible runs it as a role without a collection, which finds other roles
+    // and has another name.
+    if let Some(collection) = disk::collection_of(&found) {
+        return Err(format!(
+            "the role {name} stands in the collection {collection}, and this call does not name it as one of its roles: use the full name, which starts with {collection}"
+        ));
+    }
+    Ok(found)
 }
 
 /// Where a role finds other roles.
@@ -2274,7 +2284,12 @@ impl Play<'_> {
         };
         let when = self.include_keywords(node, &mut inh)?;
         let role = self.role_dir(&name)?;
-        let given = (key(&role), shape(node));
+        let mut shape = shape(node);
+        // Ansible tells the roles of a collection apart by their names.
+        if let Some((_, name)) = name_in_collection(&name, &role) {
+            shape = format!("{name}:{shape}");
+        }
+        let given = (key(&role), shape);
         if self.st.ran.contains(&given) && !duplicates(self.project, &role) {
             self.note(
                 node.line,
@@ -2465,6 +2480,12 @@ impl Play<'_> {
     ) -> Result<Rc<Module>, Reason> {
         let role = Role::load_from(self.project, name, dir, entry)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
+        let listed = role.meta.as_ref().and_then(|(_, m)| m.get("collections"));
+        if disk::has_collections() && listed.is_some_and(|list| !list.is_null()) {
+            return Err(format!(
+                "the role {name} names collections in its metadata, where Ansible looks for its short names too: use full names in the role instead"
+            ));
+        }
         if entry.is_some() && role.validates_arguments() {
             return Err("tasks_from with role argument validation is not converted".into());
         }

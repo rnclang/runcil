@@ -808,12 +808,17 @@ runcil convert --project-root . --collection . --collection vendor/base playbook
 ```
 
 The file `galaxy.yml` in the directory says the namespace and the name. The
-role is then `roles/paint` of this directory. A playbook inside the directory
-and a role of the collection also find its roles by their short names, before
-those in `roles/` beside the playbook, as in Ansible. A name with a hyphen is
+role is then `roles/paint` of this directory. A short name is looked up in the
+collection of the calling role first, then in the one that holds the playbook,
+and then in `roles/` beside the playbook, as in Ansible. These cases are
+reported, because Ansible searches in another way there: a role that names
+`collections` in its metadata, a role of a collection that a relative path or
+`--role-dir` finds without the name of the collection, and an import of a
+playbook that is not in the same collection. A name with a hyphen is
 no full name there, and Ansible does not find such a role either. A module of
 the collection is not converted. If it has the short name of another module,
-such as `stat`, a task with this name is reported.
+such as `stat`, or if `meta/runtime.yml` sends this name elsewhere, a task with
+the name is reported.
 
 The tool looks for no other collection, reads no `ansible.cfg` and downloads
 nothing. A project without the option converts as before.

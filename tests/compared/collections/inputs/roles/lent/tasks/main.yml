@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/lent"
+    mode: "0600"
+    content: "of the playbook {{ role_name }} {{ ansible_role_name }}"

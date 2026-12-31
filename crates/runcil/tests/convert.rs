@@ -16057,6 +16057,161 @@ fn explicit_role_directories_follow_the_project_across_entries() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_role_of_a_collection_is_never_another_one_than_in_ansible() {
+    let site = "- hosts: all\n  roles: [ROLE]\n";
+    let shows = "- debug: {msg: '{{ role_name }}'}\n";
+    let calls = "- include_role: {name: h}\n";
+    let other = "are not in the same collection";
+    let without = "does not name it as one of its roles";
+    // The files beside those of all cases, the entry, and what is reported.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        // The collection of the playbook comes after that of the role.
+        (
+            "playbook",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                ("base/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", "- does_not_exist: {}\n".into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "module",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                (
+                    "base/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                ("own/plugins/action/stat.py", String::new()),
+            ],
+            "own/a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "routing",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                (
+                    "own/meta/runtime.yml",
+                    "plugin_routing:\n  modules:\n    stat: {redirect: fresh.base.stat}\n".into(),
+                ),
+            ],
+            "a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "x")),
+                (
+                    "roles/x/meta/main.yml",
+                    "collections: [fresh.base]\n".into(),
+                ),
+                ("roles/x/tasks/main.yml", calls.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some("the role x names collections in its metadata"),
+        ),
+        (
+            "import",
+            vec![
+                (
+                    "a.yml",
+                    format!(
+                        "- import_playbook: own/b.yml\n{}",
+                        site.replace("ROLE", "h")
+                    ),
+                ),
+                ("own/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some(other),
+        ),
+        (
+            "import-inside",
+            vec![
+                ("own/a.yml", "- import_playbook: more/b.yml\n".into()),
+                ("own/more/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path",
+            vec![
+                ("plays/a.yml", site.replace("ROLE", "../own/roles/h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "plays/a.yml",
+            Some(without),
+        ),
+    ];
+    for (name, files, entry, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("collection-names-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let own = (
+            "own/galaxy.yml",
+            "{namespace: fresh, name: own}\n".to_owned(),
+        );
+        let base = (
+            "base/galaxy.yml",
+            "{namespace: fresh, name: base}\n".to_owned(),
+        );
+        for (path, text) in files.into_iter().chain([own, base]) {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let options = [
+            "--project-root",
+            ".",
+            "--collection",
+            "own",
+            "--collection",
+            "base",
+        ];
+        let mut args = vec!["convert"];
+        args.extend(options);
+        args.extend([entry, "-o", "out"]);
+        let (code, report) = runcil(&dir, &args);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let mut args = vec!["check", "--os", "linux"];
+        args.extend(options);
+        args.push(entry);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        // YAML reads these words as other types.
+        for word in ["yes", "null", "Site", "1x", "''"] {
+            fs::write(
+                dir.join("own/galaxy.yml"),
+                format!("namespace: fresh\nname: {word}\n"),
+            )
+            .expect("write");
+            let (code, log) = runcil(&dir, &args);
+            assert_eq!(code, 2, "{word}: {log}");
+            assert!(log.contains("galaxy.yml needs name"), "{word}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_in_a_collection_never_selects_another_role() {
