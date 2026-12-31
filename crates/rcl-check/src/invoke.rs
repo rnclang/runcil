@@ -887,6 +887,30 @@ impl<'a> Checker<'a> {
             } else {
                 failed = true;
             }
+        } else if each.is_some()
+            && alias.is_some()
+            && module.is_none()
+            && op.result.iter().any(|f| f.name == "output")
+        {
+            // A repeated contract output also contributes to items. The
+            // engine collects the invocation's output expression, so lower
+            // the implicit case to the same read as "output: result.output".
+            let field = ast::Expr::Field {
+                base: Box::new(ast::Expr::Name(ast::Ident {
+                    name: "result".into(),
+                    span: head,
+                })),
+                dot: head,
+                name: ast::Ident {
+                    name: "output".into(),
+                    span: head,
+                },
+            };
+            let value = self.with_try(&mut tried, |checker| {
+                checker.inferred_output(&field, Place::Output(item))
+            })?;
+            output_type = Some(value.ty.clone());
+            output = Some(value);
         }
         let result_type = match &module {
             _ if output_prop.is_none() && outputs_prop.is_none() => plain,
@@ -1767,6 +1791,11 @@ impl<'a> Checker<'a> {
                 });
             }
             for f in &op.result {
+                // The invocation publishes its own output in place of the
+                // contract output. Its expression reads the plain result.
+                if f.name == "output" && output.is_some() {
+                    continue;
+                }
                 fields.push(Field {
                     optional: f.optional,
                     ..Field::new(f.name.clone(), self.contract_type(&f.ty)?)

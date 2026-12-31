@@ -77,6 +77,62 @@ output: {echoed: echoed.items, sites: sites.items, iterations: len(echoed.iterat
 EOF
 printf '{"ports":{"web":80,"db":5432}}\n' >ports.json
 
+# A contract output survives repetition. An explicit output replaces it.
+printf abc >one
+printf de >two
+mkdir files
+printf contents >files/single
+cat >outputs.rcl <<'EOF'
+param empty: list[string] = []
+
+fs.read path as inputs:
+    each: path in ["one", "two", "one"]
+
+fs.read path as words:
+    each: path in ["one", "two", "one"]
+    outputs:
+        path: path
+        text: result.output
+        size: len(result.output)
+
+fs.read "one" as count:
+    output: len(result.output)
+
+fs.read path as sizes:
+    each: path in ["one", "two", "one"]
+    output: len(result.output)
+
+fs.stat path as meta:
+    each: path in ["missing", "one", "two"]
+
+fs.stat path as names:
+    each: path in ["missing", "one"]
+    output: result.output.name if result.output has value else "absent"
+
+fs.list "files" as directory:
+    output: len(result.output)
+
+fs.read path as none:
+    each: path in empty
+
+fs.read path as kept:
+    each: path in ["one", "missing", "two"]
+    when: path != "missing"
+    output: result.output
+
+output:
+    inputs: inputs.items
+    pairs: [w.path + w.text for w in words.items]
+    length: count.output ?? -1
+    sizes: sizes.items
+    names: names.items
+    missing: [entry is null for entry in meta.items]
+    count: directory.output ?? -1
+    empty: none.items
+    kept: kept.items
+    reached: len(kept.iterations)
+EOF
+
 cat >policies.rcl <<'EOF'
 param skip: bool = false
 
@@ -223,6 +279,8 @@ for target in $RUN; do
     expect "$target" repeated \
         '{"echoed":["a","b","c"],"sites":["db:5432","web:80"],"iterations":3,"status":"success"}' \
         '^ +web on 80$' -- --args-file ports.json
+    expect "$target" outputs \
+        '{"inputs":["abc","de","abc"],"pairs":["oneabc","twode","oneabc"],"length":3,"sizes":[3,2,3],"names":["absent","one"],"missing":[true,false,false],"count":1,"empty":[],"kept":["abc","de"],"reached":3}' --
     expect "$target" policies '{"attempts":2,"status":"success","changed":true,"checked":"failed"}' \
         'RCL5005' --
     expect "$target" policies '{"attempts":0,"status":"skipped","changed":false,"checked":"failed"}' -- --skip

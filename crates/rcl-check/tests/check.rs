@@ -4661,6 +4661,41 @@ output: item
 }
 
 #[test]
+fn the_invocation_can_replace_its_contract_output() {
+    for source in [
+        "fs.read \"/etc/example\" as data, output: len(result.output)\noutput: data.output ?? -1\n",
+        "fs.stat \"/etc/example\" as data, outputs: {missing: result.output is null}\noutput: data.missing\n",
+        "fs.list \"/etc\" as data, output: len(result.output)\noutput: data.output ?? -1\n",
+        "fs.bytes \"/etc/example\" as data, output: result.output\n",
+        "fs.read path as data, each: path in [\"a\", \"b\"]\noutput: data.items\n",
+        "fs.stat path as data, each: path in [\"a\", \"b\"]\noutput: [item is null for item in data.items]\n",
+        "fs.read path as data, each: path in [\"a\"], outputs: {path: path, text: result.output}\noutput: data.items[0].text\n",
+        "exec \"pwd\" as data, output: result.text\noutput: [data.exitCode, len(data.output ?? \"\")]\n",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        round_trip(source, &plan);
+    }
+    for (source, code) in [
+        (
+            "fs.stat \"a\" as data, output: {missing: result.output is null}\noutput: data.output.path\n",
+            "RCL2002",
+        ),
+        (
+            "fs.read path as data, each: path in [\"a\"]\noutput: data.output\n",
+            "RCL2002",
+        ),
+        (
+            "fs.read path as data, each: path in [\"a\"], sensitive: true\nexec [\"echo\", data.items[0]]\n",
+            "RCL2401",
+        ),
+        ("fs.stream path as data, each: path in [\"a\"]\n", "RCL2402"),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}\n{errors:?}");
+    }
+}
+
+#[test]
 fn operation_each_separates_aggregate_output_types() {
     let source = r#"message item as text, each: item in ["ok"], output: item
 message item as number, each: item in ["ok"], output: 1
