@@ -68,6 +68,7 @@ impl Play<'_> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             given: Given::word(),
             give: Give::Manager,
             doc,

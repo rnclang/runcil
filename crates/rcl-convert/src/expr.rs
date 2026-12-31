@@ -778,7 +778,7 @@ impl Play<'_> {
             }
             _ => {
                 let use_ = self.uses.get(name).cloned().unwrap_or_default();
-                let ty = match (self.project.inventory_type(name), &use_.kind()) {
+                let ty = match (self.possible_type(name), &use_.kind()) {
                     (Some(Ty::Empty), _) => Ty::strings(),
                     (Some(a), Some(b)) => crate::uses::joined(&a, b),
                     (Some(ty), None) => ty,
@@ -800,13 +800,33 @@ impl Play<'_> {
                 };
                 let given = default.as_ref().map(|d| d.given.clone());
                 let given = given.unwrap_or_default().open();
+                let assumed = default.is_some() && !nullable;
                 let b = self.parameter(name, ty, default.map(|d| d.code), nullable, line)?;
                 self.gives(name, given.clone());
+                if assumed {
+                    self.assume(&b.ident);
+                }
                 Ok(Typed {
                     given,
                     ..self.bound(&b)
                 })
             }
+        }
+    }
+
+    /// Whether the variable of this parameter has no value in Ansible if the
+    /// caller gives none. The parameter has one, for a certain place.
+    pub(crate) fn can_miss(&self, ident: &str) -> bool {
+        self.st.omitted.contains(ident) || self.st.assumed.contains(ident)
+    }
+
+    /// The default of this parameter, the last one, comes from the filter
+    /// `default`. For Ansible the variable has no value without a caller, and
+    /// `default(omit)` has to know that.
+    pub(crate) fn assume(&mut self, ident: &str) {
+        self.st.assumed.insert(ident.to_owned());
+        if let Some(take) = self.st.takes.last_mut() {
+            take.assumed = true;
         }
     }
 
@@ -836,6 +856,7 @@ impl Play<'_> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             given: Given::word(),
             give: Give::Host,
             doc: Vec::new(),
@@ -2711,8 +2732,10 @@ impl Play<'_> {
 
     /// The value that the caller gives to a parameter for `default(omit)`, or
     /// none. The parameter itself has a value that nothing may read where the
-    /// caller gives none. `None` for every other name.
-    fn given(&mut self, name: &str) -> Option<Result<Typed, Reason>> {
+    /// caller gives none. The same holds if its default comes from another
+    /// filter `default` than one with the value `usual`. `None` for every
+    /// other name.
+    fn given(&mut self, name: &str, usual: Option<&str>) -> Option<Result<Typed, Reason>> {
         let local = self.st.render.as_ref();
         if local.is_some_and(|render| render.locals.iter().any(|l| l == name)) {
             return None;
@@ -2720,7 +2743,10 @@ impl Play<'_> {
         let Some(Found::Bound(b)) = self.lookup(name) else {
             return None;
         };
-        if !self.st.omitted.contains(&b.ident) {
+        let mut takes = self.st.takes.iter();
+        let same = |take: &Take| take.ident == b.ident && take.default.as_deref() == usual;
+        let own = usual.is_some() && !self.st.omitted.contains(&b.ident) && takes.any(same);
+        if own || !self.can_miss(&b.ident) {
             return None;
         }
         let t = Typed {
@@ -2740,7 +2766,7 @@ impl Play<'_> {
     /// Whether a name or a field is defined.
     fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
         let t = match e {
-            Expr::Name(name) if let Some(given) = self.given(name) => given?,
+            Expr::Name(name) if let Some(given) = self.given(name, None) => given?,
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
@@ -3613,7 +3639,7 @@ impl Play<'_> {
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
-            Expr::Name(name) if let Some(given) = self.given(name) => given?,
+            Expr::Name(name) if let Some(given) = self.given(name, Some(&d.code)) => given?,
             Expr::Index(list, n) if matches!(**n, Expr::Int(_)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")
@@ -3700,7 +3726,7 @@ impl Play<'_> {
             }
         }
         let t = self.expr(e, want, line)?;
-        if self.st.omitted.contains(&t.code) {
+        if self.can_miss(&t.code) {
             return Ok(Typed {
                 code: format!("args.{}", t.code),
                 absent: Absent::Omit,

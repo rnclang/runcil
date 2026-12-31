@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::play::{Binding, Inherit, Input, Play, Reason};
+use crate::plays::Setters;
 use crate::source::{self, Group, Handler, Item, Prop, Value};
 use crate::yaml::Node;
 
@@ -47,18 +48,36 @@ pub(crate) enum Waiting {
     Own(String),
     /// Those of a role in `roles` or in the dependencies of a role, with the
     /// variables that they read.
-    Role(Late),
+    Role(Vec<Late>),
     /// A module that a task invokes, the note to emit if its handlers cannot
     /// follow the play handlers, and the variables that they read.
-    Included(String, Option<crate::Line>, Late),
+    Included(String, Option<crate::Line>, Vec<Late>),
 }
 
 /// The variables that the waiting handlers of a module read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Late {
-    /// The module. A second call of it notifies the same handlers.
-    pub(crate) module: PathBuf,
+    /// The name of the module that declares the handlers.
+    pub(crate) role: String,
     pub(crate) names: BTreeSet<String>,
+    /// What the tasks of this module set, without those of a role in it. The
+    /// same role can also be called by something else.
+    pub(crate) setters: Setters,
+}
+
+impl Late {
+    /// Whether another call of the module of the handlers sets `name`, and
+    /// nothing else in `setters` does. It notifies the same handlers.
+    fn sets_again(&self, name: &str, setters: &Setters) -> bool {
+        let own = self.setters.get(name);
+        let files = setters.get(name);
+        own.is_some_and(|own| files.is_some_and(|files| files.is_subset(own)))
+    }
+
+    /// Whether the handlers get a wrong value if something else sets `name`.
+    pub(crate) fn waits_for(&self, name: &str, setters: &Setters) -> bool {
+        self.names.contains(name) && !self.sets_again(name, setters)
+    }
 }
 
 impl Waiting {
@@ -71,10 +90,10 @@ impl Waiting {
     }
 
     /// What the handlers of a module read.
-    pub(crate) fn late(&self) -> Option<&Late> {
+    pub(crate) fn late(&self) -> &[Late] {
         match self {
-            Waiting::Own(_) => None,
-            Waiting::Role(late) | Waiting::Included(_, _, late) => Some(late),
+            Waiting::Own(_) => &[],
+            Waiting::Role(late) | Waiting::Included(_, _, late) => late,
         }
     }
 }

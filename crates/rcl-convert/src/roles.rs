@@ -262,6 +262,27 @@ impl Project {
         self.shared.borrow_mut().out.report.append(lines);
     }
 
+    /// Notes the keys that occur twice in a file, once for each place: a file
+    /// is read more than once.
+    pub(crate) fn repeated(&self, shown: &str, keys: &[yaml::Repeated]) {
+        let report = &mut self.shared.borrow_mut().out.report;
+        for key in keys {
+            let text = format!(
+                "the key {:?} occurs twice in this mapping: its last value counts, as in Ansible",
+                key.key
+            );
+            let same = |l: &Line| l.line == key.line && l.file == shown && l.text == text;
+            if !report.iter().any(same) {
+                report.push(Line {
+                    file: shown.to_owned(),
+                    line: key.line,
+                    kind: crate::Kind::Note,
+                    text,
+                });
+            }
+        }
+    }
+
     /// Adds a file of the result. Two parts of the input can give the same
     /// file, and not two different ones.
     pub fn add(&self, path: PathBuf, bytes: Vec<u8>) -> Result<(), Error> {
@@ -383,8 +404,11 @@ impl Project {
                 text: SEALED.into(),
             }]);
         }
-        match yaml::parse(&text) {
-            Ok(node) => Some((Input::new(&shown, &text), node)),
+        match yaml::noting(&text) {
+            Ok((node, keys)) => {
+                self.repeated(&shown, &keys);
+                Some((Input::new(&shown, &text), node))
+            }
             Err(e) => {
                 let error = Error::at(&shown, e.line, e.message);
                 self.shared.borrow_mut().error.get_or_insert(error);
@@ -663,6 +687,9 @@ pub struct Take {
     pub nullable: bool,
     /// The role has a default behind the null, which its caller does not see.
     pub computed: bool,
+    /// The default comes from the filter `default`: without a caller that
+    /// gives a value, the variable has none in Ansible.
+    pub assumed: bool,
     /// How the caller gives it.
     pub give: Give,
     /// The texts that the input has for it.
@@ -748,7 +775,7 @@ pub struct Module {
     /// Those of its names that are results of tasks.
     pub(crate) results: HashSet<String>,
     /// The variables that the handlers read which it gives to its caller.
-    pub(crate) late: BTreeSet<String>,
+    pub(crate) late: Vec<crate::flush::Late>,
 }
 
 /// A variable of the caller of a module.
@@ -829,6 +856,8 @@ pub struct Outer {
     pub(crate) sources: SourceScope,
     /// The variables that it can give.
     hints: HashMap<String, Hint>,
+    /// The types of those that can have no value there.
+    open: HashMap<String, Ty>,
     /// The variables that it cannot give, and why.
     foreign: HashMap<String, Reason>,
     /// The variables that win over the default of a role, also those that only
@@ -1287,6 +1316,14 @@ fn duplicates(project: &Project, key: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a parameter of the type `take` accepts a value of the type `ty`.
+fn fits(take: &Ty, ty: &Ty) -> bool {
+    ty == take
+        || (*ty == Ty::Empty && matches!(take, Ty::List(_)))
+        || *take == Ty::Any
+        || take.common(ty).as_ref() == Some(take)
+}
+
 /// The names in `vars` of a task or of an entry of `roles`.
 fn own_names(node: &Node) -> Vec<String> {
     node.get("vars")
@@ -1635,10 +1672,18 @@ fn close(
     let replaces = sets.iter().filter(|n| left(n) < count(n));
     let replaces = replaces.cloned().collect();
     let gives = !p.st.notified.is_empty() && !p.st.flushed_last;
-    let mut late = BTreeSet::new();
+    let mut late: Vec<crate::flush::Late> = Vec::new();
     for waiting in p.st.notified.iter().filter(|_| gives) {
-        let names = waiting.late().map_or(&p.late, |late| &late.names);
-        late.extend(names.iter().cloned());
+        let own = matches!(waiting, Waiting::Own(_)).then(|| crate::flush::Late {
+            role: name.clone(),
+            names: p.late.clone(),
+            setters: own_setters(&p.changes.setters, &p.dir),
+        });
+        for one in own.iter().chain(waiting.late()) {
+            if !late.contains(one) {
+                late.push(one.clone());
+            }
+        }
     }
     let passes = p.st.passes || crate::play::fails_later(&file.steps, true);
     let loses = p.st.loses || crate::play::fails_later(&file.steps, false) || passes && !gives;
@@ -1701,6 +1746,21 @@ fn real_dir(dir: &Path) -> PathBuf {
 }
 
 impl Module {
+    /// An error if a second run of the module in a loop reads what the first
+    /// one has set. Each item gets the value of the caller here.
+    fn starts_anew(&self) -> Result<(), Reason> {
+        let mut read: Vec<_> = self.early.iter().collect();
+        read.sort();
+        let again = |(name, included): &(&String, &bool)| self.changes.sets(name, **included);
+        match read.into_iter().find(again) {
+            Some((name, _)) => Err(format!(
+                "{} reads {name} before it sets it, and stands in a loop: in Ansible the next item gets the value of the last one. Set {name} at the start of the tasks, or write the loop inside of them",
+                self.name
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The variables that its tasks, or those of a module in it, set also
     /// where the caller gives them.
     fn sets_anyway(&self) -> impl Iterator<Item = &String> {
@@ -1708,6 +1768,16 @@ impl Module {
         let own = own.filter(|name| self.changes.facts.set.contains(*name));
         own.chain(&self.nested)
     }
+}
+
+/// What the tasks in the directory of a role set, without the other files.
+fn own_setters(all: &crate::plays::Setters, dir: &Path) -> crate::plays::Setters {
+    let own = |file: &&String| Path::new(file).starts_with(dir.join("tasks"));
+    let files = all.iter().map(|(name, files)| {
+        let files: BTreeSet<String> = files.iter().filter(own).cloned().collect();
+        (name.clone(), files)
+    });
+    files.filter(|(_, files)| !files.is_empty()).collect()
 }
 
 /// The name of the element in the loop of this task.
@@ -2228,6 +2298,13 @@ impl Play<'_> {
         outer.or_else(|| self.project.inventory_type(name))
     }
 
+    /// The type of `name` in the inventory, or in the caller of this module if
+    /// the variable can have no value there.
+    pub(crate) fn possible_type(&self, name: &str) -> Option<Ty> {
+        let inventory = self.project.inventory_type(name);
+        inventory.or_else(|| self.outer.open.get(name).cloned())
+    }
+
     /// The texts that the caller of this module has for `name`.
     pub(crate) fn hint_given(&self, name: &str) -> Given {
         let hint = self.outer.hints.get(name);
@@ -2263,6 +2340,7 @@ impl Play<'_> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             given: Given::default(),
             give: Give::Secret,
             doc,
@@ -2336,10 +2414,17 @@ impl Play<'_> {
                         outer.hints.insert(name.clone(), h.clone());
                     } else if let Some(r) = self.outer.foreign.get(name) {
                         outer.foreign.insert(name.clone(), r.clone());
+                    } else if let Some(ty) = self.outer.open.get(name) {
+                        outer.open.insert(name.clone(), ty.clone());
                     }
                     continue;
                 }
                 Some(Found::Hidden(reason)) => Err(reason),
+                // The module decides what it does without a value.
+                Some(Found::Bound(b)) if self.can_miss(&b.ident) => {
+                    outer.open.insert(name.clone(), b.ty);
+                    continue;
+                }
                 Some(Found::Bound(b)) => {
                     let t = self.bound(&b);
                     Ok(t)
@@ -2661,7 +2746,7 @@ impl Play<'_> {
             ));
         }
         self.overrules(&module, &before)?;
-        self.repeats(&module, &ran)?;
+        self.repeats(&module, &ran, each.is_some())?;
         // Of several handlers with one name, Ansible runs the last one of
         // the play, also for the tasks of another role.
         for (handler, text) in &module.handlers {
@@ -2675,12 +2760,14 @@ impl Play<'_> {
                 ));
             }
         }
+        let looped = each.is_some();
         let step = self.invoke(&module, names, inh, node, title, when, each)?;
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
         }
         self.first_runs(std::iter::once(&key), &module, &earlier);
-        self.has_run(&module, &format!("the role {name}"), &earlier, node.line);
+        let what = format!("the role {name}");
+        self.has_run(&module, &what, &earlier, looped, node.line);
         Ok(vec![Item::Step(step)])
     }
 
@@ -2690,10 +2777,11 @@ impl Play<'_> {
         module: &Module,
         what: &str,
         earlier: &crate::plays::Setters,
+        looped: bool,
         line: usize,
     ) {
         let again: Vec<String> = self
-            .again(module)
+            .again(module, looped)
             .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
             .collect();
         if !again.is_empty() {
@@ -2713,10 +2801,12 @@ impl Play<'_> {
         }
     }
 
-    /// The roles inside `module` that ran before with the same variables.
-    /// Ansible does not run them again, and the module does.
-    fn again<'m>(&'m self, module: &'m Module) -> impl Iterator<Item = &'m PathBuf> {
-        let ran = module.ran.iter().filter(|r| self.st.ran.contains(r));
+    /// The roles inside `module` that ran before with the same variables, or
+    /// that run for each item of a loop. Ansible does not run them again, and
+    /// the module does.
+    fn again<'m>(&'m self, module: &'m Module, looped: bool) -> impl Iterator<Item = &'m PathBuf> {
+        let ran = module.ran.iter();
+        let ran = ran.filter(move |r| looped || self.st.ran.contains(r));
         ran.map(|(dir, _)| dir)
             .filter(|dir| !duplicates(self.project, dir))
     }
@@ -2725,8 +2815,13 @@ impl Play<'_> {
     /// another file has replaced, or if the results of its tasks are read:
     /// they are those of the second run. `ran` has what was set around the
     /// first runs, without this module.
-    fn repeats(&self, module: &Module, ran: &crate::plays::Runs) -> Result<(), Reason> {
-        for dir in self.again(module) {
+    fn repeats(
+        &self,
+        module: &Module,
+        ran: &crate::plays::Runs,
+        looped: bool,
+    ) -> Result<(), Reason> {
+        for dir in self.again(module, looped) {
             let Some(role) = self.project.module(dir) else {
                 continue;
             };
@@ -2737,7 +2832,9 @@ impl Play<'_> {
                 let since = ran.get(dir).and_then(|around| around.since.get(*name));
                 let inside = module.runs.get(dir);
                 let inside = inside.and_then(|around| around.before.get(*name));
-                let mut all = since.into_iter().chain(inside).flatten();
+                // The next item comes after all tasks of the module.
+                let item = module.changes.setters.get(*name).filter(|_| looped);
+                let mut all = since.into_iter().chain(inside).chain(item).flatten();
                 all.any(|file| !files.contains(file))
             };
             let replaced = names.into_iter().find(other).map(|(name, _)| name);
@@ -3148,14 +3245,15 @@ impl Play<'_> {
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         self.overrules(&module, &before)?;
-        self.repeats(&module, &ran)?;
+        self.repeats(&module, &ran, each.is_some())?;
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
             self.keeps(&module, runs);
             return Ok(Vec::new());
         }
+        let looped = each.is_some();
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
-        self.has_run(&module, &module.name, &earlier, node.line);
+        self.has_run(&module, &module.name, &earlier, looped, node.line);
         Ok(vec![Item::Step(step)])
     }
 
@@ -3240,16 +3338,18 @@ impl Play<'_> {
             return Ok(());
         }
         let facts = &module.changes.facts;
-        self.not_awaited(facts.set.iter().chain(&facts.included), Some(&module.path))?;
-        let waiting = self.st.notified.iter().filter_map(Waiting::late);
-        let mut own = waiting.filter(|late| late.module == module.path);
-        let name = own.find_map(|late| late.names.iter().find(|name| facts.set.contains(*name)));
-        if let Some(name) = name {
+        let setters = &module.changes.setters;
+        self.not_awaited(facts.set.iter().chain(&facts.included), setters)?;
+        let mut waiting = self.st.notified.iter().flat_map(Waiting::late);
+        let found = waiting.find_map(|late| {
+            let name = late.names.iter().find(|n| facts.set.contains(*n))?;
+            Some((late.role.clone(), name.clone()))
+        });
+        if let Some((role, name)) = found {
             self.note(
                 line,
                 format!(
-                    "a handler of {} reads {name}, which each call sets: the handler has the value of the last call that notified it, and in Ansible that of the last call",
-                    module.name
+                    "a handler of {role} reads {name}, which each call of {role} sets: the handler has the value of the last call that notified it, and in Ansible that of the last call"
                 ),
             );
         }
@@ -3352,6 +3452,9 @@ impl Play<'_> {
         // A module inside it sets the name, and the given value wins there.
         // So does the name of a loop, also over the tasks of the module.
         let item = each.as_ref().and_then(|_| loop_name(node));
+        if each.is_some() {
+            module.starts_anew()?;
+        }
         let mut inner = module.nested.iter().filter(|name| names.contains(name));
         let mut all = module
             .sets_anyway()
@@ -3407,12 +3510,13 @@ impl Play<'_> {
         self.stays(module)?;
         // The module has these values of the names, and nothing around it.
         let read: HashSet<String> = module.takes.iter().map(|t| t.name.clone()).collect();
-        for name in names {
+        for name in names.iter().chain(&item) {
             self.changes.hides(name, &read);
         }
         let alias = self.module_alias(module);
         let free = |take: &Take| {
             !self.st.used.contains(&take.ident)
+                && !self.st.loops.contains(&take.ident)
                 && match take.give {
                     Give::Nothing => true,
                     Give::Secret | Give::Manager => false,
@@ -3501,10 +3605,27 @@ impl Play<'_> {
                         }
                         Some(Found::Bound(b)) => {
                             let t = self.bound(&b);
-                            if self.st.omitted.contains(&b.ident) {
+                            // The module has an answer of its own for a value that
+                            // the caller of this file does not give.
+                            let optional = take.nullable
+                                || take.default.is_some()
+                                || take.give == Give::Omitted;
+                            if self.can_miss(&b.ident) && optional {
+                                if !fits(&take.ty, &b.ty) {
+                                    return Err(format!(
+                                        "{} has another type in the module {}",
+                                        take.name, module.name
+                                    ));
+                                }
                                 let code = format!("args.{}", b.ident);
                                 given.push((take.ident.clone(), code));
                                 continue;
+                            }
+                            if self.st.omitted.contains(&b.ident) {
+                                return Err(format!(
+                                    "{} can be undefined there, and the module {} needs it",
+                                    take.name, module.name
+                                ));
                             }
                             // A parameter of this file with the same type.
                             let own = self.st.takes.iter().find(|t| t.ident == b.ident);
@@ -3574,6 +3695,9 @@ impl Play<'_> {
             };
             let b = self.parameter(&take.name, take.ty.clone(), default, take.nullable, line)?;
             self.gives(&take.name, take.given.clone());
+            if take.assumed {
+                self.assume(&b.ident);
+            }
             if take.give == Give::Omitted {
                 self.st.omitted.insert(b.ident.clone());
                 if let Some(t) = self.st.takes.last_mut() {
@@ -3654,11 +3778,15 @@ impl Play<'_> {
                     false => own_names(node),
                 };
                 let given = |name: &String| names.contains(name) && !weak.contains(name);
-                let read = self.reached(module.late.iter().cloned().collect());
-                let late = crate::flush::Late {
-                    module: module.path.clone(),
-                    names: read.into_iter().filter(|name| !given(name)).collect(),
-                };
+                let late = module.late.iter().map(|late| {
+                    let read = self.reached(late.names.iter().cloned().collect());
+                    crate::flush::Late {
+                        role: late.role.clone(),
+                        names: read.into_iter().filter(|name| !given(name)).collect(),
+                        setters: late.setters.clone(),
+                    }
+                });
+                let late = late.collect();
                 self.st.notified.push(Waiting::Included(what, None, late));
                 self.order_note(line);
             }
@@ -3890,11 +4018,7 @@ impl Play<'_> {
                 )
             });
         }
-        let fits = t.ty == take.ty
-            || (t.ty == Ty::Empty && matches!(take.ty, Ty::List(_)))
-            || take.ty == Ty::Any
-            || take.ty.common(&t.ty).as_ref() == Some(&take.ty);
-        if fits {
+        if fits(&take.ty, &t.ty) {
             return Ok(t.code);
         }
         if take.ty == Ty::Str && t.ty.is_scalar() {
@@ -3960,6 +4084,9 @@ impl Play<'_> {
                 continue;
             }
             let binding = Binding::of(take);
+            if take.assumed {
+                self.st.assumed.insert(take.ident.clone());
+            }
             if take.computed {
                 self.st.inside.insert(binding.ident.clone());
             }

@@ -16849,6 +16849,132 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             ],
             None,
         ),
+        // The handler belongs to a role that both roles include.
+        (
+            "handler-shared",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", "- include_role: {name: d}\n"),
+                ("roles/c/tasks/main.yml", "- include_role: {name: d}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- command: tool\n  register: x\n  notify: h\n",
+                ),
+                (
+                    "roles/d/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x.stdout }}'}\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            "handler-shared-replaced",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", "- include_role: {name: d}\n"),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- set_fact: {x: early}\n- command: tool\n  notify: h\n",
+                ),
+                ("roles/d/handlers/main.yml", handler),
+            ],
+            Some(later),
+        ),
+        // A role that both include is no second call of the one with the handler.
+        (
+            "handler-helper",
+            "  roles: [b, c]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: e}\n- command: tool\n  notify: h\n",
+                ),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- include_role: {name: e}\n"),
+                ("roles/e/tasks/main.yml", "- set_fact: {x: value}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "loop-grows",
+            "  vars: {x: s}\n  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: i}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: '{{ x }}-{{ i }}'}\n- debug: {msg: '{{ x }}'}\n",
+            )],
+            Some("b reads x before it sets it, and stands in a loop"),
+        ),
+        (
+            "loop-sets",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: i}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: 'v-{{ i }}'}\n- command: 'show {{ x }}'\n  register: r\n- debug: {msg: '{{ r.stdout }}'}\n",
+            )],
+            None,
+        ),
+        // The file gives each item the value again, unless a fact wins over it.
+        (
+            "loop-includes",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            None,
+        ),
+        (
+            "loop-includes-then-sets",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n- set_fact: {x: other}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            Some("b reads x before it sets it, and stands in a loop"),
+        ),
+        (
+            "loop-lazy",
+            "  vars: {x: play, y: 'y-{{ x }}'}\n  roles: [o]\n",
+            vec![
+                (
+                    "roles/o/tasks/main.yml",
+                    "- include_role: {name: b}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n",
+                ),
+                ("roles/b/tasks/main.yml", "- debug: {msg: '{{ y }}'}\n"),
+            ],
+            Some("the value of y reads x, which has another value inside o"),
+        ),
+        // Ansible runs the dependency only for the first item.
+        (
+            "loop-dependency",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: n}\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: 'v-{{ n }}'}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The name of a loop is taken when the play gives the variable.
+        (
+            "loop-name",
+            "  vars: {x: play}\n  roles: [o]\n",
+            vec![
+                (
+                    "roles/o/tasks/main.yml",
+                    "- include_role: {name: c}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n- include_role: {name: c}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
         (
             "protected-merge",
             "  vars: {flag: true}\n  roles: [a, b]\n",
@@ -17797,6 +17923,181 @@ fn a_link_in_a_collection_never_selects_another_role() {
             assert!(!dir.join("out").exists());
         }
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn another_default_never_gives_a_value_to_omit() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("omit-default-{}", std::process::id()));
+    let reads = "- command: 'show {{ m | default(0) }}'\n";
+    let omits = "- file: {path: /srv/d, state: directory, mode: '{{ m | default(omit) }}'}\n";
+    let below = |tasks: &str| format!("    {tasks}");
+    let play = |tasks: &str| format!("- hosts: all\n  gather_facts: false\n  tasks:\n{tasks}");
+    let files = play("    - include_tasks: a.yml\n    - include_tasks: b.yml\n");
+    let roles = "- hosts: all\n  gather_facts: false\n  roles: [a, b]\n".to_owned();
+    // The files, what the scenario has, and what is reported.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "before",
+            vec![("site.yml", play(&format!("{}{}", below(reads), below(omits))))],
+            "fullMode: args.m",
+            None,
+        ),
+        (
+            "after",
+            vec![("site.yml", play(&format!("{}{}", below(omits), below(reads))))],
+            "fullMode: args.m",
+            None,
+        ),
+        (
+            "files",
+            vec![("site.yml", files.clone()), ("a.yml", reads.into()), ("b.yml", omits.into())],
+            "m: args.m",
+            None,
+        ),
+        (
+            "files-back",
+            vec![("site.yml", files.clone()), ("a.yml", omits.into()), ("b.yml", reads.into())],
+            "m: args.m",
+            None,
+        ),
+        (
+            "roles",
+            vec![
+                ("site.yml", roles),
+                ("roles/a/tasks/main.yml", reads.into()),
+                ("roles/b/tasks/main.yml", omits.into()),
+            ],
+            "",
+            None,
+        ),
+        // The play takes the parameter of the role over, and has its own default.
+        (
+            "role-first",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- file: {path: /srv/d, state: directory, mode: '{{ m | default(448) }}'}\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:"),
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "fullMode: args.m ?? 448",
+            None,
+        ),
+        (
+            "role-loop",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- command: 'item {{ item }} {{ m | default(0) }}'\n      loop: [1, 2]\n      notify: h\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:")
+                        + "  handlers:\n    - name: h\n      command: tell\n",
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "param m: int = 0",
+            None,
+        ),
+        // The file reads the value only where there is one, and it knows the
+        // type from its caller.
+        (
+            "tested",
+            vec![
+                ("site.yml", files.clone()),
+                ("a.yml", omits.into()),
+                (
+                    "b.yml",
+                    "- file: {path: /srv/e, state: directory, mode: '{{ m }}'}\n  when: m is defined\n".into(),
+                ),
+            ],
+            "m: args.m",
+            None,
+        ),
+        (
+            "needed",
+            vec![
+                ("site.yml", files),
+                ("a.yml", omits.into()),
+                ("b.yml", "- file: {path: /srv/e, state: directory, mode: '{{ m }}'}\n".into()),
+            ],
+            "",
+            Some("m can be undefined there, and the module b needs it"),
+        ),
+    ];
+    for (name, files, has, why) in cases {
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        assert!(report.contains(why.unwrap_or_default()), "{name}: {report}");
+        let out = tree(&dir.join("out"));
+        let text: Vec<u8> = out.into_values().flatten().collect();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains(has), "{name}: {text}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_last_value_of_a_repeated_key_counts_with_a_note() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("repeated-keys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  gather_facts: false\n  vars: {a: first, a: second}\n  roles: [r, r2]\n  tasks:\n    - command: 'show {{ a }}'\n",
+    );
+    let task =
+        "- command: one\n  tags:\n  tags: [t]\n  changed_when: true\n  changed_when: false\n";
+    put("roles/r/tasks/main.yml", task);
+    put("roles/r/defaults/main.yml", "b: 1\nb: 2\n");
+    put("roles/r2/tasks/main.yml", "- import_role: {name: r}\n");
+    let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    for (place, key) in [
+        ("site.yml:3", "gather_facts"),
+        ("site.yml:4", "a"),
+        ("roles/r/tasks/main.yml:3", "tags"),
+        ("roles/r/tasks/main.yml:5", "changed_when"),
+        ("roles/r/defaults/main.yml:2", "b"),
+    ] {
+        let note = format!("{place}: note: the key {key:?} occurs twice in this mapping");
+        assert_eq!(report.matches(&note).count(), 1, "{note}\n{report}");
+    }
+    let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(site.contains("second") && !site.contains("first"), "{site}");
+    let role = fs::read_to_string(dir.join("out/roles/r/r.rcl")).unwrap();
+    assert!(
+        role.contains("changedWhen: false") && role.contains("@tags(t)"),
+        "{role}"
+    );
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+    assert_eq!(code, 0, "{log}");
+    // An inventory has no such keys, and the error has the line.
+    put(
+        "hosts.yml",
+        "all:\n  hosts:\n    a:\n  vars: {x: 1}\n  vars: {x: 2}\n",
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.yml", "-o", "two"]);
+    assert_eq!(code, 2, "{log}");
+    assert!(
+        log.contains("hosts.yml:5: the key \"vars\" occurs twice"),
+        "{log}"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

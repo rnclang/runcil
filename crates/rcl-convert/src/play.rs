@@ -258,6 +258,8 @@ pub struct State {
     pub(crate) render: Option<crate::template::Render>,
     /// The parameters that only `default(omit)` reads.
     pub(crate) omitted: HashSet<String>,
+    /// The parameters whose default comes from the filter `default`.
+    pub(crate) assumed: HashSet<String>,
     /// The values in commands that have a note, which stands once in a file.
     pub(crate) one_word: HashSet<String>,
     /// The values that `quote` puts between quotes, by their expression with
@@ -1044,6 +1046,12 @@ impl<'a> Play<'a> {
     /// its value under a key, which is the name then.
     pub(crate) fn param_name(&mut self, name: &str, line: usize) -> String {
         let key = self.project.key(name);
+        // The name of a loop before it would hide the parameter.
+        for name in [key.as_ref(), Some(&ident(name))].into_iter().flatten() {
+            if self.st.loops.contains(name) {
+                self.st.used.insert(name.clone());
+            }
+        }
         let free = |key: &String| !self.st.used.contains(key) && !self.option_taken(key);
         let Some(key) = key.filter(free) else {
             return self.fresh(name, line, "variable");
@@ -1190,6 +1198,7 @@ impl<'a> Play<'a> {
             nullable,
             constant: false,
             computed: false,
+            assumed: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),
@@ -1860,7 +1869,8 @@ impl<'a> Play<'a> {
         self.note_changes(node);
         if !inh.handler && node.get("block").is_none() {
             let (set, included) = self.names_below(node);
-            self.not_awaited(set.iter().chain(&included), None)?;
+            let setters = crate::plays::Setters::default();
+            self.not_awaited(set.iter().chain(&included), &setters)?;
         }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
@@ -4134,6 +4144,7 @@ impl<'a> Play<'a> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),

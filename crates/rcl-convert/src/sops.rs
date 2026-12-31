@@ -119,7 +119,7 @@ impl Inputs {
     }
 
     fn parse(path: &str, text: &str) -> Option<Self> {
-        let doc = yaml::parse(text).ok()?;
+        let doc = yaml::strict(text).ok()?;
         if !encrypted(doc.get("sops")?.get("mac")?) {
             return None;
         }

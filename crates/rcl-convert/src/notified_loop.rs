@@ -119,11 +119,20 @@ impl Play<'_> {
         for p in &self.st.file.params {
             if names.contains(p.name.as_str()) {
                 inputs.insert(p.name.clone(), (p.ty.clone(), p.secret));
-                if self.st.omitted.contains(&p.name)
+                if self.can_miss(&p.name)
                     && let Some(default) = &p.default
                 {
                     defaults.insert(p.name.clone(), default.clone());
                 }
+            }
+        }
+        // Those of a role that the file takes over have no declaration here.
+        for take in &self.st.takes {
+            if self.can_miss(&take.ident)
+                && let Some(default) = &take.default
+            {
+                let known = defaults.entry(take.ident.clone());
+                known.or_insert_with(|| default.clone());
             }
         }
         let mut variables = BTreeMap::new();
@@ -200,7 +209,7 @@ impl Play<'_> {
                 .map(|p| {
                     let source = if self.st.facts.as_ref() == Some(&p.name) {
                         format!("{}.output", p.name)
-                    } else if self.st.omitted.contains(&p.name) {
+                    } else if self.can_miss(&p.name) {
                         format!("args.{}", p.name)
                     } else {
                         p.name.clone()
