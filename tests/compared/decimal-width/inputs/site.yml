@@ -9,5 +9,5 @@
         mode: "0600"
     - copy:
         dest: "{{ out }}/service"
-        content: "{{ 'port-%%-%03d!' | format(7) }}"
+        content: "{{ 'port-%%-%03d!' | format(7) }}{{ '%020d' | format(-9223372036854775808) }}"
         mode: "0640"

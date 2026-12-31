@@ -8834,6 +8834,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
   vars: {digits: 7}
   tasks:
     - debug: {msg: "{{ 'rack-%%-%03d!' | format(7) }}"}
+    - debug: {msg: "{{ 'min=%020d' | format(-9223372036854775808) }}"}
     - debug: {msg: "{{ '%d' | format(digits) }}"}
     - debug: {msg: "{{ '%%Ω-%020d%%' | format(digits) }}"}
 "#,
@@ -8842,12 +8843,36 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 0,
         has: &[
             "rack-%-007!",
+            "min=-9223372036854775808",
             "json(digits)",
             "%Ω-",
             "join(drop(",
             "replace(",
         ],
         lacks: &["for digits in [json(digits)]"],
+    },
+    Row {
+        name: "large magnitudes never wrap in a field or index",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {words: [a, b]}
+  tasks:
+    - debug: {msg: "{{ '%020d' | format(9223372036854775808) }}"}
+    - debug: {msg: "{{ '%020d' | format(--9223372036854775808) }}"}
+    - debug: {msg: "{{ '%020d' | format(-9223372036854775809) }}"}
+    - debug: {msg: "{{ words[-9223372036854775808] }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted:",
+            "a.yml:5: not converted:",
+            "a.yml:6: not converted:",
+            "a.yml:7: not converted: the index is too far from the end",
+        ],
+        lacks: &[],
     },
     Row {
         name: "refuse other formats without dropping arguments",

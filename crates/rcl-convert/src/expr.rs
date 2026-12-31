@@ -3028,8 +3028,6 @@ impl Play<'_> {
         }
     }
 
-    /// Require strings at role calls, including when a choice or a default
-    /// can select a parameter. A conversion to string accepts other types.
     /// One decimal field. Count the sign but put it before the padding.
     /// Use the signed text once so the most negative integer works too.
     fn decimal_text(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
@@ -3065,6 +3063,8 @@ impl Play<'_> {
         Ok(Typed::joined(parts))
     }
 
+    /// Require strings at role calls, including when a choice or a default
+    /// can select a parameter. A conversion to string accepts other types.
     fn required_string(&mut self, e: &Expr, line: usize, reason: &str) -> Result<Typed, Reason> {
         let text = self.expr(e, Some(&Ty::Str), line)?.present()?;
         if text.ty != Ty::Str {
@@ -3532,7 +3532,8 @@ fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
                 if !is_name(&b.code) {
                     return Err("an index from the end is converted only for a name".into());
                 }
-                format!("{0}[len({0}) - {1}]", b.code, -n)
+                let distance = n.checked_neg().ok_or("the index is too far from the end")?;
+                format!("{0}[len({0}) - {distance}]", b.code)
             } else {
                 format!("{}[{n}]", b.at(level::ATOM))
             };

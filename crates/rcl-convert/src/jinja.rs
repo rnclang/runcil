@@ -119,7 +119,7 @@ impl fmt::Display for Error {
 enum Token {
     Name(String),
     Str(String),
-    Int(i64),
+    Int(u64),
     Float(f64),
     Sign(&'static str),
 }
@@ -296,6 +296,16 @@ fn unexpected(t: &Token) -> Error {
     })
 }
 
+fn integer(magnitude: u64) -> Result<Expr, Error> {
+    i64::try_from(magnitude)
+        .map(Expr::Int)
+        .map_err(|_| integer_overflow())
+}
+
+fn integer_overflow() -> Error {
+    Error("an integer is outside the signed 64-bit range".into())
+}
+
 impl Parser {
     fn sign(&mut self, s: &str) -> bool {
         let found = matches!(self.tokens.get(self.at), Some(Token::Sign(t)) if *t == s);
@@ -441,10 +451,17 @@ impl Parser {
             return Err(Error("the expression is nested too deeply".into()));
         }
         let mut e = if self.sign("-") {
-            match self.unary(false)? {
-                Expr::Int(n) => Expr::Int(-n),
-                Expr::Float(f) => Expr::Float(-f),
-                e => Expr::Neg(Box::new(e)),
+            // Only a unary minus can bring this magnitude into range.
+            // A binary subtraction must still reject it on the right.
+            if self.tokens.get(self.at) == Some(&Token::Int(i64::MIN.unsigned_abs())) {
+                self.at += 1;
+                Expr::Int(i64::MIN)
+            } else {
+                match self.unary(false)? {
+                    Expr::Int(n) => Expr::Int(n.checked_neg().ok_or_else(integer_overflow)?),
+                    Expr::Float(f) => Expr::Float(-f),
+                    e => Expr::Neg(Box::new(e)),
+                }
             }
         } else if self.sign("+") {
             self.unary(false)?
@@ -517,7 +534,7 @@ impl Parser {
             if self.sign(".") {
                 e = match self.tokens.get(self.at).cloned() {
                     Some(Token::Name(n)) => Expr::Attr(Box::new(e), n),
-                    Some(Token::Int(n)) => Expr::Index(Box::new(e), Box::new(Expr::Int(n))),
+                    Some(Token::Int(n)) => Expr::Index(Box::new(e), Box::new(integer(n)?)),
                     Some(t) => return Err(unexpected(&t)),
                     None => return Err(Error("the expression ends early".into())),
                 };
@@ -596,7 +613,7 @@ impl Parser {
                 }
                 Expr::Str(s)
             }
-            Token::Int(n) => Expr::Int(n),
+            Token::Int(n) => integer(n)?,
             Token::Float(f) => Expr::Float(f),
             Token::Sign("(") => {
                 let (mut list, comma) = self.list(")")?;
@@ -1005,6 +1022,26 @@ mod tests {
             Expr::Filter(e, n, a) => format!("{n}({}; {})", show(e), args(a)),
             Expr::Test(e, n, a) => format!("{n}?({}; {})", show(e), args(a)),
             Expr::Call(e, a) => format!("{}({})", show(e), args(a)),
+        }
+    }
+
+    #[test]
+    fn integer_limits_account_for_a_unary_minus() {
+        for text in ["-9223372036854775808", "- 9_223_372_036_854_775_808"] {
+            assert_eq!(parse(text), Ok(Expr::Int(i64::MIN)), "{text}");
+        }
+        assert_eq!(parse("9223372036854775807"), Ok(Expr::Int(i64::MAX)));
+        for text in [
+            "9223372036854775808",
+            "+9223372036854775808",
+            "--9223372036854775808",
+            "-(-9223372036854775808)",
+            "-9223372036854775809",
+            "x - 9223372036854775808",
+            "x.9223372036854775808",
+            "18446744073709551616",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
         }
     }
 

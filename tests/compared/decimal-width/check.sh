@@ -49,7 +49,7 @@ for engine in ansible direct converted; do
             test -z "$(ls -A "$out")"
         else
             cmp expected "$out/ports"
-            printf %s 'port-%-007!' | cmp - "$out/service"
+            printf %s 'port-%-007!-9223372036854775808' | cmp - "$out/service"
         fi
     done
 done
