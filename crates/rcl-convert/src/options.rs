@@ -248,10 +248,21 @@ impl Play<'_> {
             ..
         } = a
         {
-            if !raw.starts_with('0') && *n != 0 {
-                return Err(format!(
-                    "the mode {raw} is a decimal number; write it as \"0{raw}\""
-                ));
+            if !(0..=0o7777).contains(n) {
+                return Err(format!("the mode {raw} is outside 0o0 to 0o7777"));
+            }
+            // YAML gives the module an integer. Reinterpreting the digits
+            // as octal would change the permissions (400 means 0o620).
+            let digits = raw.trim_start_matches('+');
+            let octal =
+                digits.starts_with('0') && !digits.starts_with("0x") && !digits.starts_with("0b");
+            if !octal && *n != 0 {
+                if *n > 0o777 {
+                    return Err(format!(
+                        "numeric mode {raw} means 0o{n:o} and includes special bits. Give those bits explicitly in octal"
+                    ));
+                }
+                self.note(line, format!("numeric mode {raw} means 0o{n:o}"));
             }
             return Ok(format!("0o{n:o}"));
         }
