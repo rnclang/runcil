@@ -10151,6 +10151,14 @@ fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
         ("arch={{ ansible_facts.architecture }},i386 signed-by=/keys/a.gpg", "https://host stable main", "demo", false),
         ("signed-by=/keys/{{ up }}/a.gpg", "https://host stable main", "demo", false),
         (key, "https://host stable main", "{{ list }}", false),
+        // Only the run knows these, but no value repairs the text around.
+        (key, "ftp://{{ ansible_facts.hostname }}/x stable main", "demo", false),
+        ("signed-by=/k/{{ ansible_facts.hostname }}.pgp", "https://host stable main", "demo", false),
+        ("signed-by=k/{{ ansible_facts.hostname }}.gpg", "https://host stable main", "demo", false),
+        ("signed-by=/k/{{ ansible_facts.hostname }}.gpg", "https://host:{{ ansible_facts.hostname }}/x stable main", "demo", true),
+        ("signed-by={{ ansible_facts.hostname }}/a.gpg", "{{ ansible_facts.hostname }}/debian stable main", "a{{ ansible_facts.hostname }}", true),
+        // One of the values fits.
+        (key, "https://host {{ 'stable' if ansible_facts.hostname == 'a' else '' }} main", "demo", true),
     ]
     .into_iter()
     .enumerate()
@@ -10165,6 +10173,36 @@ fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
         assert_eq!(code, if fits { 0 } else { 3 }, "{play}\n{log}");
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn an_apt_source_line_can_have_defaults_that_the_caller_replaces() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("apt-line-defaults-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  roles:\n    - {role: src, src_url: 'https://host/x', src_rel: stable, src_file: demo}\n",
+        ),
+        (
+            "roles/src/defaults/main.yml",
+            "src_url: ''\nsrc_rel: ''\nsrc_file: ''\n",
+        ),
+        (
+            "roles/src/tasks/main.yml",
+            "- apt_repository:\n    repo: 'deb [signed-by=/k/a.gpg] {{ src_url }} {{ src_rel }} main'\n    filename: '{{ src_file }}'\n    update_cache: false\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

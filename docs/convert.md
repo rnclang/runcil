@@ -378,9 +378,10 @@ Unrelated lists are left alone even when Ansible rewrites them.
 Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
 URL without credentials, one absolute `.asc` or `.gpg` path and a simple
 filename. For a flat archive use a suite ending in `/` and no components.
-`convert` and `check` report a line that breaks these rules, also if the
-value of a variable breaks them. The module checks a value that only the run
-knows and stops before it changes anything.
+`convert` and `check` report a line that breaks these rules with every value
+that the input has for its variables. An empty default of a role does not
+count, because a caller usually replaces it. The module checks the line of the
+run and stops before it changes anything.
 Keep source files regular, root-owned and free of hard links. The module
 stops on ambiguous matches, nonstandard APT paths or unsupported modes.
 Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit

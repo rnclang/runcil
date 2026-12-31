@@ -16,19 +16,66 @@ const KEY: &str = r"^/([-A-Za-z0-9._+]+/)*[-A-Za-z0-9._+]+\.(asc|gpg)$";
 const ARCH: &str = "^[a-z0-9-]+$";
 const FILE: &str = r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
 
-/// Whether the module accepts the text, as far as the input gives it. A text
-/// that only the run knows is checked there, but no value of an insertion can
-/// repair the text around it. `marks` are the characters of the pattern that
-/// are neither letters nor digits.
-fn fits(t: &Typed, pattern: &str, marks: &str) -> bool {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
-    t.given.texts.iter().all(|text| {
-        if text.contains('\0') {
-            text.chars().all(|c| c == '\0' || allowed(c))
-        } else {
-            found(pattern, text)
+/// What stands for an insertion that only the run knows: at the start of a
+/// text, at its end and elsewhere. One of them has to give a valid text.
+struct Open {
+    start: &'static [&'static str],
+    end: &'static [&'static str],
+    inner: &'static [&'static str],
+}
+
+const WORD: Open = Open {
+    start: &["x"],
+    end: &["x"],
+    inner: &["x"],
+};
+const SUITE: Open = Open {
+    end: &["x", "x/", "/"],
+    ..WORD
+};
+const ADDRESS: Open = Open {
+    start: &["https://x", "https"],
+    end: &["0", "/0"],
+    inner: &["0", "/0"],
+};
+const KEYRING: Open = Open {
+    start: &["/k"],
+    end: &["k.gpg", "gpg", "/k.gpg"],
+    inner: &["k", "/k"],
+};
+
+impl Open {
+    /// Whether some value of the insertions makes `text` valid.
+    fn can_be(&self, text: &str, valid: &dyn Fn(&str) -> bool) -> bool {
+        let Some(rest) = text.strip_prefix('\0') else {
+            return self.ends(text, valid);
+        };
+        rest.is_empty()
+            || (self.start.iter()).any(|start| self.ends(&format!("{start}{rest}"), valid))
+    }
+
+    fn ends(&self, text: &str, valid: &dyn Fn(&str) -> bool) -> bool {
+        let inner = |text: &str| {
+            let mut inner = self.inner.iter();
+            inner.any(|value| valid(&text.replace('\0', value)))
+        };
+        match text.strip_suffix('\0') {
+            Some(rest) => (self.end.iter()).any(|end| inner(&format!("{rest}{end}"))),
+            None => inner(text),
         }
-    })
+    }
+}
+
+/// Whether the module can accept a text that the input gives. A role often
+/// has an empty default that its caller replaces, so one valid text is
+/// enough, and an empty one says nothing. The module checks the text of the
+/// run before it changes anything.
+fn fits(t: &Typed, open: &Open, valid: &dyn Fn(&str) -> bool) -> bool {
+    let texts = &t.given.texts;
+    // A value that nobody replaces is the text of every run.
+    let replaced = t.known.is_none();
+    let fits = |text: &String| text.is_empty() && replaced || open.can_be(text, valid);
+    texts.is_empty() || texts.iter().any(fits)
 }
 
 // Use the same name for repeated imports in a play. Exports of different
@@ -99,35 +146,29 @@ pub(crate) fn repository(
     let machine = arch
         .map(|value| p.open_text(&field(value), line))
         .transpose()?;
-    // The end of a text that only the run knows is open.
-    let flat = |s: &String| s.ends_with('/') == components.is_empty();
-    if !fits(&address, URL, "-._+/~%:")
-        || !fits(&release, PART, "-._+/")
-        || !parts.iter().all(|part| fits(part, PART, "-._+/"))
-        || !(release.given.texts.iter()).all(|s| s.ends_with('\0') || flat(s))
+    let flat = components.is_empty();
+    let is_suite = |s: &str| found(PART, s) && s.ends_with('/') == flat;
+    if !fits(&address, &ADDRESS, &|s| found(URL, s))
+        || !fits(&release, &SUITE, &is_suite)
+        || !(parts.iter()).all(|part| fits(part, &WORD, &|s| found(PART, s)))
     {
         return Err(
             "use a single APT URL, a suite with components or a flat suite ending in /".into(),
         );
     }
-    let climbs = |s: &String| s.contains("/../") || s.contains("/./");
-    if !fits(&keyring, KEY, "-._+/")
-        || keyring.given.texts.iter().any(climbs)
-        || machine
-            .as_ref()
-            .is_some_and(|value| !fits(value, ARCH, "-"))
+    let is_key = |s: &str| found(KEY, s) && !s.contains("/../") && !s.contains("/./");
+    let is_arch = |s: &str| found(ARCH, s);
+    if !fits(&keyring, &KEYRING, &is_key)
+        || (machine.as_ref()).is_some_and(|value| !fits(value, &WORD, &is_arch))
     {
         return Err(
             "use one absolute .asc or .gpg keyring path and at most one architecture".into(),
         );
     }
-    let name = args
-        .get(&["filename"])
-        .map(|name| p.open_text(&name, line))
-        .transpose()?;
-    if name.as_ref().is_some_and(|name| {
-        !fits(name, FILE, "-._") || name.given.texts.iter().any(|s| s.len() > 250)
-    }) {
+    let name = args.get(&["filename"]);
+    let name = name.map(|name| p.open_text(&name, line)).transpose()?;
+    let is_name = |s: &str| s.len() <= 250 && found(FILE, s);
+    if (name.as_ref()).is_some_and(|name| !fits(name, &WORD, &is_name)) {
         return Err("an APT source needs a simple file name".into());
     }
     let refresh = opt_bool(p, args, &["update_cache", "update-cache"], line)?.unwrap_or(true);
