@@ -10133,6 +10133,41 @@ fn apt_sources_keep_the_keyring_order_scope_and_permissions() {
 }
 
 #[test]
+fn an_apt_source_line_is_checked_with_the_values_of_its_variables() {
+    let vars = "{user: bob, both: main contrib, one: contrib, many: 'amd64,i386', cpu: amd64, version: '7.0', keys: /etc/apt/keyrings, up: a/../b, list: ../other, flat: ./}";
+    let key = "signed-by=/etc/apt/keyrings/demo.gpg";
+    for (i, (options, address, file, fits)) in [
+        (key, "https://host/{{ version }} stable main {{ one }}", "demo-{{ version }}", true),
+        (key, "https://host/{{ ansible_facts.hostname }} {{ ansible_facts.distribution_release }} main", "demo", true),
+        ("arch={{ cpu }} signed-by={{ keys }}/demo.gpg", "https://host stable main", "demo", true),
+        (key, "https://host {{ flat }}", "demo", true),
+        (key, "https://{{ user }}:secret@host/apt stable main", "demo", false),
+        (key, "https://{{ ansible_facts.hostname }}@host/apt stable main", "demo", false),
+        (key, "https://host/{{ user }}/x?y=1 stable main", "demo", false),
+        (key, "https://host stable {{ both }}", "demo", false),
+        (key, "https://host {{ both }} main", "demo", false),
+        (key, "https://host {{ flat }} main", "demo", false),
+        ("arch={{ many }} signed-by=/keys/a.gpg", "https://host stable main", "demo", false),
+        ("arch={{ ansible_facts.architecture }},i386 signed-by=/keys/a.gpg", "https://host stable main", "demo", false),
+        ("signed-by=/keys/{{ up }}/a.gpg", "https://host stable main", "demo", false),
+        (key, "https://host stable main", "{{ list }}", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: true\n  vars: {vars}\n  tasks:\n    - apt_repository: {{repo: \"deb [{options}] {address}\", filename: \"{file}\"}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("apt-line-values-{i}"), &play);
+        assert_eq!(code, i32::from(!fits), "{play}\n{scenario}\n{report}");
+        assert_eq!(report.contains("not converted:"), !fits, "{report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if fits { 0 } else { 3 }, "{play}\n{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_sources_do_not_discard_unsupported_options_or_change_trust() {
     let signed = "signed-by=/etc/apt/keyrings/demo.gpg";
     for (i, (options, address, args, task)) in [

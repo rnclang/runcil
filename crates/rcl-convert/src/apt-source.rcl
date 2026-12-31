@@ -35,6 +35,10 @@ values:
 fail "An APT source needs a simple file name and a positive number of attempts":
     when: not regex.matches(name, '^[A-Za-z0-9_-][A-Za-z0-9._-]*$') or attempts < 1 or len(name) > 250
 
+# Ansible takes the word for the type of the source and uses the next one.
+fail "Give a file name for a source whose address is only the word deb":
+    when: filename is null and location in ["deb", "deb-src"]
+
 exec.read ["apt-config", "shell", "Main", "Dir::Etc::sourcelist/f", "Parts", "Dir::Etc::sourceparts/d"] as layout
 
 fail "Use the configured APT paths for this machine manually":

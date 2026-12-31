@@ -6,13 +6,30 @@ use crate::args::{Arg, Args};
 use crate::modules::{Op, found, opt_bool, words_of};
 use crate::play::{Play, Reason};
 use crate::source::Step;
+use crate::typed::Typed;
 
 const EDITOR: &[u8] = include_bytes!("apt-source.rcl");
 const URL: &str =
     r"^(https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[-A-Za-z0-9._~+%/]*)?|file:///[-A-Za-z0-9._~+%/]+)$";
 const PART: &str = r"^[-A-Za-z0-9._+/]+$";
 const KEY: &str = r"^/([-A-Za-z0-9._+]+/)*[-A-Za-z0-9._+]+\.(asc|gpg)$";
+const ARCH: &str = "^[a-z0-9-]+$";
 const FILE: &str = r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
+
+/// Whether the module accepts the text, as far as the input gives it. A text
+/// that only the run knows is checked there, but no value of an insertion can
+/// repair the text around it. `marks` are the characters of the pattern that
+/// are neither letters nor digits.
+fn fits(t: &Typed, pattern: &str, marks: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
+    t.given.texts.iter().all(|text| {
+        if text.contains('\0') {
+            text.chars().all(|c| c == '\0' || allowed(c))
+        } else {
+            found(pattern, text)
+        }
+    })
+}
 
 // Use the same name for repeated imports in a play. Exports of different
 // roles each get their own relative import.
@@ -72,37 +89,45 @@ pub(crate) fn repository(
         _ => return Err("the state of an APT source must be present or absent".into()),
     };
     let field = |token: &str| original.clone().reshaped(|_| token.to_owned());
-    let check = |token: &str, pattern: &str| {
-        field(token)
-            .literal_text()
-            .is_none_or(|value| found(pattern, value))
-    };
-    if !check(url, URL)
-        || !check(suite, PART)
-        || components.iter().any(|part| !check(part, PART))
-        || field(suite)
-            .literal_text()
-            .is_some_and(|s| s.ends_with('/') != components.is_empty())
+    let address = p.open_text(&field(url), line)?;
+    let release = p.open_text(&field(suite), line)?;
+    let parts = components
+        .iter()
+        .map(|part| p.open_text(&field(part), line))
+        .collect::<Result<Vec<_>, _>>()?;
+    let keyring = p.open_text(&field(key), line)?;
+    let machine = arch
+        .map(|value| p.open_text(&field(value), line))
+        .transpose()?;
+    // The end of a text that only the run knows is open.
+    let flat = |s: &String| s.ends_with('/') == components.is_empty();
+    if !fits(&address, URL, "-._+/~%:")
+        || !fits(&release, PART, "-._+/")
+        || !parts.iter().all(|part| fits(part, PART, "-._+/"))
+        || !(release.given.texts.iter()).all(|s| s.ends_with('\0') || flat(s))
     {
         return Err(
             "use a single APT URL, a suite with components or a flat suite ending in /".into(),
         );
     }
-    if !check(key, KEY)
-        || key.contains("/../")
-        || key.contains("/./")
-        || arch.is_some_and(|value| !check(value, "^[a-z0-9-]+$"))
+    let climbs = |s: &String| s.contains("/../") || s.contains("/./");
+    if !fits(&keyring, KEY, "-._+/")
+        || keyring.given.texts.iter().any(climbs)
+        || machine
+            .as_ref()
+            .is_some_and(|value| !fits(value, ARCH, "-"))
     {
         return Err(
             "use one absolute .asc or .gpg keyring path and at most one architecture".into(),
         );
     }
-    let name = args.get(&["filename"]);
-    if name
-        .as_ref()
-        .and_then(Arg::literal_text)
-        .is_some_and(|s| s.len() > 250 || !found(FILE, s))
-    {
+    let name = args
+        .get(&["filename"])
+        .map(|name| p.open_text(&name, line))
+        .transpose()?;
+    if name.as_ref().is_some_and(|name| {
+        !fits(name, FILE, "-._") || name.given.texts.iter().any(|s| s.len() > 250)
+    }) {
         return Err("an APT source needs a simple file name".into());
     }
     let refresh = opt_bool(p, args, &["update_cache", "update-cache"], line)?.unwrap_or(true);
@@ -128,22 +153,19 @@ pub(crate) fn repository(
         None
     };
     let alias = editor(p)?;
-    let mut step = Step::new(&alias, Some(p.string(&field(url), line)?));
-    step.prop("suite", p.string(&field(suite), line)?);
-    let parts: Vec<_> = components
-        .iter()
-        .map(|s| p.string(&field(s), line))
-        .collect::<Result<_, _>>()?;
+    let mut step = Step::new(&alias, Some(address.code));
+    step.prop("suite", release.code);
+    let parts: Vec<_> = parts.into_iter().map(|part| part.code).collect();
     step.prop("components", format!("[{}]", parts.join(", ")));
-    step.prop("keyring", p.string(&field(key), line)?);
-    if let Some(value) = arch {
-        step.prop("architecture", p.string(&field(value), line)?);
+    step.prop("keyring", keyring.code);
+    if let Some(value) = machine {
+        step.prop("architecture", value.code);
         if options[0].starts_with("signed-by=") {
             step.prop("keyringFirst", "true");
         }
     }
     if let Some(name) = name {
-        step.prop("filename", p.string(&name, line)?);
+        step.prop("filename", name.code);
     }
     if let Some(mode) = mode {
         step.prop("createMode", mode);

@@ -378,6 +378,9 @@ Unrelated lists are left alone even when Ansible rewrites them.
 Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
 URL without credentials, one absolute `.asc` or `.gpg` path and a simple
 filename. For a flat archive use a suite ending in `/` and no components.
+`convert` and `check` report a line that breaks these rules, also if the
+value of a variable breaks them. The module checks a value that only the run
+knows and stops before it changes anything.
 Keep source files regular, root-owned and free of hard links. The module
 stops on ambiguous matches, nonstandard APT paths or unsupported modes.
 Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
@@ -385,8 +388,16 @@ Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
 target's creation mask to `0666` for a new file. Give an explicit mode
 if the result would allow other users to write the source.
 
+The name from the URL differs from the one of Ansible only if the host is
+the word `deb` or `deb-src` and no path follows. The module asks for a
+`filename` there.
+
 After an edit the module calls `apt.refresh` immediately unless
-`update_cache: false`. Preview predicts the edit and leaves the index alone.
+`update_cache: false`. It needs a package list in `/var/lib/apt/lists`
+afterward, as a regular file. For a `file:` archive APT can put a link to
+the list of the archive there, and without any source there is no list. The
+step fails in these cases and takes the edit back, so use
+`update_cache: false` for them. Preview predicts the edit and leaves the index alone.
 A failed refresh restores the earlier contents if they still match the
 edit, then reports the failure. Run only one editor at a time. The update
 lock covers the index. It does not serialize edits to source lists.
