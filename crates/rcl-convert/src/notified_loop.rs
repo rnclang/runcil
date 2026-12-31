@@ -126,6 +126,15 @@ impl Play<'_> {
                 }
             }
         }
+        // Those of a role that the file takes over have no declaration here.
+        for take in &self.st.takes {
+            if self.can_miss(&take.ident)
+                && let Some(default) = &take.default
+            {
+                let known = defaults.entry(take.ident.clone());
+                known.or_insert_with(|| default.clone());
+            }
+        }
         let mut variables = BTreeMap::new();
         for b in self.st.scopes.iter().flat_map(|scope| scope.values()) {
             // The output of a module is a field of its result, and only a
