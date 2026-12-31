@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/brush"
+    mode: "0600"
+    content: "nested"

@@ -1,0 +1,4 @@
+- template:
+    src: "{{ playbook_dir }}/templates/color.j2"
+    dest: "{{ out }}/anchored"
+    mode: "0644"

@@ -101,6 +101,8 @@ impl Play<'_> {
                 || self.st.protected.contains(*name)
                 || self.st.private.contains(*name)
                 || self.st.systemd.as_deref() == Some(*name)
+                || self.st.manager.as_deref() == Some(*name)
+                    && !self.st.file.params.iter().any(|p| p.name == *name)
             {
                 return Err(unavailable(name));
             }
@@ -126,6 +128,13 @@ impl Play<'_> {
         }
         let mut variables = BTreeMap::new();
         for b in self.st.scopes.iter().flat_map(|scope| scope.values()) {
+            // The output of a module is a field of its result, and only a
+            // name can be a parameter.
+            if let Some((result, _)) = b.ident.split_once('.')
+                && names.contains(result)
+            {
+                return Err(unavailable(result));
+            }
             if !names.contains(b.ident.as_str()) || inputs.contains_key(&b.ident) {
                 continue;
             }

@@ -1,0 +1,5 @@
+# A command always counts as changed, except where creates left it out.
+- command: "touch {{ out }}/made"
+  args:
+    creates: "{{ out }}/made"
+  register: made

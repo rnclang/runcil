@@ -1,0 +1,15 @@
+- copy:
+    dest: "{{ out }}/selected"
+    mode: "0600"
+    content: "repair"
+  when: proposed.changed
+- copy:
+    dest: "{{ out }}/selected"
+    mode: "0600"
+    content: "keep"
+  when: proposed is not changed
+- copy:
+    dest: "{{ out }}/restarted"
+    mode: "0600"
+    content: "once"
+  when: made is changed

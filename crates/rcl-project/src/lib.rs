@@ -62,6 +62,8 @@ pub struct Options {
     pub root: Option<PathBuf>,
     /// Project directories to search for named Ansible roles, in order.
     pub role_dirs: Vec<PathBuf>,
+    /// Directories of the project that hold a collection of Ansible.
+    pub collections: Vec<PathBuf>,
     /// The largest size of one file, in bytes. It wins over the limit of
     /// the manifest, which wins over [`Limits::default`].
     pub max_file_size: Option<u64>,
@@ -253,15 +255,17 @@ impl Project {
             options.only_own_manifest,
             Some(VERSION),
         )?;
-        let reader = Reader::new(
-            Files::Disk(root.clone()),
-            options.limits(&manifest),
-            &manifest,
+        let limits = options.limits(&manifest);
+        let roles = rcl_convert::RoleDirs::new(
+            &root,
+            &options.role_dirs,
+            &options.collections,
+            limits.file,
         );
+        let reader = Reader::new(Files::Disk(root.clone()), limits, &manifest);
         let source = wrapper.map(|wrapper| wrapper.source.as_str());
         let mut converted = Converted::default();
-        converted.role_dirs =
-            rcl_convert::RoleDirs::new(&root, &options.role_dirs).map_err(LoadError::Entry)?;
+        converted.role_dirs = roles.map_err(LoadError::Entry)?;
         converted.runs_here = options.runs_here;
         converted.given.clone_from(&options.inventory);
         converted.allow_local_inventory = options.allow_local_inventory;

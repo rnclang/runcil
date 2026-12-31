@@ -246,6 +246,10 @@ pub struct State {
     /// The results of the tasks with `no_log`: every field of theirs is a
     /// secret.
     pub(crate) private: HashSet<String>,
+    /// The values of `set_fact` with `no_log`, which stay in their module.
+    pub(crate) unshown: HashSet<String>,
+    /// The facts whose value is a literal.
+    pub(crate) fixed_facts: HashSet<String>,
     /// Additional metadata keyed by the scoped alias of fs.stat.
     pub(crate) stat_details: HashMap<String, String>,
     /// The condition that is converted belongs to `assert`.
@@ -828,6 +832,17 @@ pub struct Play<'a> {
     pub(crate) early: crate::plays::Early,
     /// See [`crate::plays::Changes`].
     pub(crate) changes: crate::plays::Changes,
+    /// A handler is being converted.
+    pub(crate) in_handler: bool,
+    /// The variables that the handlers of the file read.
+    pub(crate) late: BTreeSet<String>,
+    /// What was set around the first run of each role.
+    pub(crate) runs: crate::plays::Runs,
+    /// The variables that the modules set, also where their callers give them.
+    pub(crate) nested: BTreeSet<String>,
+    /// The variables of the includes whose tasks stand in this file, around
+    /// the task that is converted. They win over `set_fact`.
+    pub(crate) placed: Vec<String>,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -859,6 +874,16 @@ pub struct Play<'a> {
     /// The defaults of the roles that it runs, and of the roles in them, that
     /// nothing outside of the file can replace.
     pub(crate) kept: Vec<String>,
+    /// The names in the modules that it invokes that are results of tasks.
+    pub(crate) results: HashSet<String>,
+    /// See [`crate::roles::Chosen`].
+    pub(crate) chosen: Vec<crate::roles::Chosen>,
+    /// A source file stands beside the tasks of a role, so the roles that
+    /// call it matter.
+    pub(crate) by_caller: bool,
+    /// The names that it reads as facts because nothing defines them here,
+    /// also those of the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
@@ -882,7 +907,7 @@ impl<'a> Play<'a> {
             closing: Vec::new(),
             texts: false,
             // Named dependencies can differ between calling playbooks.
-            scoped_source: crate::disk::explicit_roles(),
+            scoped_source: crate::disk::roles_by_caller(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -890,6 +915,11 @@ impl<'a> Play<'a> {
             uses: HashMap::new(),
             early: HashMap::new(),
             changes: crate::plays::Changes::default(),
+            in_handler: false,
+            late: BTreeSet::new(),
+            runs: HashMap::new(),
+            nested: BTreeSet::new(),
+            placed: Vec::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -903,7 +933,11 @@ impl<'a> Play<'a> {
             role: None,
             calls: Vec::new(),
             kept: Vec::new(),
+            results: HashSet::new(),
             sealed: Vec::new(),
+            chosen: Vec::new(),
+            by_caller: false,
+            observed: BTreeSet::new(),
         }
     }
 
@@ -1347,7 +1381,11 @@ impl<'a> Play<'a> {
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
             }
-            None if let Some(reason) = self.foreign(name) => return Err(reason),
+            None if let Some(reason) = self.foreign(name) => {
+                self.project.wants(&reason);
+                return Err(reason);
+            }
+            Some(Found::Hidden(reason)) => self.project.wants(reason),
             _ => {}
         }
         Ok(found)
@@ -1416,7 +1454,7 @@ impl<'a> Play<'a> {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
             Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::Decision | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
             Ty::Major => Typed { ty: Ty::Int, ..t }.present(),
@@ -1471,6 +1509,7 @@ impl<'a> Play<'a> {
     /// A step `fail` for a task that is not converted, with the task as
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
+        self.wants_all(node, &reason);
         let reason = self.discreet(reason);
         self.report(node.line, reason.clone());
         self.st.gaps += 1;
@@ -1822,6 +1861,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         self.note_changes(node);
+        if !inh.handler && node.get("block").is_none() {
+            let (set, included) = self.names_below(node);
+            self.not_awaited(set.iter().chain(&included), None)?;
+        }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
         }
@@ -1856,6 +1899,7 @@ impl<'a> Play<'a> {
         if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
             return Err(format!("the task has two loops, {first} and {second}"));
         }
+        self.not_hidden(module)?;
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();
@@ -2539,7 +2583,9 @@ impl<'a> Play<'a> {
         };
         // A command always changes something in Ansible, and changed_when is
         // evaluated before the other conditions.
-        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
+        // A command that the converter writes for a module can say it itself.
+        let usual = last.and_then(|op| op.changed.as_deref()) != Some("false");
+        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(usual));
         let changed_when = match node.get("changed_when") {
             Some(c) => Some(self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?),
             None => None,
@@ -2632,6 +2678,7 @@ impl<'a> Play<'a> {
                 looks,
                 required: _,
                 policy: own_policy,
+                unplanned,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -2642,11 +2689,15 @@ impl<'a> Play<'a> {
             // An ordinary command cannot predict the output of a dry run.
             // Ansible skips it, yet gives a registered name empty streams
             // and status zero. A false task guard leaves those fields absent.
-            let preview = (register.is_some() || finish_loop)
+            if unplanned && changed_when.as_ref().is_some_and(|c| c != "false") {
+                return Err("changed_when of a metadata refresh is not converted: a preview leaves the step out, and in Ansible the task counts as changed there".into());
+            }
+            let silent = (register.is_some() || finish_loop)
                 && matches!(module, "command" | "shell")
                 && node.get("check_mode").is_none()
                 && step.get("creates").is_none()
-                && step.get("removes").is_none()
+                && step.get("removes").is_none();
+            let preview = (silent || unplanned)
                 && when.constant() != Some(false)
                 && !when.holds("not run.dryRun");
             let original = preview.then(|| when.at(level::NOT));
@@ -2708,7 +2759,10 @@ impl<'a> Play<'a> {
             let changes = process
                 && changed_when.is_none()
                 && own_changed.is_none()
-                && (!notify.is_empty() || register.is_some() && self.reads_changed());
+                && (!notify.is_empty()
+                    || register.as_ref().is_some_and(|name| {
+                        self.reads_changed() || self.project.publishes_any(name)
+                    }));
             let changed = changed_when
                 .clone()
                 .or(own_changed)
@@ -2796,9 +2850,13 @@ impl<'a> Play<'a> {
                     Absent::Never
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                if !usual {
+                    task.never_changes(node);
+                }
                 task.others = std::mem::take(&mut others);
                 task.looked.clone_from(&looked);
                 task.command_preview = original;
+                task.unplanned = unplanned;
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -3047,6 +3105,12 @@ impl<'a> Play<'a> {
         }
         let mut out = Vec::new();
         let mut converted = Vec::new();
+        // Every run of the task gives these variables the same value.
+        let literals: HashSet<String> = entries
+            .iter()
+            .filter(|(_, v)| !has_template(v))
+            .map(|(k, _)| k.clone())
+            .collect();
         for (k, v) in &entries {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
@@ -3075,6 +3139,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         for (k, value, t) in converted {
+            // A value that is computed from a protected one stays inside too.
+            let mut words = Vec::new();
+            names_in(&t.code, &mut words);
+            let unshown = inh.hidden || words.iter().any(|w| self.st.unshown.contains(w));
             let set = matches!(self.lookup(&k), Some(Found::Bound(b)) if b.fact && !b.partly && !self.st.included.contains(&b.ident));
             let ident = self.fresh(&k, node.line, "variable");
             let absent = t.absent.clone();
@@ -3084,6 +3152,12 @@ impl<'a> Play<'a> {
                 ..Binding::fact(ident.clone(), t)
             };
             self.bind(&k, binding);
+            if unshown {
+                self.st.unshown.insert(ident.clone());
+            }
+            if when.constant() == Some(true) && literals.contains(&k) {
+                self.st.fixed_facts.insert(ident.clone());
+            }
             out.push((ident, value));
         }
         self.untagged(node.line, &out, selected, inh);
@@ -3630,6 +3704,7 @@ impl<'a> Play<'a> {
         };
         self.st.scopes.push(HashMap::new());
         let hushed = self.hush(h, &inh);
+        let inside = std::mem::replace(&mut self.in_handler, true);
         let closing = std::mem::replace(&mut self.closing, handler.closing.clone());
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
@@ -3655,6 +3730,7 @@ impl<'a> Play<'a> {
         };
         self.hushed = hushed;
         self.closing = closing;
+        self.in_handler = inside;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {
@@ -4527,6 +4603,15 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
         Arg::Scalar { raw, .. } => names_in(raw, out),
         Arg::List(items) => items.iter().for_each(|i| condition_words(i, out)),
         Arg::Map(_) => {}
+    }
+}
+
+/// Whether a text in `a` is an expression.
+fn has_template(a: &Arg) -> bool {
+    match a {
+        Arg::Scalar { value, .. } => matches!(value, Scalar::Template(_)),
+        Arg::List(items) => items.iter().any(has_template),
+        Arg::Map(entries) => entries.iter().any(|(_, v)| has_template(v)),
     }
 }
 

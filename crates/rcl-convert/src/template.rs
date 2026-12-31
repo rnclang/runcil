@@ -427,6 +427,15 @@ impl Play<'_> {
         if render.locals.iter().any(|l| l == name) {
             return None;
         }
+        // The account of a preceding task is not that of a name in here.
+        let account = crate::passwd::home(e);
+        if let Some(key) = account.as_ref().and_then(root)
+            && render.locals.iter().any(|l| l == key)
+        {
+            return Some(Err(
+                "the home directory needs the key of the preceding getent passwd task, and here a name of the template has it".into(),
+            ));
+        }
         // A nested loop has its own position. Its comprehension has no
         // index binding, so it must never read the index of the section.
         if name == "loop"

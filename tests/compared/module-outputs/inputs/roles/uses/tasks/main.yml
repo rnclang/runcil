@@ -1,0 +1,9 @@
+- template:
+    src: list.j2
+    dest: "{{ out }}/list"
+    mode: "0600"
+- copy:
+    dest: "{{ out }}/{{ size }}-{{ item }}"
+    mode: "0600"
+    content: "{{ item }}"
+  loop: "{{ names | unique }}"
