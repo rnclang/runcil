@@ -18102,6 +18102,156 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
 }
 
 #[test]
+fn a_role_behind_a_file_of_tasks_has_its_own_default() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("role-defaults-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let head = "- hosts: all\n  gather_facts: false\n";
+    let both = "- include_role: {name: a}\n- include_role: {name: b}\n";
+    let reads = "- command: 'show {{ m | default(0) }}'\n- file: {path: /srv/d, state: directory, mode: '{{ m | default(omit) }}'}\n";
+    // The play, the file of tasks, and what the play gives to it.
+    for (name, play, file, has) in [
+        (
+            "both",
+            "  tasks:\n    - include_tasks: i.yml\n",
+            both,
+            "pre: args.pre",
+        ),
+        (
+            "after",
+            "  roles: [a]\n  tasks:\n    - include_tasks: i.yml\n",
+            "- include_role: {name: b}\n",
+            "pre: args.pre",
+        ),
+        // The value of the play is no default.
+        (
+            "value",
+            "  vars: {pre: play}\n  tasks:\n    - include_tasks: i.yml\n",
+            both,
+            "pre: pre",
+        ),
+        (
+            "omit",
+            "  tasks:\n    - include_tasks: i.yml\n",
+            reads,
+            "m: args.m",
+        ),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        for role in ["a", "b"] {
+            put(
+                &format!("roles/{role}/defaults/main.yml"),
+                &format!("pre: {role}\n"),
+            );
+            put(
+                &format!("roles/{role}/tasks/main.yml"),
+                "- command: 'use {{ pre }}'\n",
+            );
+        }
+        put("site.yml", &format!("{head}{play}"));
+        put("i.yml", file);
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+        let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(site.contains(has), "{name}: {site}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 0, "{name}: {log}");
+    }
+    // The tasks of the file read the default of the first role, and the second
+    // role has its own.
+    let read = "- command: 'show {{ pre }}'\n";
+    for (name, file) in [
+        (
+            "read-after",
+            format!("{}{read}", "- include_role: {name: b}\n"),
+        ),
+        (
+            "read-before",
+            format!("{read}{}", "- include_role: {name: b}\n"),
+        ),
+        (
+            "read-nested",
+            "- include_tasks: more.yml\n- include_role: {name: b}\n".to_owned(),
+        ),
+    ] {
+        put(
+            "site.yml",
+            &format!("{head}  roles: [a]\n  tasks:\n    - include_tasks: i.yml\n"),
+        );
+        put("i.yml", &file);
+        put("more.yml", read);
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{name}: {report}");
+        let why = "the tasks of i read pre, and a role in it has a default for it";
+        assert!(report.contains(why), "{name}: {report}");
+        // With a value of the play both get the same one.
+        put(
+            "site.yml",
+            &format!("{head}  vars: {{pre: play}}\n  tasks:\n    - include_tasks: i.yml\n"),
+        );
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+    }
+    // The same role again, and a play that has only a filter for the variable:
+    // both sides get the right value.
+    let play = |tasks: &str| format!("{head}{tasks}");
+    let usual = "- command: \"see {{ pre | default('x') }}\"\n";
+    for (name, site, file, status) in [
+        (
+            "same-role",
+            play("  roles: [a]\n  tasks:\n    - include_tasks: i.yml\n"),
+            format!("{read}- include_role: {{name: a}}\n"),
+            0,
+        ),
+        (
+            "filter",
+            play("  tasks:\n    - include_tasks: i.yml\n    - include_tasks: i.yml\n"),
+            format!("{usual}- include_role: {{name: b}}\n"),
+            0,
+        ),
+        // The role c has no default. Its task reads that of the role a, and the
+        // role b in it has its own.
+        ("role", play("  roles: [a, c]\n"), String::new(), 1),
+    ] {
+        put("site.yml", &site);
+        put("i.yml", &file);
+        put(
+            "roles/c/tasks/main.yml",
+            &format!("- include_role: {{name: b}}\n{read}"),
+        );
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, status, "{name}: {report}");
+    }
+    // The default of an included role is its own, and that of an imported one
+    // belongs to the play.
+    let include = "    - include_role: {name: a}\n";
+    let import = "    - import_role: {name: a}\n";
+    let public = "    - include_role: {name: a, public: true}\n";
+    let after = "    - command: \"see {{ pre | default('x') }}\"\n";
+    for (name, tasks, has) in [
+        ("private", format!("{include}{after}"), "args.pre ?? \"x\""),
+        ("public", format!("{public}{after}"), "see $pre"),
+        ("imported", format!("{import}{after}"), "see $pre"),
+        ("both", format!("{include}{import}{after}"), "see $pre"),
+    ] {
+        put("site.yml", &play(&format!("  tasks:\n{tasks}")));
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+        let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(site.contains(has), "{name}: {site}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("convert-indices-shadow-{}", std::process::id()));

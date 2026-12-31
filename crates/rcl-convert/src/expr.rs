@@ -857,6 +857,8 @@ impl Play<'_> {
             constant: false,
             computed: false,
             assumed: false,
+            inherited: false,
+            private: false,
             given: Given::word(),
             give: Give::Host,
             doc: Vec::new(),
@@ -2748,6 +2750,14 @@ impl Play<'_> {
         let own = usual.is_some() && !self.st.omitted.contains(&b.ident) && takes.any(same);
         if own || !self.can_miss(&b.ident) {
             return None;
+        }
+        if self
+            .st
+            .takes
+            .iter()
+            .any(|t| t.ident == b.ident && t.private)
+        {
+            self.guarded.insert(name.to_owned());
         }
         let t = Typed {
             absent: Absent::Undefined(name.to_owned()),
