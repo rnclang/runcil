@@ -2,7 +2,7 @@
 //! runs the notified handlers before the next task. A group with the handlers
 //! does the same: they run when the group ends.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::play::{Binding, Inherit, Input, Play, Reason};
@@ -45,11 +45,12 @@ pub(crate) struct Segment {
 pub(crate) enum Waiting {
     /// One of this file, by its name in the scenario.
     Own(String),
-    /// Those of a role in `roles` or in the dependencies of a role.
-    Role,
-    /// A module that a task invokes and the note to emit if its handlers
-    /// cannot follow the play handlers.
-    Included(String, Option<crate::Line>),
+    /// Those of a role in `roles` or in the dependencies of a role, with the
+    /// variables that they read.
+    Role(BTreeSet<String>),
+    /// A module that a task invokes, the note to emit if its handlers cannot
+    /// follow the play handlers, and the variables that they read.
+    Included(String, Option<crate::Line>, BTreeSet<String>),
 }
 
 impl Waiting {
@@ -57,7 +58,15 @@ impl Waiting {
     fn own(&self) -> Option<&String> {
         match self {
             Waiting::Own(name) => Some(name),
-            Waiting::Role | Waiting::Included(..) => None,
+            Waiting::Role(_) | Waiting::Included(..) => None,
+        }
+    }
+
+    /// What the handlers of a module read.
+    pub(crate) fn late(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Waiting::Own(_) => None,
+            Waiting::Role(late) | Waiting::Included(_, _, late) => Some(late),
         }
     }
 }
@@ -70,7 +79,7 @@ fn play_notifications(waiting: &[Waiting], steps: &[Item]) -> Option<std::ops::R
     let mut included = false;
     for notification in waiting {
         match notification {
-            Waiting::Role if own.is_empty() && !included => {}
+            Waiting::Role(_) if own.is_empty() && !included => {}
             Waiting::Own(name) if !included => own.push(name.as_str()),
             Waiting::Included(..) => included = true,
             _ => return None,
@@ -519,7 +528,7 @@ impl Play<'_> {
         else {
             return;
         };
-        let Waiting::Included(role, None) = &waiting[at] else {
+        let Waiting::Included(role, None, _) = &waiting[at] else {
             return;
         };
         let note = crate::Line {
@@ -530,7 +539,7 @@ impl Play<'_> {
                 "Ansible runs the handler {own} before those of {role}, which a task includes: the scenario runs those of {role} first"
             )),
         };
-        if let Waiting::Included(_, pending) = &mut self.st.notified[at] {
+        if let Waiting::Included(_, pending, _) = &mut self.st.notified[at] {
             *pending = Some(note);
         }
     }
@@ -545,7 +554,7 @@ impl Play<'_> {
         handlers: &mut Vec<Handler>,
     ) {
         let Some((role, note)) = waiting.iter().find_map(|w| match w {
-            Waiting::Included(role, Some(note)) => Some((role, note)),
+            Waiting::Included(role, Some(note), _) => Some((role, note)),
             _ => None,
         }) else {
             return;

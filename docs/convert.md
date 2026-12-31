@@ -871,8 +871,22 @@ reads stay in the module. This holds for:
 - a value from a role that the module itself runs.
 
 The call must run once in every run, so it has no `when`, `loop` or tags, and
-no task of the module has tags. A value under `no_log` or from a secret stays
-in the module. Everything else is reported as above.
+no task of the module has tags. A value under `no_log`, a value computed from
+one, and a value from a secret stay in the module. Everything else is reported
+as above.
+
+A module gets a value when it is called, and Ansible looks a variable up when a
+task reads it. So these places are reported:
+
+- A task sets a variable, and a later role gives it another value in
+  `vars/main.yml`, with `include_vars`, or in the `vars` of a task, a block, an
+  import or a dependency. In Ansible the value of the task wins there. The
+  `vars` of `include_role` and `include_tasks` and the parameters of a role win
+  over the task, as they do in the scenario.
+- A handler of a role reads a variable that a later task or role sets before
+  the handler runs.
+- A role runs a second time as a dependency, which Ansible leaves out, and sets
+  a variable that another file has set in between, or its results are read.
 
 Two adjacent, plain entries in `roles` can share a named action when each
 role flushes its handlers and leaves none pending. The second role can

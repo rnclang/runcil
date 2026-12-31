@@ -54,6 +54,7 @@ for sample in repair keep; do
             else
                 test "$(cat "$out/selected")" = "$sample"
                 test "$(cat "$out/second")" = second
+                test "$(cat "$out/restarted")" = once
                 diff -r "$work/$sample-ansible" "$out"
             fi
         done

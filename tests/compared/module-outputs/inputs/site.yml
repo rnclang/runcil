@@ -4,7 +4,7 @@
   vars:
     # The value of the task in the role wins over this one.
     size: play
-  roles: [inspect, after, outer, uses]
+  roles: [inspect, makes, after, outer, uses]
   tasks:
     - import_tasks: chosen.yml
     - copy:

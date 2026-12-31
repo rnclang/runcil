@@ -15,6 +15,7 @@ use crate::play::{Binding, Found, Inherit, Play, ident};
 use crate::roles::{Module, Project};
 use crate::source::Step;
 use crate::typed::{Absent, Given, Ty, Typed, level};
+use crate::yaml::Node;
 
 /// A variable with the file of the module that sets it.
 type Name = (PathBuf, String);
@@ -33,6 +34,13 @@ pub(crate) struct Output {
     pub(crate) code: String,
     ty: Ty,
     given: Given,
+}
+
+impl Output {
+    /// The variable, if the output is the decision of a result.
+    pub(crate) fn decision(&self) -> Option<&String> {
+        (self.ty == Ty::Decision).then_some(&self.name)
+    }
 }
 
 /// Converts until no file reads a name that a module could still publish. A
@@ -174,6 +182,25 @@ impl Play<'_> {
         }
     }
 
+    /// Notes all names that the task `node` reads and a module before it
+    /// keeps, if it was not converted because of one. The conversion of a text
+    /// stops at the first of them, and each new name costs an attempt.
+    pub(crate) fn wants_all(&mut self, node: &Node, reason: &str) {
+        if !self.project.offered(reason) {
+            return;
+        }
+        for name in self.file_words(node) {
+            let other = match self.lookup(&name) {
+                Some(Found::Hidden(other)) => Some(other),
+                None => self.foreign(&name),
+                Some(_) => None,
+            };
+            if let Some(other) = other {
+                self.project.wants(&other);
+            }
+        }
+    }
+
     /// Whether every run that reaches the step behind this one has invoked
     /// the module, once.
     pub(crate) fn always_runs(inh: &Inherit, when: &Typed, repeated: bool) -> bool {
@@ -213,6 +240,19 @@ impl Project {
     fn publishes(&self, path: &Path, name: &str) -> bool {
         let key = (path.to_owned(), name.to_owned());
         self.names.borrow().published.contains(&key)
+    }
+
+    /// Whether some module publishes a variable with this name.
+    pub(crate) fn publishes_any(&self, name: &str) -> bool {
+        let names = self.names.borrow();
+        names.published.iter().any(|(_, n)| n == name)
+    }
+
+    /// Whether a module could publish the value that is hidden for this
+    /// reason. The text around the name can follow the reason.
+    pub(crate) fn offered(&self, reason: &str) -> bool {
+        let names = self.names.borrow();
+        names.offered.keys().any(|known| reason.starts_with(known))
     }
 
     /// Remembers that the module `path` could publish `name`, which is hidden

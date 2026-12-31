@@ -247,12 +247,20 @@ impl Play<'_> {
     pub(crate) fn note_changes(&mut self, node: &Node) {
         if node.get("block").is_none() {
             let (set, included) = self.names_below(node);
+            for name in set.iter().chain(&included) {
+                let files = self.changes.setters.entry(name.clone()).or_default();
+                files.insert(self.input.path.to_string());
+            }
             self.changes.facts.set.extend(set);
             self.changes.facts.included.extend(included);
         }
         let mut names: Vec<String> = node
             .get("vars")
             .map_or_else(Vec::new, |vars| names_of(vars).map(str::to_owned).collect());
+        // The variables of include_role and include_tasks win over set_fact.
+        if !crate::play::evaluated_once(node) {
+            self.changes.weak.extend(names.iter().cloned());
+        }
         let mut keys = node.entries().unwrap_or_default().iter();
         let looped = keys.any(|(key, _)| {
             let key = key.text().unwrap_or_default();

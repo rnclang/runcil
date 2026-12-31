@@ -765,6 +765,10 @@ pub struct Play<'a> {
     pub(crate) early: crate::plays::Early,
     /// See [`crate::plays::Changes`].
     pub(crate) changes: crate::plays::Changes,
+    /// A handler is being converted.
+    pub(crate) in_handler: bool,
+    /// The variables that the handlers of the file read.
+    pub(crate) late: BTreeSet<String>,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -829,6 +833,8 @@ impl<'a> Play<'a> {
             uses: HashMap::new(),
             early: HashMap::new(),
             changes: crate::plays::Changes::default(),
+            in_handler: false,
+            late: BTreeSet::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -1414,6 +1420,7 @@ impl<'a> Play<'a> {
     /// A step `fail` for a task that is not converted, with the task as
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
+        self.wants_all(node, &reason);
         let reason = self.discreet(reason);
         self.report(node.line, reason.clone());
         self.st.gaps += 1;
@@ -1765,6 +1772,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         self.note_changes(node);
+        if !inh.handler && node.get("block").is_none() {
+            let (set, included) = self.names_below(node);
+            self.not_awaited(set.iter().chain(&included))?;
+        }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
         }
@@ -2616,7 +2627,10 @@ impl<'a> Play<'a> {
             let changes = process
                 && changed_when.is_none()
                 && own_changed.is_none()
-                && (!notify.is_empty() || register.is_some() && self.reads_changed());
+                && (!notify.is_empty()
+                    || register.as_ref().is_some_and(|name| {
+                        self.reads_changed() || self.project.publishes_any(name)
+                    }));
             let changed = changed_when
                 .clone()
                 .or(own_changed)
@@ -2975,6 +2989,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         for (k, value, t) in converted {
+            // A value that is computed from a protected one stays inside too.
+            let mut words = Vec::new();
+            names_in(&t.code, &mut words);
+            let unshown = inh.hidden || words.iter().any(|w| self.st.unshown.contains(w));
             let set = matches!(self.lookup(&k), Some(Found::Bound(b)) if b.fact && !b.partly && !self.st.included.contains(&b.ident));
             let ident = self.fresh(&k, node.line, "variable");
             let absent = t.absent.clone();
@@ -2984,7 +3002,7 @@ impl<'a> Play<'a> {
                 ..Binding::fact(ident.clone(), t)
             };
             self.bind(&k, binding);
-            if inh.hidden {
+            if unshown {
                 self.st.unshown.insert(ident.clone());
             }
             out.push((ident, value));
@@ -3515,6 +3533,7 @@ impl<'a> Play<'a> {
         };
         self.st.scopes.push(HashMap::new());
         let hushed = self.hush(h, &inh);
+        let inside = std::mem::replace(&mut self.in_handler, true);
         let closing = std::mem::replace(&mut self.closing, handler.closing.clone());
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
@@ -3540,6 +3559,7 @@ impl<'a> Play<'a> {
         };
         self.hushed = hushed;
         self.closing = closing;
+        self.in_handler = inside;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {

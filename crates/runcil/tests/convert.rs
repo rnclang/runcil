@@ -15578,6 +15578,229 @@ fn apt_removal_keeps_its_literal_selectors() {
 }
 
 #[test]
+fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
+    let sets = ("roles/a/tasks/main.yml", "- set_fact: {x: fromtask}\n");
+    let shows = "- debug: {msg: '{{ x }}'}\n";
+    let wins = "in Ansible the value of the task wins";
+    let later = "Ansible runs the handler later";
+    let again = "again: Ansible runs a role once";
+    let abc = "  roles: [a, b, c]\n";
+    let notifies = "- command: tool\n  notify: h\n";
+    let handler = "- name: h\n  debug: {msg: '{{ x }}'}\n";
+    type Files<'a> = Vec<(&'a str, &'a str)>;
+    let cases: Vec<(&str, &str, Files<'_>, Option<&str>)> = vec![
+        (
+            "include-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                ("roles/b/vars/more.yml", "x: included\n"),
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n",
+                ),
+            ],
+            Some(wins),
+        ),
+        (
+            "task-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- debug: {msg: '{{ x }}'}\n  vars: {x: own}\n",
+                ),
+            ],
+            Some(wins),
+        ),
+        (
+            "import-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- import_role: {name: c}\n  vars: {x: own}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(wins),
+        ),
+        // The variables of a dynamic include win over a fact.
+        (
+            "include-role-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n  vars: {x: own}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
+        (
+            "play-fact",
+            "  tasks:\n    - set_fact: {x: fromtask}\n    - include_role: {name: b}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- debug: {msg: '{{ x }}'}\n  vars: {x: own}\n",
+            )],
+            Some(wins),
+        ),
+        // Another name in vars does not matter.
+        (
+            "other-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- debug: {msg: '{{ x }} {{ y }}'}\n  vars: {y: own}\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            "handler",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-register",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- command: tool\n  register: x\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-flushed",
+            abc,
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: tool\n  notify: h\n- meta: flush_handlers\n",
+                ),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-own-name",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  block:\n    - command: tool\n      register: own\n      changed_when: false\n    - debug: {msg: '{{ own.stdout }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {other: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "repeated-role",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {x: custom}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        (
+            "protected-merge",
+            "  vars: {flag: true}\n  roles: [a, b]\n",
+            vec![
+                (
+                    "roles/a/tasks/main.yml",
+                    "- set_fact: {x: s3cret}\n  no_log: true\n- set_fact: {x: other}\n  when: not flag\n",
+                ),
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: \"true {{ x }}\"\n  no_log: true\n",
+                ),
+            ],
+            Some("this text can name a value that no_log hides"),
+        ),
+        (
+            "notified-loop",
+            "  roles: [a]\n  tasks:\n    - copy: {dest: '/srv/{{ item }}', content: '{{ x }}', mode: '0600'}\n      loop: [p, q]\n      notify: h\n  handlers:\n    - name: h\n      debug: {msg: h}\n",
+            vec![sets],
+            Some("cannot be passed to a loop that notifies"),
+        ),
+    ];
+    for (name, body, files, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("module-values-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let play = format!("- hosts: all\n  gather_facts: false\n{body}");
+        for (path, text) in files.into_iter().chain([("a.yml", play.as_str())]) {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn many_values_of_modules_need_few_attempts() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("module-names-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tasks: String = (0..300)
+        .map(|i| format!("- set_fact: {{x{i}: a}}\n"))
+        .collect();
+    let text: String = (0..300).map(|i| format!("{{{{ x{i} }}}} ")).collect();
+    for (path, text) in [
+        (
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  roles: [a, b]\n".to_owned(),
+        ),
+        ("roles/a/tasks/main.yml", tasks),
+        (
+            "roles/b/tasks/main.yml",
+            format!("- debug: {{msg: '{text}'}}\n"),
+        ),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let start = std::time::Instant::now();
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    // This takes about a second. One attempt for each name took minutes.
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_module_publishes_only_what_another_file_reads() {
     // Each row: the tasks of the role, the play behind the role, whether it
     // converts, and lines that the module has to have.
