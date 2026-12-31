@@ -60,7 +60,13 @@ impl Play<'_> {
             };
             let arg = Arg::of(name);
             let name = arg.literal_text()?;
-            let dir = find_role(name, &self.role_dirs, "").ok()?;
+            let dir = find_role(
+                name,
+                &self.role_dirs,
+                self.outer.sources.book.as_deref(),
+                "",
+            )
+            .ok()?;
             if !seen.insert(key(&dir)) {
                 return None;
             }

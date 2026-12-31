@@ -11,16 +11,21 @@ use crate::{Failure, status};
 pub fn convert(args: &[&str]) -> Result<u8, Failure> {
     let mut output = None;
     let mut project_root = None;
+    let mut role_dirs = Vec::new();
     let mut paths = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if *arg == "--project-root" || arg.starts_with("--project-root=") {
-            let dir = arg
-                .strip_prefix("--project-root=")
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((*arg, None), |(k, v)| (k, Some(v)));
+        if matches!(key, "--project-root" | "--role-dir") {
+            let dir = inline
                 .or_else(|| rest.next().copied())
                 .filter(|s| !s.is_empty() && !s.starts_with('-'))
-                .ok_or_else(|| Failure::Usage("--project-root needs a directory".into()))?;
-            if project_root.replace(Path::new(dir)).is_some() {
+                .ok_or_else(|| Failure::Usage(format!("{key} needs a directory")))?;
+            if key == "--role-dir" {
+                role_dirs.push(PathBuf::from(dir));
+            } else if project_root.replace(Path::new(dir)).is_some() {
                 return Err(Failure::Usage("repeated --project-root".into()));
             }
         } else if let Some(dir) = arg.strip_prefix("--output=") {
@@ -52,16 +57,22 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
     }
+    let inferred;
+    if project_root.is_none() && !role_dirs.is_empty() {
+        inferred = rcl_project::root_for(&paths[0]).map_err(|e| Failure::Input(e.to_string()))?;
+        project_root = Some(inferred.as_path());
+    }
     let conversion = match project_root {
         Some(root) => {
             let limits = rcl_project::Limits::default();
-            rcl_convert::convert_in(
+            rcl_convert::convert_with_roles(
                 root,
                 &paths,
                 rcl_convert::Limits {
                     file: limits.file,
                     project: limits.project,
                 },
+                &role_dirs,
             )
         }
         None => rcl_convert::convert(&paths),

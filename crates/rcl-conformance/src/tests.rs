@@ -207,6 +207,8 @@ pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
 /// Files of Ansible for `runcil convert`, or for the import of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvertCase {
+    /// Named role directories in command-line order.
+    pub role_dirs: Vec<String>,
     /// Case name within the file.
     pub name: String,
     /// The input files, by their paths and contents.
@@ -240,8 +242,25 @@ pub enum ConvertAct {
 /// Reads a file of cases of the stage `convert`.
 pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
     cases(path, |name, case| {
+        let role_dirs = if case.get("roleDirs").is_some() {
+            let dirs = strings(case, "roleDirs")?;
+            if dirs.is_empty() {
+                return Err("expected at least one role directory".into());
+            }
+            for dir in &dirs {
+                if dir != "." {
+                    project_path(dir, false)?;
+                }
+            }
+            dirs
+        } else {
+            Vec::new()
+        };
         if let Some(entry) = case.get("check") {
-            keys(case, &["name", "files", "check", "status", "errors"])?;
+            keys(
+                case,
+                &["name", "files", "roleDirs", "check", "status", "errors"],
+            )?;
             let errors = case.get("errors").map(|_| strings(case, "errors"));
             let errors = errors.transpose()?.unwrap_or_default();
             let status = match case.get("status") {
@@ -254,12 +273,16 @@ pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
             let entry = entry.as_str().ok_or("expected a file to check")?.to_owned();
             return Ok(ConvertCase {
                 name,
+                role_dirs,
                 files: files(case)?,
                 status,
                 act: ConvertAct::Check { entry, errors },
             });
         }
-        keys(case, &["name", "files", "paths", "status", "reported"])?;
+        keys(
+            case,
+            &["name", "files", "roleDirs", "paths", "status", "reported"],
+        )?;
         let reported = case
             .get("reported")
             .map(|_| strings(case, "reported"))
@@ -273,6 +296,7 @@ pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
         };
         Ok(ConvertCase {
             name,
+            role_dirs,
             files: files(case)?,
             status,
             act: ConvertAct::Convert {
