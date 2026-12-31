@@ -2732,8 +2732,10 @@ impl Play<'_> {
 
     /// The value that the caller gives to a parameter for `default(omit)`, or
     /// none. The parameter itself has a value that nothing may read where the
-    /// caller gives none. `None` for every other name.
-    fn given(&mut self, name: &str) -> Option<Result<Typed, Reason>> {
+    /// caller gives none. The same holds if its default comes from another
+    /// filter `default` than one with the value `usual`. `None` for every
+    /// other name.
+    fn given(&mut self, name: &str, usual: Option<&str>) -> Option<Result<Typed, Reason>> {
         let local = self.st.render.as_ref();
         if local.is_some_and(|render| render.locals.iter().any(|l| l == name)) {
             return None;
@@ -2741,7 +2743,10 @@ impl Play<'_> {
         let Some(Found::Bound(b)) = self.lookup(name) else {
             return None;
         };
-        if !self.st.omitted.contains(&b.ident) {
+        let mut takes = self.st.takes.iter();
+        let same = |take: &Take| take.ident == b.ident && take.default.as_deref() == usual;
+        let own = usual.is_some() && !self.st.omitted.contains(&b.ident) && takes.any(same);
+        if own || !self.can_miss(&b.ident) {
             return None;
         }
         let t = Typed {
@@ -2761,7 +2766,7 @@ impl Play<'_> {
     /// Whether a name or a field is defined.
     fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
         let t = match e {
-            Expr::Name(name) if let Some(given) = self.given(name) => given?,
+            Expr::Name(name) if let Some(given) = self.given(name, None) => given?,
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
@@ -3634,7 +3639,7 @@ impl Play<'_> {
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
-            Expr::Name(name) if let Some(given) = self.given(name) => given?,
+            Expr::Name(name) if let Some(given) = self.given(name, Some(&d.code)) => given?,
             Expr::Index(list, n) if matches!(**n, Expr::Int(_)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")

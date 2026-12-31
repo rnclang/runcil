@@ -148,9 +148,10 @@ impl Changes {
         self.facts.included.contains(name) || self.vars.contains(name) || self.weak.contains(name)
     }
 
-    /// Whether a task sets `name` for the tasks after it.
-    pub(crate) fn sets(&self, name: &str) -> bool {
-        self.facts.reaches(name, false)
+    /// Whether a task gives `name` a value that a later read gets.
+    /// `included`: an own `include_vars` stands before the read.
+    pub(crate) fn sets(&self, name: &str, included: bool) -> bool {
+        self.facts.reaches(name, included)
     }
 
     /// Whether some task has another value of `name`.

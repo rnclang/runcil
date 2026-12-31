@@ -16914,6 +16914,31 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             )],
             None,
         ),
+        // The file gives each item the value again, unless a fact wins over it.
+        (
+            "loop-includes",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            None,
+        ),
+        (
+            "loop-includes-then-sets",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n- set_fact: {x: other}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            Some("b reads x before it sets it, and stands in a loop"),
+        ),
         (
             "loop-lazy",
             "  vars: {x: play, y: 'y-{{ x }}'}\n  roles: [o]\n",
@@ -17946,6 +17971,34 @@ fn another_default_never_gives_a_value_to_omit() {
                 ("roles/b/tasks/main.yml", omits.into()),
             ],
             "",
+            None,
+        ),
+        // The play takes the parameter of the role over, and has its own default.
+        (
+            "role-first",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- file: {path: /srv/d, state: directory, mode: '{{ m | default(448) }}'}\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:"),
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "fullMode: args.m ?? 448",
+            None,
+        ),
+        (
+            "role-loop",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- command: 'item {{ item }} {{ m | default(0) }}'\n      loop: [1, 2]\n      notify: h\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:")
+                        + "  handlers:\n    - name: h\n      command: tell\n",
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "param m: int = 0",
             None,
         ),
         // The file reads the value only where there is one, and it knows the

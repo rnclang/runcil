@@ -1749,10 +1749,11 @@ impl Module {
     /// An error if a second run of the module in a loop reads what the first
     /// one has set. Each item gets the value of the caller here.
     fn starts_anew(&self) -> Result<(), Reason> {
-        let mut read: Vec<&String> = self.early.keys().collect();
+        let mut read: Vec<_> = self.early.iter().collect();
         read.sort();
-        match read.into_iter().find(|name| self.changes.sets(name)) {
-            Some(name) => Err(format!(
+        let again = |(name, included): &(&String, &bool)| self.changes.sets(name, **included);
+        match read.into_iter().find(again) {
+            Some((name, _)) => Err(format!(
                 "{} reads {name} before it sets it, and stands in a loop: in Ansible the next item gets the value of the last one. Set {name} at the start of the tasks, or write the loop inside of them",
                 self.name
             )),
