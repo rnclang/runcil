@@ -2343,6 +2343,47 @@ exec "cat", stdin: args.data
     round_trip("utf8 arguments that can be missing", &plan);
 }
 
+#[test]
+fn a_fallback_for_a_stream_converts_only_a_value_that_is_there() {
+    let source = r#"exec "ask" as out:
+    when: false
+
+file "/a", content: out.text ?? "z"
+file "/b", content: default(out.text, "z")
+exec "cat", stdin: (out.text ?? out.stderr) ?? base64.decode("AP8=")
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("fallbacks for streams", &plan);
+    // The left part is a test of the value around its conversion.
+    for step in plan.scenario.steps.iter().skip(1) {
+        let Step::Operation(operation) = step else {
+            panic!("an operation");
+        };
+        let mut fallbacks = operation
+            .args
+            .iter()
+            .filter_map(|arg| match &arg.value.kind {
+                ExprKind::Binary { left, .. } => Some(left),
+                _ => None,
+            });
+        let mut left = fallbacks.next().expect("a fallback");
+        while let ExprKind::Binary {
+            left: inner, right, ..
+        } = &left.kind
+        {
+            assert!(
+                matches!(right.kind, ExprKind::Conditional { .. }),
+                "{right:?}"
+            );
+            left = inner;
+        }
+        assert!(
+            matches!(left.kind, ExprKind::Conditional { .. }),
+            "{left:?}"
+        );
+    }
+}
+
 /// The expression that a stream argument reads, without the widening to
 /// `stream`.
 fn stream_source(expr: &rcl_plan::Expr) -> &rcl_plan::Expr {
