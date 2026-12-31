@@ -2348,6 +2348,12 @@ impl<'a> Play<'a> {
             );
         }
         let tolerated = allow.is_some();
+        if module == "apt_repository"
+            && ops.iter().any(|op| op.required)
+            && node.get("changed_when").is_some()
+        {
+            return Err("changed_when on a source-list edit is not converted".into());
+        }
         if ops.iter().any(|op| op.required)
             && (tolerated
                 || node.get("failed_when").is_some()

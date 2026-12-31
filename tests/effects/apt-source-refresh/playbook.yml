@@ -1,0 +1,18 @@
+- name: Refresh the index only after removing a source
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Drop an obsolete source before updating the index
+      apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/old.gpg] file:///obsolete stable main
+        state: absent
+      register: edit
+    - name: Report the result of the edit
+      debug:
+        msg: "edited={{ edit.changed }}"
+    - name: Save the change
+      copy:
+        dest: /srv/refreshed
+        content: refreshed
+        mode: '0644'
+      when: edit.changed

@@ -1,0 +1,4 @@
+# apt.refresh records the status of each update on the host. See
+# https://github.com/rnclang/runcil/issues/929 and docs/convert.md.
+runcil,direct 1 /var/lib/apt/runcil-refresh: exists
+runcil,direct 2 /var/lib/apt/runcil-refresh: exists

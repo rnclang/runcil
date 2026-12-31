@@ -3406,7 +3406,7 @@ fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
 }
 
 /// The words of a text. An insertion belongs to the word that has it.
-fn words_of(text: &str) -> Vec<&str> {
+pub(crate) fn words_of(text: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let (mut depth, mut start) = (0, None);
     for (at, c) in text.char_indices() {
@@ -3483,13 +3483,17 @@ fn is_plain_line(raw: &str) -> bool {
 
 fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let repo = args.get(&["repo"]).ok_or("apt_repository needs repo")?;
-    let computed = repo.literal_text().is_none();
-    let repo = match &repo {
+    let original = repo;
+    let computed = original.literal_text().is_none();
+    let repo = match &original {
         Arg::Scalar { raw, .. } if !computed || is_plain_line(raw) => raw.trim().to_owned(),
         _ => return Err("a repo that a variable gives is not converted".into()),
     };
     if computed && p.task_loops() {
         return Err("a repo that is not literal is not converted in a loop".into());
+    }
+    if repo.contains("signed-by=") {
+        return crate::apt_source::repository(p, args, &original, &repo, line);
     }
     if let Some(a) = args.get(&["state"])
         && a.literal_text() != Some("present")

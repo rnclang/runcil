@@ -1,0 +1,6 @@
+1 succeeds
+1 writes /srv/rejected
+1 writes /srv/apt-requests
+2 succeeds
+2 keeps /srv/rejected
+2 writes /srv/apt-requests

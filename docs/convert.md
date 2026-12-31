@@ -311,7 +311,8 @@ case where the converter first makes a separate task for each file.
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
-| `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
+| `apt_repository` with `signed-by` | Private [source editor](#apt-source-entries-with-a-keyring) | One keyring, optional architecture, `filename`, `mode`, `state`, `update_cache`, `update_cache_retries` |
+| `apt_repository` without `signed-by` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`, where each part can have insertions), `filename` as `name`. A `repo` that is one variable is reported, and so is one with insertions in a loop. Without `filename` the name comes from the URL, the suite, the components and the architecture. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
 | `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. A loop over fixed records can supply `mode: "{{ item.mode }}"` and `checksum: "sha256:{{ item.digest }}"`. Every value must be public and known, with ordinary permission bits and 64 hexadecimal digits for each digest. The file is fetched and compared every time, unless it has the checksum. `owner` and `group` become a step `file` behind it. A `dest` that ends with `/` gets the name at the end of the URL, with a note. Without the `/` it is the path of the file, as for `copy`. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body`, `body_format` (`raw` or `json`), `headers` (a mapping with literal names and text values, which may use secrets), `url_username`, `url_password`. With `body_format: json`, a string goes through as written. Other supported data becomes JSON. When the body reads a string parameter of a role, pass a plain YAML string to that role. The converter reports a different type before turning it into text. Spacing and escapes can differ. Use literal string keys in mappings. A JSON request gets `Content-Type: application/json` unless the task sets that header |
@@ -355,6 +356,43 @@ On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
 Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
 fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
 directory that BusyBox creates has the mode `2755`.
+
+### APT source entries with a keyring
+
+A `deb` line with one `signed-by` path and optionally one `arch` becomes a
+call to `./generated/apt-source.rcl`. This module travels with the export.
+The native `apt.repository` operation still owns a whole deb822 file.
+Keep the keyring on the target. Neither conversion nor the source edit
+reads the key, fetches one or installs one. APT itself checks signatures
+when updating the index.
+
+The module searches the main list and the visible `*.list` files in
+`/etc/apt/sources.list.d`. It enables a matching commented entry in place.
+If the entry is missing, it appends it to `<filename>.list`. Without
+`filename`, the URL determines the name. `state: absent` removes only an
+enabled match, removing the file if the last line goes away. Matching
+compares the source text, including option order, before a trailing comment.
+Unrelated lists are left alone even when Ansible rewrites them.
+
+Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
+URL without credentials, one absolute `.asc` or `.gpg` path and a simple
+filename. For a flat archive use a suite ending in `/` and no components.
+Keep source files regular, root-owned and free of hard links. The module
+stops on ambiguous matches, nonstandard APT paths or unsupported modes.
+Use `0600`, `0640` or `0644`. Appending a new entry honors an explicit
+`mode`. Otherwise the module keeps existing permissions or applies the
+target's creation mask to `0666` for a new file. Give an explicit mode
+if the result would allow other users to write the source.
+
+After an edit the module calls `apt.refresh` immediately unless
+`update_cache: false`. Preview predicts the edit and leaves the index alone.
+A failed refresh restores the earlier contents if they still match the
+edit, then reports the failure. Run only one editor at a time. The update
+lock covers the index. It does not serialize edits to source lists.
+`update_cache_retries` sets the number of attempts, five by default.
+The conversion report notes the two-second retry interval, which differs
+from Ansible's randomized backoff, and the status record described below.
+An explicit retry delay limit is unsupported.
 
 ### APT index updates and removals
 

@@ -1,0 +1,175 @@
+## Edit one APT source in place. The selected keyring stays on the machine.
+
+import "std/apt" as apt
+
+primary param url: string
+param suite: string
+param components: list[string]
+param keyring: string
+param architecture: string? = null
+param keyringFirst: bool = false
+param filename: string? = null
+param createMode: int? = null
+param enable: bool = true
+param refresh: bool = true
+param attempts: int = 5
+
+fail "An APT source needs a single URL, suite and list of components":
+    when: not regex.matches(url, '^(https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[-A-Za-z0-9._~+%/]*)?|file:///[-A-Za-z0-9._~+%/]+)$') or not regex.matches(suite, '^[-A-Za-z0-9._+/]+$') or endsWith(suite, "/") != (len(components) == 0) or len([c for c in components when not regex.matches(c, '^[-A-Za-z0-9._+/]+$')]) > 0
+
+fail "Use one absolute APT keyring path and at most one architecture":
+    when: not regex.matches(keyring, '^/([-A-Za-z0-9._+]+/)*[-A-Za-z0-9._+]+\.(asc|gpg)$') or contains(keyring, "/../") or contains(keyring, "/./") or (architecture has value and not regex.matches(architecture, '^[a-z0-9-]+$'))
+
+values:
+    signing: "signed-by=$keyring"
+    arch: "arch=$(architecture ?? '')"
+    options: signing if architecture is null else ("$signing $arch" if keyringFirst else "$arch $signing")
+    entry: join(concat(["deb", "[$options]", url, suite], components), " ")
+    location: regex.replace(url, '^\w+://', "")
+    stem: regex.replace(location, '[^A-Za-z0-9]+', "_")
+    name: filename ?? regex.replace(stem, '^_|_$', "")
+    root: "/etc/apt/sources.list.d"
+    primaryPath: "/etc/apt/sources.list"
+    baseFile: "$root/$(name).list"
+
+fail "An APT source needs a simple file name and a positive number of attempts":
+    when: not regex.matches(name, '^[A-Za-z0-9_-][A-Za-z0-9._-]*$') or attempts < 1 or len(name) > 250
+
+exec.read ["apt-config", "shell", "Main", "Dir::Etc::sourcelist/f", "Parts", "Dir::Etc::sourceparts/d"] as layout
+
+fail "Use the configured APT paths for this machine manually":
+    when: (layout.stdout ?? "") != "Main='/etc/apt/sources.list'\nParts='/etc/apt/sources.list.d/'\n"
+
+fs.stat "/etc/apt" as parentDir
+fs.stat root as directoryInfo
+fs.stat primaryPath as primaryInfo
+
+fail "Use ordinary APT directories and a regular sources.list":
+    when: parentDir.output is null or parentDir.output.kind != "directory" or directoryInfo.output is null or directoryInfo.output.kind != "directory" or (primaryInfo.output has value and primaryInfo.output.kind != "file")
+
+fs.list root as entries
+
+values:
+    lists: [info for info in entries.output when endsWith(info.name, ".list") and not startsWith(info.name, ".")]
+
+fail "An APT source is not a regular file":
+    when: len([info for info in lists when info.kind != "file"]) > 0
+
+values:
+    paths: concat([primaryPath] if primaryInfo.output has value else [], [info.path for info in lists])
+
+fs.read path as sources:
+    each: path in paths
+    sensitive: true
+    outputs:
+        path: path
+        text: result.output
+
+values:
+    rows: flatten([[{
+        path: source.path
+        line: line
+        code: trim(split(trim(line), "#")[0])
+    } for line in split(source.text, "\n")] for source in sources.items])
+    active: [row for row in rows when row.code == entry]
+    disabled: [row for row in rows when startsWith(trim(row.line), "#") and trim(split(trim(row.line), "#")[1]) == entry]
+    matches: concat(active, disabled) if enable else active
+
+fail "The same APT entry occurs more than once":
+    when: len(matches) > 1
+
+values:
+    path: matches[0].path if len(matches) > 0 else baseFile
+    previous: [source.text for source in sources.items when source.path == path]
+    exists: len(previous) > 0
+    before: previous[0] if exists else ""
+    parts: split(before, "\n")
+    lines: take(parts, len(parts) - 1) if parts[len(parts) - 1] == "" else parts
+    adding: enable and len(matches) == 0
+    enabling: enable and len(disabled) == 1
+    removing: not enable and len(active) == 1
+    changed: adding or enabling or removing
+    kept: [line for line in lines when not removing or line != active[0].line]
+    replaced: [trim(regex.replace(line, '^\s*#\s*', "")) if enabling and line == disabled[0].line else line for line in kept]
+    next: concat(replaced, [entry]) if adding else replaced
+    after: join([line + "\n" for line in next], "")
+
+# Only names from the directory listing and the requested name can be written.
+group "Keep one entry in the source list":
+    each: candidate in unique(concat(paths, [baseFile]))
+    when: changed and candidate == path
+    steps:
+        # The default on a new file is 0666 minus the target's umask.
+        exec.read ["sh", "-c", 'printf "%d\n" "$((0666 & ~0$(umask)))"'] as masked:
+            when: not exists and createMode is null
+
+        fs.stat candidate as observed
+        fail "The APT source changed while it was being read":
+            when: (observed.output has value) != exists or (observed.output has value and observed.output.kind != "file")
+
+        exec.read ["stat", "-c", "%u:%g:%h", "--", candidate] as metadata:
+            when: exists
+
+        fail "An existing APT source must have one link and root ownership":
+            when: exists and trim(metadata.stdout ?? "") != "0:0:1"
+
+        values:
+            original: observed.output.permissions if observed.output has value else 0o600
+            defaultMode: parse[int](trim(masked.stdout ?? "")) if observed.output is null and createMode is null else original
+
+        fail "Use mode 0600, 0640 or 0644 for the APT source and check the target umask":
+            when: defaultMode not in [0o600, 0o640, 0o644] or (createMode has value and createMode not in [0o600, 0o640, 0o644])
+
+        fs.read candidate as latest:
+            when: exists
+            sensitive: true
+
+        fail "The APT source changed while it was being read":
+            when: exists and (latest.output ?? "") != before
+
+        # Do not let sensitive source contents flow into a public mode.
+        file candidate:
+            when: adding
+            sensitive: true
+            content: after
+            mode: createMode ?? defaultMode
+
+        file candidate:
+            when: not adding and len(next) > 0
+            sensitive: true
+            content: after
+            mode: original
+
+        file candidate:
+            when: len(next) == 0
+            state: "absent"
+
+        group "Refresh the index after a source change":
+            when: refresh and not run.dryRun
+            steps:
+                apt.refresh:
+                    policy:
+                        attempts: attempts
+                        delay: 2s
+            on failure:
+                # A concurrent edit must not be overwritten by recovery.
+                fs.stat candidate as current
+                fail "The APT source changed during refresh. Check it before retrying.":
+                    when: (current.output has value) != (len(next) > 0) or (current.output has value and current.output.kind != "file")
+
+                fs.read candidate as snapshot:
+                    when: len(next) > 0
+                    sensitive: true
+
+                fail "The APT source changed during refresh. Check it before retrying.":
+                    when: len(next) > 0 and (snapshot.output ?? "") != after
+
+                file candidate:
+                    when: exists
+                    sensitive: true
+                    content: before
+                    mode: original
+
+                file candidate:
+                    when: not exists
+                    state: "absent"

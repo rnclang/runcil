@@ -1,0 +1,22 @@
+- name: Restore one source list if a required index update fails
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Attempt an unavailable source
+      block:
+        - name: Add a broken local archive
+          apt_repository:
+            repo: deb [signed-by=/usr/share/keyrings/missing.gpg] file:///nonexistent stable main
+            filename: keep
+            update_cache_retries: 1
+        - name: Reject a successful update
+          copy:
+            dest: /srv/unexpected
+            content: unexpected
+            mode: '0644'
+      rescue:
+        - name: Record the failure
+          copy:
+            dest: /srv/rejected
+            content: rejected
+            mode: '0644'
