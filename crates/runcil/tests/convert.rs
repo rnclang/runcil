@@ -17847,6 +17847,34 @@ fn another_default_never_gives_a_value_to_omit() {
             "",
             None,
         ),
+        // The play takes the parameter of the role over, and has its own default.
+        (
+            "role-first",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- file: {path: /srv/d, state: directory, mode: '{{ m | default(448) }}'}\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:"),
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "fullMode: args.m ?? 448",
+            None,
+        ),
+        (
+            "role-loop",
+            vec![
+                (
+                    "site.yml",
+                    play(&below("- command: 'item {{ item }} {{ m | default(0) }}'\n      loop: [1, 2]\n      notify: h\n"))
+                        .replace("  tasks:", "  roles: [a]\n  tasks:")
+                        + "  handlers:\n    - name: h\n      command: tell\n",
+                ),
+                ("roles/a/tasks/main.yml", reads.into()),
+            ],
+            "param m: int = 0",
+            None,
+        ),
         // The file reads the value only where there is one, and it knows the
         // type from its caller.
         (
