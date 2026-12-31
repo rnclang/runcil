@@ -70,6 +70,7 @@ impl Play<'_> {
             computed: false,
             assumed: false,
             inherited: false,
+            origin: None,
             private: false,
             given: Given::word(),
             give: Give::Manager,

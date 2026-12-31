@@ -665,6 +665,14 @@ pub enum Give {
     Nothing,
 }
 
+/// The role that has a default for a variable.
+#[derive(Debug, Clone)]
+pub(crate) struct DefaultOf {
+    dir: PathBuf,
+    /// The shape of the default, if it reads no other variable.
+    shape: Option<String>,
+}
+
 /// A parameter of a module.
 #[derive(Debug, Clone)]
 pub struct Take {
@@ -693,6 +701,8 @@ pub struct Take {
     /// The default is that of a role in the module. Only a value from outside
     /// replaces it, and not the default of another role.
     pub inherited: bool,
+    /// The role that the default comes from.
+    pub(crate) origin: Option<DefaultOf>,
     /// Ansible shows this default only to the role: `include_role` runs it.
     pub private: bool,
     /// How the caller gives it.
@@ -1657,6 +1667,15 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     }
     p.st.task_names.extend(sets.iter().cloned());
     let file = p.role(role, &read);
+    let defaults = role.defaults.as_ref().map(|(_, node)| node);
+    let own = |take: &&mut Take| take.default.is_some() && !take.assumed && take.origin.is_none();
+    for take in p.st.takes.iter_mut().filter(own) {
+        let value = defaults.and_then(|node| node.get(&take.name));
+        take.origin = value.map(|value| DefaultOf {
+            dir: key(&role.dir),
+            shape: constant_shape(value),
+        });
+    }
     let entries = role.vars.iter().filter_map(|(_, node)| node.entries());
     let vars = entries.flatten().filter_map(|(k, _)| k.text());
     let vars: Vec<String> = vars.map(str::to_owned).collect();
@@ -1839,8 +1858,26 @@ fn own_setters(all: &crate::plays::Setters, dir: &Path) -> crate::plays::Setters
 /// Whether `public: true` gives the defaults of an included role to the
 /// tasks after it.
 fn exposes(node: &Node) -> bool {
+    public(node).is_some_and(is_true)
+}
+
+/// The argument `public` of a task that runs a role.
+fn public(node: &Node) -> Option<&Node> {
+    let runs = |key: &str| {
+        matches!(
+            crate::modules::short_name(key),
+            Some("import_role" | "include_role")
+        )
+    };
     let mut entries = node.entries().unwrap_or_default().iter();
-    entries.any(|(_, args)| args.get("public").is_some_and(is_true))
+    let (_, args) = entries.find(|(key, _)| key.text().is_some_and(runs))?;
+    args.get("public")
+        .or_else(|| node.get("args")?.get("public"))
+}
+
+/// Whether the task keeps the defaults of the role from the play.
+fn hides(node: &Node) -> bool {
+    public(node).is_some_and(is_false)
 }
 
 /// The name of the element in the loop of this task.
@@ -1931,6 +1968,120 @@ impl Play<'_> {
             };
             let name = k.text().unwrap_or_default().to_owned();
             self.literals.insert(name, ty);
+        }
+    }
+
+    /// Notes the roles that give their defaults to the whole play `node`: those
+    /// in `roles` and those of `import_role`, also in the files that
+    /// `import_tasks` brings into the play and in these roles. Ansible reads
+    /// them before the play starts, so neither their place nor a condition
+    /// matters. What an include brings counts only when it runs.
+    pub(crate) fn note_exposed(&mut self, node: &Node) {
+        // The report has the files in the order of the conversion.
+        let inputs = self.project.shared.borrow().inputs.clone();
+        let list = node.get("roles").and_then(Node::items);
+        let listed = role_names(list.unwrap_or_default()).into_iter();
+        // The roles, each with whether the play does not get its defaults.
+        let mut todo: Vec<(RoleCall, Vec<PathBuf>, bool)> = listed
+            .map(|name| (RoleCall::main(name), self.role_dirs.clone(), false))
+            .collect();
+        // The files of tasks, each with the directories for its roles and the
+        // directory of the role that it belongs to.
+        let start = (self.input.clone(), node.clone());
+        let mut nodes = vec![(start, self.role_dirs.clone(), None::<PathBuf>)];
+        let mut files = HashSet::new();
+        let mut seen = [HashSet::new(), HashSet::new()];
+        loop {
+            while let Some(((input, node), dirs, role)) = nodes.pop() {
+                for task in tasks_in(&node) {
+                    let call = imported_role(task);
+                    todo.extend(call.map(|call| (call, dirs.clone(), hides(task))));
+                    let Some(name) = imported_file(task) else {
+                        continue;
+                    };
+                    let path = match &role {
+                        // Next to the file that names it, then in the role.
+                        Some(tasks) => (Path::new(&*input.path).parent().into_iter())
+                            .chain([tasks.as_path()])
+                            .map(|dir| dir.join(name))
+                            .find(|path| disk::is_file(path)),
+                        None => self.reading(&input, |p| p.find_tasks(name)),
+                    };
+                    let file = path.filter(|path| files.insert(path.clone()));
+                    let file = file.and_then(|path| self.project.load(&path));
+                    nodes.extend(file.map(|file| (file, dirs.clone(), role.clone())));
+                }
+            }
+            let Some((call, dirs, hidden)) = todo.pop() else {
+                break;
+            };
+            let Some(role) = call.follow(self, &dirs, &mut seen[usize::from(hidden)]) else {
+                continue;
+            };
+            let defaults = role.defaults.as_ref().filter(|_| !hidden);
+            let defaults = defaults.and_then(|(_, node)| node.entries());
+            for (name, value) in defaults.unwrap_or_default() {
+                let name = name.text().unwrap_or_default().to_owned();
+                let roles = self.exposed.entry(name).or_default();
+                roles.insert(key(&role.dir), (role.name.clone(), constant_shape(value)));
+            }
+            let dirs = dirs_of(&role.dir);
+            let needs = dependencies(&role).into_iter().map(RoleCall::main);
+            todo.extend(needs.map(|call| (call, dirs.clone(), hidden)));
+            let tasks = Some(role.dir.join("tasks"));
+            nodes.extend(role.tasks.map(|file| (file, dirs, tasks)));
+        }
+        self.project.shared.borrow_mut().inputs = inputs;
+        // A read before the parameter exists has the default in Ansible.
+        for (name, roles) in &self.exposed {
+            if let Some((role, _)) = roles.values().next()
+                && !self.project.in_inventory(name)
+            {
+                let foreign = self.outer.foreign.entry(name.clone());
+                foreign.or_insert_with(|| default_of(name, role));
+            }
+        }
+    }
+
+    /// Decides what a read in the play gets where a parameter has the default
+    /// of a role that came with `module`. If an import gives the same default
+    /// to the play, it is that. If the play has the default of another role, or
+    /// one that only a run can tell, the read is reported.
+    fn settle_defaults(&mut self, module: &Module) {
+        for given in module.takes.iter().filter(|take| take.default.is_some()) {
+            let Some(Found::Bound(b)) = self.lookup(&given.name) else {
+                continue;
+            };
+            let same = |take: &&Take| take.ident == b.ident && take.inherited && !take.assumed;
+            let Some(take) = self.st.takes.iter().find(same) else {
+                continue;
+            };
+            let Some(origin) = take.origin.as_ref().filter(|_| !b.fact) else {
+                continue;
+            };
+            let other = match self.exposed.get(&take.name) {
+                Some(roles) => {
+                    let mut others = roles.iter().filter(|(dir, _)| **dir != origin.dir);
+                    let other = others.find(|(_, (_, s))| s.is_none() || *s != origin.shape);
+                    other.map(|(_, (role, _))| role.clone())
+                }
+                // The file has a task with `public: true`.
+                None if !module.role && given.inherited && !given.private && take.private => {
+                    let name = origin.dir.file_name().unwrap_or_default();
+                    Some(name.to_string_lossy().into_owned())
+                }
+                None => continue,
+            };
+            if let Some(role) = other {
+                let reason = default_of(&take.name, &role);
+                self.unsure.entry(b.ident).or_insert(reason);
+            } else if take.private {
+                self.st.assumed.remove(&b.ident);
+                let mut takes = self.st.takes.iter_mut();
+                if let Some(take) = takes.find(|take| take.ident == b.ident) {
+                    take.private = false;
+                }
+            }
         }
     }
 
@@ -2405,6 +2556,7 @@ impl Play<'_> {
             computed: false,
             assumed: false,
             inherited: false,
+            origin: None,
             private: false,
             given: Given::default(),
             give: Give::Secret,
@@ -2485,6 +2637,9 @@ impl Play<'_> {
                     continue;
                 }
                 Some(Found::Hidden(reason)) => Err(reason),
+                Some(Found::Bound(b)) if let Some(reason) = self.unsure.get(&b.ident) => {
+                    Err(reason.clone())
+                }
                 // The module decides what it does without a value.
                 Some(Found::Bound(b)) if self.can_miss(&b.ident) => {
                     outer.open.insert(name.clone(), b.ty);
@@ -3668,7 +3823,7 @@ impl Play<'_> {
         };
         let embed = module.role && !module.takes.is_empty() && module.takes.iter().all(free);
         if embed {
-            self.embed(&alias, &module.takes, line);
+            self.embed(&alias, module, line);
         }
         // The defaults of an included role are its own. A read here gets only
         // a value from outside, like that of a filter. Those of an imported
@@ -3684,7 +3839,7 @@ impl Play<'_> {
                     .any(|t| t.ident == take.ident && t.inherited)
         });
         let own: Vec<String> = own.map(|take| take.ident.clone()).collect();
-        let exposed = !crate::play::evaluated_once(node) || exposes(node);
+        let exposed = exposes(node) || !crate::play::evaluated_once(node) && !hides(node);
         for take in self.st.takes.iter_mut() {
             if !own.contains(&take.ident) {
                 continue;
@@ -3883,6 +4038,7 @@ impl Play<'_> {
                 && let Some(t) = self.st.takes.last_mut()
             {
                 t.inherited = true;
+                t.origin.clone_from(&take.origin);
                 t.private = take.private;
             }
             if take.private {
@@ -3914,6 +4070,7 @@ impl Play<'_> {
                 ),
             );
         }
+        self.settle_defaults(module);
         let runs = Self::always_runs(inh, when, each.is_some());
         self.keeps(module, runs);
         let mut step = Step::new(&alias, None);
@@ -4126,9 +4283,7 @@ impl Play<'_> {
                     }
                     continue;
                 }
-                let reason = format!(
-                    "{var} is a default of the role {name}, which Ansible gives to the whole play: write it into the vars of the play"
-                );
+                let reason = default_of(&var, name);
                 self.outer.foreign.insert(var.clone(), reason);
                 given.insert(var, (name.clone(), value));
             }
@@ -4260,10 +4415,10 @@ impl Play<'_> {
     }
 
     /// Takes the parameters of the module of a role over into this file.
-    fn embed(&mut self, alias: &str, takes: &[Take], line: usize) {
+    fn embed(&mut self, alias: &str, module: &Module, line: usize) {
         self.st.file.embeds.push(format!("{alias}.Params"));
         let mut needed = Vec::new();
-        for take in takes {
+        for take in &module.takes {
             self.st.used.insert(take.ident.clone());
             self.st.takes.push(Take {
                 inherited: take.default.is_some() && !take.assumed,
@@ -4340,6 +4495,11 @@ pub(crate) fn shape(node: &Node) -> String {
     out
 }
 
+/// The shape of a value that reads no variable.
+fn constant_shape(node: &Node) -> Option<String> {
+    Some(value_shape(node)).filter(|shape| !shape.contains("{{") && !shape.contains("{%"))
+}
+
 /// The text of a value, by which two values are the same.
 fn value_shape(node: &Node) -> String {
     let mut out = String::new();
@@ -4392,6 +4552,58 @@ pub(crate) fn includes(node: &Node) -> Vec<String> {
 /// The literal roles that `import_role` below `node` names.
 fn imported_roles(node: &Node) -> Vec<RoleCall> {
     roles_in(node, &["import_role"])
+}
+
+/// Why the play cannot read a default that it has in Ansible.
+fn default_of(name: &str, role: &str) -> Reason {
+    format!(
+        "{name} is a default of the role {role}, which Ansible gives to the whole play: write it into the vars of the play"
+    )
+}
+
+/// The tasks in a play, a list of tasks or a block, with those in its blocks.
+/// The values of variables and the arguments of modules are no tasks.
+/// Ansible refuses an `import_role` in handlers.
+fn tasks_in(node: &Node) -> Vec<&Node> {
+    let lists = [
+        "pre_tasks",
+        "tasks",
+        "post_tasks",
+        "block",
+        "rescue",
+        "always",
+    ];
+    let mut out = Vec::new();
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        todo.extend(n.items().unwrap_or_default());
+        todo.extend(lists.iter().filter_map(|key| n.get(key)));
+        out.extend(n.entries().map(|_| n));
+    }
+    out
+}
+
+/// The file that an `import_tasks` names.
+fn imported_file(task: &Node) -> Option<&str> {
+    let mut entries = task.entries()?.iter();
+    let (_, args) = entries
+        .find(|(key, _)| key.text().and_then(crate::modules::short_name) == Some("import_tasks"))?;
+    args.text().or_else(|| args.get("file")?.text())
+}
+
+/// The role that an `import_role` names.
+fn imported_role(task: &Node) -> Option<RoleCall> {
+    let mut entries = task.entries()?.iter();
+    let (_, args) = entries
+        .find(|(key, _)| key.text().and_then(crate::modules::short_name) == Some("import_role"))?;
+    let name = args.get("name").or(args.get("role"))?.text()?;
+    let entry = args
+        .get("tasks_from")
+        .or_else(|| task.get("args")?.get("tasks_from"));
+    Some(RoleCall {
+        name: name.to_owned(),
+        selector: entry.map(Arg::of),
+    })
 }
 
 /// The literal roles that a task below `node` runs.
@@ -4488,6 +4700,13 @@ fn template_texts(play: &Play<'_>, dirs: &[PathBuf], src: &str) -> Vec<String> {
     };
     let texts = paths.iter().filter_map(disk::words);
     texts.collect()
+}
+
+pub(crate) fn is_false(node: &Node) -> bool {
+    matches!(
+        node.text().map(str::to_ascii_lowercase).as_deref(),
+        Some("false" | "no" | "off" | "0")
+    )
 }
 
 pub(crate) fn is_true(node: &Node) -> bool {
