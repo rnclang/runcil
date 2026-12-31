@@ -442,7 +442,9 @@ fn address(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<String, Rea
         Arg::Scalar { raw, .. } => Some(raw.as_str()),
         _ => None,
     };
-    let mut texts: Vec<&str> = t.given.texts.iter().map(String::as_str).collect();
+    let given = t.given.texts.iter().map(String::as_str);
+    // An empty default says nothing about the address of a run.
+    let mut texts: Vec<&str> = given.filter(|text| !text.is_empty()).collect();
     if texts.is_empty() {
         texts.extend(written);
     }
