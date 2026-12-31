@@ -1423,11 +1423,12 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 10] = [
+pub(crate) const GENERAL: [&str; 11] = [
     CREATES_NOTHING,
     ONLY_ASCII,
     ONLY_THE_LAST,
     THROUGH_LINKS,
+    REPLACES_EDITS,
     ENDS_EARLY,
     SEVERAL_LINES,
     NOTHING_FOUND,
@@ -1438,6 +1439,9 @@ pub(crate) const GENERAL: [&str; 10] = [
 
 /// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
+
+/// The note about a download that has nothing to compare the file with.
+pub(crate) const REPLACES_EDITS: &str = "a download without a checksum fetches the file on every run and replaces a file that was edited on the machine. Ansible asks the server only for a newer file, so it can keep the edit: this holds for every get_url. A checksum gives both the same file";
 
 /// The note about a loop with an item that fails, once in a report too.
 pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
@@ -3528,8 +3532,25 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
         };
         step.prop("mode", v);
     }
-    if let Some(c) = args.get(&["checksum"]) {
-        step.prop("sha256", download_checksum(p, &c, line)?);
+    let checksum = args.get(&["checksum"]);
+    if let Some(c) = &checksum {
+        step.prop("sha256", download_checksum(p, c, line)?);
+    }
+    match (opt_bool(p, args, &["force"], line)?, &checksum) {
+        // Ansible sends this header too, so no cache on the way can answer.
+        (Some(true), checksum) => {
+            step.prop("headers", r#"{"Cache-Control": "no-cache"}"#);
+            if checksum.is_some() {
+                p.note(line, "force downloads the file on every run in Ansible. With a checksum, the step asks for it only if the file on the machine differs".into());
+            }
+        }
+        // net.download cannot ask for a file only if it is newer.
+        (Some(false), None) => {
+            return Err("force: false without a checksum is not converted, because net.download replaces a file that was edited on the machine: give a checksum".into());
+        }
+        (None, None) => p.note(line, REPLACES_EDITS.into()),
+        // A file with the checksum stays, and Ansible fetches any other one.
+        (_, Some(_)) => {}
     }
     optional_string(
         p,
