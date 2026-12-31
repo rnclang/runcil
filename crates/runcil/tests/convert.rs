@@ -16914,6 +16914,31 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             )],
             None,
         ),
+        // The file gives each item the value again, unless a fact wins over it.
+        (
+            "loop-includes",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            None,
+        ),
+        (
+            "loop-includes-then-sets",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n- set_fact: {x: other}\n",
+                ),
+                ("roles/b/vars/more.yml", "x: value\n"),
+            ],
+            Some("b reads x before it sets it, and stands in a loop"),
+        ),
         (
             "loop-lazy",
             "  vars: {x: play, y: 'y-{{ x }}'}\n  roles: [o]\n",
