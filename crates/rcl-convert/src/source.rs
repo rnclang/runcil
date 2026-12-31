@@ -229,6 +229,8 @@ pub struct File {
     pub handlers: Vec<Handler>,
     /// The steps.
     pub steps: Vec<Item>,
+    /// What a module gives to its caller: the names and the expressions.
+    pub outputs: Vec<(String, String)>,
     /// The places of the input where the names of the file come from.
     pub names: Names,
     /// The file of the input that stands for everything without a place.
@@ -515,7 +517,9 @@ impl File {
             let _ = writeln!(s, "operation {}:", op.name);
             for p in &op.params {
                 let word = if p.secret { "secret" } else { "param" };
-                let _ = writeln!(s, "    {word} {}: {}", p.name, p.ty);
+                let default = p.default.as_ref().map(|d| format!(" = {d}"));
+                let default = default.unwrap_or_default();
+                let _ = writeln!(s, "    {word} {}: {}{default}", p.name, p.ty);
             }
             if !op.params.is_empty() {
                 s.push('\n');
@@ -533,6 +537,17 @@ impl File {
         for item in &self.steps {
             let mut s = String::new();
             self.items(&mut s, 0, std::slice::from_ref(item));
+            sections.push(s);
+        }
+        if !self.outputs.is_empty() {
+            let mut s = String::new();
+            for (name, value) in &self.outputs {
+                self.mark(&mut s, 0, name);
+                if s.lines().count() == 1 {
+                    s.push_str("outputs:\n");
+                }
+                let _ = writeln!(s, "    {name}: {value}");
+            }
             sections.push(s);
         }
         if !self.doc.is_empty() && !sections.is_empty() {

@@ -1,0 +1,8 @@
+- lineinfile:
+    path: "{{ root }}/settings"
+    regexp: '^DEFAULT=[^0]'
+    state: absent
+  check_mode: true
+  register: proposed
+- set_fact:
+    kept_inside: "never an output"

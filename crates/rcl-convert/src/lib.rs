@@ -35,6 +35,7 @@ mod package_manager;
 mod passwd;
 mod play;
 mod plays;
+mod published;
 mod results;
 mod roles;
 mod sets;
@@ -180,10 +181,11 @@ impl Conversion {
 ///
 /// An input is outside the root, cannot be read, or cannot be converted.
 pub fn convert_in(root: &Path, paths: &[PathBuf], limits: Limits) -> Result<Conversion, Error> {
-    convert_with_roles(root, paths, limits, &[])
+    convert_with_roles(root, paths, limits, &[], &[])
 }
 
-/// Like [`convert_in`], with explicit role search directories.
+/// Like [`convert_in`], with explicit role search directories and the
+/// collections of the project.
 ///
 /// # Errors
 ///
@@ -193,6 +195,7 @@ pub fn convert_with_roles(
     paths: &[PathBuf],
     limits: Limits,
     role_dirs: &[PathBuf],
+    collections: &[PathBuf],
 ) -> Result<Conversion, Error> {
     let dir = root
         .canonicalize()
@@ -203,7 +206,8 @@ pub fn convert_with_roles(
             root.display()
         )));
     }
-    let roles = RoleDirs::new(&dir, role_dirs).map_err(|e| Error::new(e.to_string()))?;
+    let roles = RoleDirs::new(&dir, role_dirs, collections, limits.file)
+        .map_err(|e| Error::new(e.to_string()))?;
     let (result, reads) = disk::below(&dir, Some(root), &roles, limits, || {
         for path in paths {
             if !disk::inside(path) {
@@ -230,7 +234,18 @@ pub fn convert_with_roles(
 /// Converts the playbooks, the roles, the files of tasks and the inventories
 /// that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
+    let done = published::settle(|names| converted(paths, names), |out| gaps(&out.report));
+    done.map(|(conversion, _)| conversion)
+}
+
+/// One attempt, in which the modules publish `names`. It also gives the names
+/// that a file outside of their module reads.
+fn converted(
+    paths: &[PathBuf],
+    names: &published::Names,
+) -> Result<(Conversion, published::Names), Error> {
     let project = Project::default();
+    project.publish(names);
     let mut playbooks = Vec::new();
     let mut tasks = Vec::new();
     let mut inventories = Vec::new();
@@ -330,7 +345,13 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         let next = tasks.iter().position(free).unwrap_or(0);
         roles::convert_tasks(&project, tasks.remove(next))?;
     }
-    project.finish()
+    let wanted = project.wanted();
+    Ok((project.finish()?, wanted))
+}
+
+/// The number of lines about something that was not converted.
+fn gaps(report: &[Line]) -> usize {
+    report.iter().filter(|line| line.is_gap()).count()
 }
 
 /// Notes that the variables next to a playbook belong to its inventory.
@@ -458,14 +479,21 @@ pub fn module_with_roles(
     use_: Use<'_>,
     roles: &RoleDirs,
 ) -> Result<Module, Error> {
-    let (first, types) = attempt(root, path, limits, use_, roles, HashMap::new())?;
+    let ((first, types), names) = published::settle(
+        |names| {
+            let (module, types, wanted) =
+                attempt(root, path, limits, use_, roles, HashMap::new(), names)?;
+            Ok(((module, types), wanted))
+        },
+        |(module, _)| gaps(&module.report),
+    )?;
     if types.is_empty() {
         return Ok(first);
     }
     // A play that says nothing about a variable takes the type of another one.
-    let gaps = |module: &Module| module.report.iter().filter(|l| l.is_gap()).count();
-    let (second, _) = attempt(root, path, limits, use_, roles, types)?;
-    let better = second.refused.len() < first.refused.len() && gaps(&second) <= gaps(&first);
+    let (second, ..) = attempt(root, path, limits, use_, roles, types, &names)?;
+    let better =
+        second.refused.len() < first.refused.len() && gaps(&second.report) <= gaps(&first.report);
     Ok(if better { second } else { first })
 }
 
@@ -478,12 +506,15 @@ fn attempt(
     use_: Use<'_>,
     roles: &RoleDirs,
     types: HashMap<String, typed::Ty>,
-) -> Result<(Module, HashMap<String, typed::Ty>), Error> {
+    names: &published::Names,
+) -> Result<(Module, HashMap<String, typed::Ty>, published::Names), Error> {
     let mut refused = Vec::new();
     let mut joined = plays::Joined::default();
     let mut sudo = Sudo::default();
     let project = Project::traced(use_ == Use::Run);
     project.agree(types);
+    project.publish(names);
+    let mut wanted = published::Names::new();
     // The variables of the hosts decide the types of the parameters, so they
     // are read first. The files need not be in the project.
     let inventory = if let Use::Over(given) = use_ {
@@ -509,6 +540,7 @@ fn attempt(
         if disk::is_dir(path) {
             let asks = roles::convert_role(&project, path, Path::new(""))?;
             sudo = become_user::sudo(&asks, &Elevation::default());
+            wanted = project.wanted();
             return project.finish();
         }
         let text = disk::text(path).map_err(|e| Error::new(e.to_string()))?;
@@ -516,6 +548,7 @@ fn attempt(
         if holds_tasks(path, &text, 0).map_err(|e| Error::new(e.to_string()))? {
             let asks = roles::convert_tasks(&project, path)?;
             sudo = become_user::sudo(&asks, &Elevation::default());
+            wanted = project.wanted();
             return project.finish();
         }
         let doc = yaml::parse(&text)
@@ -534,6 +567,7 @@ fn attempt(
         }
         joined = plays::join(&project, path, &text, use_, &mut refused, local.as_ref())?;
         sudo = become_user::sudo(&joined.asks, &Elevation::outside());
+        wanted = project.wanted();
         project.finish()
     });
     let Conversion {
@@ -564,7 +598,7 @@ fn attempt(
         read: root.read,
         outside: root.outside,
     };
-    Ok((module, joined.types))
+    Ok((module, joined.types, wanted))
 }
 
 /// Whether the file `path` with this text is a list of tasks and not of plays.
@@ -692,6 +726,19 @@ fn imports(node: &yaml::Node) -> bool {
     node.get("import_playbook").is_some()
 }
 
+/// Why a playbook cannot be imported from another collection, or from none.
+/// Ansible has one collection for all short names of a run. An import of a
+/// playbook in a collection changes it for the plays that follow.
+pub(crate) fn other_collection(from: &Path, path: &Path, name: &str) -> Option<String> {
+    let own = path.parent().unwrap_or(Path::new(""));
+    let [here, there] = [from, own].map(disk::collection_of_book);
+    (here != there).then(|| {
+        format!(
+            "the playbook {name} and this one are not in the same collection, and Ansible looks for the short names of all plays in one of them: run the two playbooks one after the other"
+        )
+    })
+}
+
 /// Converts the playbook that `node` imports into scenarios of its own.
 fn import(
     project: &Project,
@@ -717,6 +764,8 @@ fn import(
         line.text = format!("the playbook {name} is not next to this one");
     } else if open.contains(&roles::key(&path)) {
         line.text = format!("the playbook {name} imports itself");
+    } else if let Some(reason) = other_collection(dir, &path, name) {
+        line.text = reason;
     } else {
         line.kind = Kind::Note;
         line.text = format!(

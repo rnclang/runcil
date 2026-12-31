@@ -24,7 +24,7 @@ pub struct Render {
     /// The expressions that became parameters.
     passed: Vec<(Expr, Typed)>,
     /// The names of the loops around the expression, as Jinja2 has them.
-    locals: Vec<String>,
+    pub(crate) locals: Vec<String>,
     /// The position in an unfiltered section over a named list.
     position: Option<Position>,
     /// The names that sections and loops of the template have.
@@ -427,6 +427,15 @@ impl Play<'_> {
         if render.locals.iter().any(|l| l == name) {
             return None;
         }
+        // The account of a preceding task is not that of a name in here.
+        let account = crate::passwd::home(e);
+        if let Some(key) = account.as_ref().and_then(root)
+            && render.locals.iter().any(|l| l == key)
+        {
+            return Some(Err(
+                "the home directory needs the key of the preceding getent passwd task, and here a name of the template has it".into(),
+            ));
+        }
         // A nested loop has its own position. Its comprehension has no
         // index binding, so it must never read the index of the section.
         if name == "loop"
@@ -470,12 +479,18 @@ impl Play<'_> {
 
     /// Makes a value of the scenario a parameter of the template.
     pub(crate) fn pass(&mut self, e: &Expr, t: Typed) -> Result<Typed, Reason> {
+        let render = self.st.render.as_ref();
+        if let Some((_, t)) = render.and_then(|r| r.passed.iter().find(|(p, _)| p == e)) {
+            return Ok(t.clone());
+        }
         if t.is_nothing() {
             return Ok(t);
         }
         // A literal needs no parameter.
         let number = t.code.bytes().all(|b| b.is_ascii_digit());
-        if t.constant().is_some() || number || (t.known.is_some() && t.parts.is_some()) {
+        let text = |parts: &Vec<Part>| parts.iter().all(|p| matches!(p, Part::Text(_)));
+        let literal = t.known.is_some() && t.parts.as_ref().is_some_and(text);
+        if t.constant().is_some() || number || literal {
             return Ok(t);
         }
         let ty = match t.ty {

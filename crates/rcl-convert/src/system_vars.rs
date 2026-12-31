@@ -3,6 +3,7 @@
 //! variable becomes a `match` over the fact. With a condition, or where the
 //! version of the system or a list of names decides, it becomes an `if`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Args};
@@ -15,7 +16,7 @@ use crate::play::{
     Binding, Found, Inherit, Input, Play, Reason, WAIT, names_read, names_set, not_read,
     source_file,
 };
-use crate::plays::Facts;
+use crate::plays::{Changes, Facts};
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
 use crate::typed::{Absent, Given, Ty, Typed, level};
@@ -247,12 +248,24 @@ impl Play<'_> {
     pub(crate) fn note_changes(&mut self, node: &Node) {
         if node.get("block").is_none() {
             let (set, included) = self.names_below(node);
+            let file = BTreeSet::from([self.input.path.to_string()]);
+            let setters = set.iter().chain(&included);
+            let setters = setters.map(|name| (name.clone(), file.clone())).collect();
+            self.sets_since(&setters);
+            self.changes.add(&Changes {
+                setters,
+                ..Changes::default()
+            });
             self.changes.facts.set.extend(set);
             self.changes.facts.included.extend(included);
         }
         let mut names: Vec<String> = node
             .get("vars")
             .map_or_else(Vec::new, |vars| names_of(vars).map(str::to_owned).collect());
+        // The variables of include_role and include_tasks win over set_fact.
+        if !crate::play::evaluated_once(node) {
+            self.changes.weak.extend(names.iter().cloned());
+        }
         let mut keys = node.entries().unwrap_or_default().iter();
         let looped = keys.any(|(key, _)| {
             let key = key.text().unwrap_or_default();

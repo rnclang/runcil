@@ -711,9 +711,7 @@ impl Play<'_> {
             };
         }
         if let ("role_name" | "ansible_role_name", Some(_)) = (name, &self.role) {
-            let full = name == "ansible_role_name";
-            let name = crate::roles::name_of(self.project, &self.dir, full);
-            return Ok(Typed::text(&name));
+            return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
             // Another caller of the module can have a variable with the name.
@@ -747,13 +745,29 @@ impl Play<'_> {
             "omit" => Err("omit is converted only as default(omit)".into()),
             "loop" => Err("the variable loop of Jinja2 is not converted".into()),
             "playbook_dir" => {
+                // A play of another directory cannot use the same module.
+                self.scoped_source = true;
+                let book = self.outer.sources.book.clone();
+                if let Some(book) = book
+                    .as_deref()
+                    .filter(|book| self.project.is_elsewhere(book))
+                {
+                    return Err(format!(
+                        "playbook_dir of an imported playbook in another directory is not converted: it is {} there, and the run has one playbook_dir for all plays",
+                        book.display()
+                    ));
+                }
                 // A scenario can move after conversion. Only its caller knows
-                // which controller tree contains the original entry.
+                // which controller tree contains the original playbook.
                 let b = self.parameter(name, Ty::Str, None, false, line)?;
+                let place = match book.filter(|book| !book.as_os_str().is_empty()) {
+                    Some(book) => format!("the playbook, {} here,", book.display()),
+                    None => "the entry playbook".to_owned(),
+                };
                 self.note(
                     line,
                     format!(
-                        "give {} the absolute directory of the entry playbook on the controller",
+                        "give {} the absolute directory of {place} on the controller",
                         b.ident
                     ),
                 );
@@ -1422,12 +1436,23 @@ impl Play<'_> {
             Ty::Empty => "list[string]".into(),
             Ty::List(t) => format!("list[{}]", self.type_text(t, hint)?),
             Ty::Record(fields) => self.declare_type(hint, fields)?,
+            Ty::Decision => {
+                let changed = Field {
+                    name: "changed".into(),
+                    ty: Ty::Bool,
+                    optional: false,
+                };
+                self.declare_type(hint, &[changed])?
+            }
             Ty::Map(t) => format!("map[{}]", self.type_text(t, hint)?),
             _ => return Err("a value of this type is not converted".into()),
         })
     }
 
     fn attr(&mut self, base: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
+        if name == "changed" {
+            self.wants_decision(base);
+        }
         if let Expr::Name(n) = base {
             match n.as_str() {
                 "ansible_facts" if matches!(name, "pkg_mgr" | "ansible_pkg_mgr") => {
@@ -1522,6 +1547,15 @@ impl Play<'_> {
                 let field = self.result_field(&b, kind, name)?;
                 Ok(Typed { secret, ..field })
             }
+            Ty::Decision if name == "changed" => Ok(Typed::new(
+                format!("{}.changed", b.at(level::ATOM)),
+                Ty::Bool,
+                level::ATOM,
+            )),
+            // A default would hide that the value is another one here.
+            Ty::Decision => Err(format!(
+                "a module gives only changed of the result of a task, and {name} is read here"
+            )),
             Ty::Stat => Ok(Typed {
                 secret: b.secret,
                 ..self.stat_field(&b, name)?
@@ -1724,11 +1758,16 @@ impl Play<'_> {
         let (Ty::List(t), Absent::Never, Expr::Int(n)) = (&list.ty, &list.absent, index) else {
             return element_at(list, index);
         };
+        let at = match n.checked_neg().filter(|n| *n > 0) {
+            Some(_) if !is_name(&list.code) => return element_at(list, index),
+            Some(distance) => format!("len({}) - {distance}", list.code),
+            None => n.to_string(),
+        };
         Ok(Typed {
             absent: Absent::Undefined(format!("the element {n}")),
             given: list.given.element(),
             ..Typed::new(
-                format!("at({}, {n})", list.code),
+                format!("at({}, {at})", list.code),
                 (**t).clone(),
                 level::ATOM,
             )
@@ -2417,7 +2456,13 @@ impl Play<'_> {
                 }
             }
             _ if OF_RESULTS.contains(&name) => {
+                if matches!(name, "changed" | "change") {
+                    self.wants_decision(a);
+                }
                 let t = self.expr(a, None, line)?;
+                if matches!(name, "changed" | "change") && t.ty == Ty::Decision {
+                    return self.attr(a, "changed", line);
+                }
                 let Ty::Result(kind) = t.ty else {
                     return Err(format!(
                         "the test {name} of a value that is no result is not converted"
@@ -2664,9 +2709,38 @@ impl Play<'_> {
         }
     }
 
+    /// The value that the caller gives to a parameter for `default(omit)`, or
+    /// none. The parameter itself has a value that nothing may read where the
+    /// caller gives none. `None` for every other name.
+    fn given(&mut self, name: &str) -> Option<Result<Typed, Reason>> {
+        let local = self.st.render.as_ref();
+        if local.is_some_and(|render| render.locals.iter().any(|l| l == name)) {
+            return None;
+        }
+        let Some(Found::Bound(b)) = self.lookup(name) else {
+            return None;
+        };
+        if !self.st.omitted.contains(&b.ident) {
+            return None;
+        }
+        let t = Typed {
+            absent: Absent::Undefined(name.to_owned()),
+            secret: b.secret,
+            ..Typed::new(format!("args.{}", b.ident), b.ty.clone(), level::ATOM)
+        };
+        if self.st.render.is_none() {
+            return Some(Ok(t));
+        }
+        // A template has no args, so it gets a parameter that can be null.
+        let e = Expr::Name(name.to_owned());
+        let e = Expr::Test(Box::new(e), "given".into(), Args::default());
+        Some(self.pass(&e, t))
+    }
+
     /// Whether a name or a field is defined.
     fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
         let t = match e {
+            Expr::Name(name) if let Some(given) = self.given(name) => given?,
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
@@ -2677,6 +2751,7 @@ impl Play<'_> {
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter
             // of a template that gets a missing field.
+            Absent::Undefined(_) if t.code.starts_with("args.") => ("is present", "is missing"),
             Absent::Undefined(_) if matches!(e, Expr::Name(_)) || is_name(&t.code) => {
                 ("has value", "is null")
             }
@@ -3538,7 +3613,8 @@ impl Play<'_> {
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
-            Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
+            Expr::Name(name) if let Some(given) = self.given(name) => given?,
+            Expr::Index(list, n) if matches!(**n, Expr::Int(_)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")
                     && args.list.is_empty()

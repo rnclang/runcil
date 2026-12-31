@@ -194,6 +194,11 @@ pub struct State {
     pub(crate) tags: HashMap<String, String>,
     /// The task that is converted has the tag `never`.
     on_request: bool,
+    /// A module that the file invokes can fail after it has notified handlers
+    /// that are lost with it.
+    pub(crate) loses: bool,
+    /// The same for handlers that go to the caller of this file.
+    pub(crate) passes: bool,
     /// A step of the file, or of a module that it invokes, has a tag of its
     /// own, and one has `never`.
     pub(crate) tagged: bool,
@@ -241,6 +246,10 @@ pub struct State {
     /// The results of the tasks with `no_log`: every field of theirs is a
     /// secret.
     pub(crate) private: HashSet<String>,
+    /// The values of `set_fact` with `no_log`, which stay in their module.
+    pub(crate) unshown: HashSet<String>,
+    /// The facts whose value is a literal.
+    pub(crate) fixed_facts: HashSet<String>,
     /// Additional metadata keyed by the scoped alias of fs.stat.
     pub(crate) stat_details: HashMap<String, String>,
     /// The condition that is converted belongs to `assert`.
@@ -323,6 +332,9 @@ struct Lazy {
     reads: Vec<(String, String)>,
 }
 
+/// A limit for a list whose size nothing can show. No list is that long.
+const NO_LIMIT: &str = "1000000000";
+
 /// The binding of a repeated step and a limit that no list of this size
 /// can reach, even when every item fails.
 struct Repetition {
@@ -358,6 +370,9 @@ pub(crate) struct Inherit {
     pub last: bool,
     /// A block or a file of tasks around the task has a condition.
     pub conditional: bool,
+    /// A block around the task has `rescue`, so the play goes on after a
+    /// failure.
+    pub rescued: bool,
     /// `no_log`: nothing shows what the task gets and gives.
     pub hidden: bool,
     pub env: Vec<(String, Arg)>,
@@ -391,6 +406,55 @@ impl Inherit {
     pub fn on_request(&self) -> bool {
         self.tags.iter().any(|t| t == "never")
     }
+}
+
+/// Whether a step can fail after another one has notified a handler. The
+/// scope of the handlers fails with it, and they stay pending. `given`: the
+/// handlers that a module gives to its caller count too. They are lost if the
+/// scope of these steps runs them itself.
+pub(crate) fn fails_later(items: &[Item], given: bool) -> bool {
+    fn walk(items: &[Item], given: bool, notified: &mut bool, fatal: bool) -> bool {
+        let mut lost = false;
+        for item in items {
+            match item {
+                Item::Step(step) => {
+                    lost |= fatal && *notified && step.head != "message";
+                    let gives = given && step.get(crate::flush::DEFER).is_some();
+                    *notified |= gives || step.get("notify").is_some();
+                }
+                Item::Group(group) => {
+                    // A failure that the group tolerates ends no scope.
+                    let always = |p: &Prop| matches!(&p.value, Value::Expr(v) if v == "true");
+                    let tolerates = group.props.iter().any(|p| match &p.value {
+                        Value::Block(list) if p.key == "policy" => {
+                            list.iter().any(|p| p.key == "allowFail" && always(p))
+                        }
+                        _ => p.key == "policy.allowFail" && always(p),
+                    });
+                    // The handlers of a group run at its end.
+                    let own = !group.handlers.is_empty() || group.runs;
+                    let mut inside = *notified;
+                    lost |= walk(&group.steps, given, &mut inside, fatal && !tolerates);
+                    lost |= walk(&group.on_failure, given, &mut inside, fatal);
+                    lost |= walk(&group.always, given, &mut inside, fatal);
+                    if !own {
+                        *notified = inside;
+                    }
+                }
+                _ => {}
+            }
+        }
+        lost
+    }
+    walk(items, given, &mut false, true)
+}
+
+/// Whether a group that runs handlers itself, as `flush_handlers` makes it,
+/// can fail after a notification.
+fn loses_handlers(item: &Item) -> bool {
+    matches!(item, Item::Group(group)
+        if (!group.handlers.is_empty() || group.runs) && fails_later(&group.steps, true)
+            || group.steps.iter().any(loses_handlers))
 }
 
 /// The loop keywords that bind an item during conversion.
@@ -766,6 +830,17 @@ pub struct Play<'a> {
     pub(crate) early: crate::plays::Early,
     /// See [`crate::plays::Changes`].
     pub(crate) changes: crate::plays::Changes,
+    /// A handler is being converted.
+    pub(crate) in_handler: bool,
+    /// The variables that the handlers of the file read.
+    pub(crate) late: BTreeSet<String>,
+    /// What was set around the first run of each role.
+    pub(crate) runs: crate::plays::Runs,
+    /// The variables that the modules set, also where their callers give them.
+    pub(crate) nested: BTreeSet<String>,
+    /// The variables of the includes whose tasks stand in this file, around
+    /// the task that is converted. They win over `set_fact`.
+    pub(crate) placed: Vec<String>,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -797,6 +872,13 @@ pub struct Play<'a> {
     /// The defaults of the roles that it runs, and of the roles in them, that
     /// nothing outside of the file can replace.
     pub(crate) kept: Vec<String>,
+    /// The names in the modules that it invokes that are results of tasks.
+    pub(crate) results: HashSet<String>,
+    /// See [`crate::roles::Chosen`].
+    pub(crate) chosen: Vec<crate::roles::Chosen>,
+    /// A source file stands beside the tasks of a role, so the roles that
+    /// call it matter.
+    pub(crate) by_caller: bool,
     /// The names that it reads as facts because nothing defines them here,
     /// also those of the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
@@ -823,7 +905,7 @@ impl<'a> Play<'a> {
             closing: Vec::new(),
             texts: false,
             // Named dependencies can differ between calling playbooks.
-            scoped_source: crate::disk::explicit_roles(),
+            scoped_source: crate::disk::roles_by_caller(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -831,6 +913,11 @@ impl<'a> Play<'a> {
             uses: HashMap::new(),
             early: HashMap::new(),
             changes: crate::plays::Changes::default(),
+            in_handler: false,
+            late: BTreeSet::new(),
+            runs: HashMap::new(),
+            nested: BTreeSet::new(),
+            placed: Vec::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -844,7 +931,10 @@ impl<'a> Play<'a> {
             role: None,
             calls: Vec::new(),
             kept: Vec::new(),
+            results: HashSet::new(),
             sealed: Vec::new(),
+            chosen: Vec::new(),
+            by_caller: false,
             observed: BTreeSet::new(),
         }
     }
@@ -1288,7 +1378,11 @@ impl<'a> Play<'a> {
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
             }
-            None if let Some(reason) = self.foreign(name) => return Err(reason),
+            None if let Some(reason) = self.foreign(name) => {
+                self.project.wants(&reason);
+                return Err(reason);
+            }
+            Some(Found::Hidden(reason)) => self.project.wants(reason),
             _ => {}
         }
         Ok(found)
@@ -1357,7 +1451,7 @@ impl<'a> Play<'a> {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
             Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::Decision | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
             Ty::Major => Typed { ty: Ty::Int, ..t }.present(),
@@ -1412,6 +1506,7 @@ impl<'a> Play<'a> {
     /// A step `fail` for a task that is not converted, with the task as
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
+        self.wants_all(node, &reason);
         let reason = self.discreet(reason);
         self.report(node.line, reason.clone());
         self.st.gaps += 1;
@@ -1763,6 +1858,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         self.note_changes(node);
+        if !inh.handler && node.get("block").is_none() {
+            let (set, included) = self.names_below(node);
+            self.not_awaited(set.iter().chain(&included), None)?;
+        }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
         }
@@ -1797,6 +1896,7 @@ impl<'a> Play<'a> {
         if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
             return Err(format!("the task has two loops, {first} and {second}"));
         }
+        self.not_hidden(module)?;
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();
@@ -1812,8 +1912,28 @@ impl<'a> Play<'a> {
         self.keywords(node, &mut inh)?;
         let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
-            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
+            && let Some(mut tasks) =
+                self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
+            let looped = |t: &Node| LOOPS.iter().any(|k| t.get(k).is_some());
+            if (inh.ignore_errors.is_some() || inh.rescued)
+                && node.get("notify").is_some()
+                && looped(node)
+                && !tasks.iter().any(looped)
+                && tasks.len() > 1
+            {
+                return Err("a file loop that notifies and whose failure does not end the play is not converted: Ansible notifies nothing if an item fails, and each file has its own step here".into());
+            }
+            // The item can stand in the name of each of these tasks, also
+            // through a variable, and a title is public.
+            let named = node.get("name").and_then(Node::text);
+            if inh.hidden && looped(node) && named.is_some_and(|name| name.contains("{{")) {
+                for task in &mut tasks {
+                    if let crate::yaml::Kind::Map(entries) = &mut task.kind {
+                        entries.retain(|(key, _)| key.text() != Some("name"));
+                    }
+                }
+            }
             let register = node.get("register").and_then(Node::text).filter(|_| {
                 binding.is_some()
                     && tasks
@@ -1878,7 +1998,22 @@ impl<'a> Play<'a> {
             when.push(own);
         }
         let when = joined_and(&when);
-        let title = node.get("name").map(|n| self.title(n)).transpose()?;
+        let mut title = node.get("name").map(|n| self.title(n)).transpose()?;
+        // A title is public, and no_log protects the item of the loop.
+        if inh.hidden
+            && let Some(text) = &title
+            && let Some((_, item)) = &self.st.item
+        {
+            let position = item.position.as_ref().map(|p| p.value.as_str());
+            let mut words = Vec::new();
+            names_in(text, &mut words);
+            if words
+                .iter()
+                .any(|w| *w == item.ident || Some(w.as_str()) == position)
+            {
+                title = None;
+            }
+        }
         if modules::is_include(short) {
             let items = self.include(
                 node,
@@ -2229,8 +2364,13 @@ impl<'a> Play<'a> {
         };
         self.st.used.remove(&binding.ident);
         self.st.item = Some((name.to_owned(), binding));
+        // The limit is public, so it cannot be the size of a protected list.
+        let mut words = Vec::new();
+        names_in(&code, &mut words);
+        let hidden = |w: &String| self.st.protected.contains(w) || self.st.private.contains(w);
         let limit = match size {
             Some(n) => (n + 1).to_string(),
+            None if list.secret || words.iter().any(hidden) => NO_LIMIT.to_owned(),
             None => format!("len({code}) + 1"),
         };
         Ok(Repetition {
@@ -2296,12 +2436,6 @@ impl<'a> Play<'a> {
         if grouped && node.get("register").is_some() && ops.iter().any(|op| op.process) {
             return Err(
                 "register of a loop with a command and additional steps is not converted".into(),
-            );
-        }
-        if grouped && inh.hidden {
-            return Err(
-                "no_log of a loop that needs more than one step for an item is not converted"
-                    .into(),
             );
         }
         let mut notify = match node.get("notify") {
@@ -2622,7 +2756,10 @@ impl<'a> Play<'a> {
             let changes = process
                 && changed_when.is_none()
                 && own_changed.is_none()
-                && (!notify.is_empty() || register.is_some() && self.reads_changed());
+                && (!notify.is_empty()
+                    || register.as_ref().is_some_and(|name| {
+                        self.reads_changed() || self.project.publishes_any(name)
+                    }));
             let changed = changed_when
                 .clone()
                 .or(own_changed)
@@ -2771,9 +2908,17 @@ impl<'a> Play<'a> {
                 self.st.registered.insert(alias.clone(), task);
                 let mut binding = Binding::new(alias.clone(), Ty::Result(typed::Kind::Loop));
                 binding.fact = true;
+                // A skipped group has not succeeded, and a tolerated failure
+                // of an item does not make it fail.
+                if when.constant() != Some(true) || tolerated {
+                    binding.absent = Absent::Skipped("-1");
+                }
                 self.bind(name, binding);
                 if self.st.fed {
                     self.st.protected.insert(alias.clone());
+                }
+                if inh.hidden {
+                    self.st.private.insert(alias.clone());
                 }
             }
             items = vec![Item::Group(Group {
@@ -2957,6 +3102,12 @@ impl<'a> Play<'a> {
         }
         let mut out = Vec::new();
         let mut converted = Vec::new();
+        // Every run of the task gives these variables the same value.
+        let literals: HashSet<String> = entries
+            .iter()
+            .filter(|(_, v)| !has_template(v))
+            .map(|(k, _)| k.clone())
+            .collect();
         for (k, v) in &entries {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
@@ -2985,6 +3136,10 @@ impl<'a> Play<'a> {
             return Ok(Vec::new());
         }
         for (k, value, t) in converted {
+            // A value that is computed from a protected one stays inside too.
+            let mut words = Vec::new();
+            names_in(&t.code, &mut words);
+            let unshown = inh.hidden || words.iter().any(|w| self.st.unshown.contains(w));
             let set = matches!(self.lookup(&k), Some(Found::Bound(b)) if b.fact && !b.partly && !self.st.included.contains(&b.ident));
             let ident = self.fresh(&k, node.line, "variable");
             let absent = t.absent.clone();
@@ -2994,6 +3149,12 @@ impl<'a> Play<'a> {
                 ..Binding::fact(ident.clone(), t)
             };
             self.bind(&k, binding);
+            if unshown {
+                self.st.unshown.insert(ident.clone());
+            }
+            if when.constant() == Some(true) && literals.contains(&k) {
+                self.st.fixed_facts.insert(ident.clone());
+            }
             out.push((ident, value));
         }
         self.untagged(node.line, &out, selected, inh);
@@ -3172,7 +3333,14 @@ impl<'a> Play<'a> {
                 inner.tags.clear();
             }
             let gaps = self.st.gaps;
+            inner.rescued |= part == 0 && rescue.is_some();
+            let loses = std::mem::take(&mut self.st.loses);
             let items = self.tasks(list, part_end, &inner);
+            if part == 0 && rescue.is_some() && (self.st.loses || items.iter().any(loses_handlers))
+            {
+                self.note(node.line, "if a task fails in a role of the block, or before a flush_handlers of the block, the handlers that were notified there before do not run, and Ansible runs them at the end of the play: the end of the run lists them as pending".into());
+            }
+            self.st.loses |= loses;
             match part {
                 0 => {
                     group.steps = items;
@@ -3533,6 +3701,7 @@ impl<'a> Play<'a> {
         };
         self.st.scopes.push(HashMap::new());
         let hushed = self.hush(h, &inh);
+        let inside = std::mem::replace(&mut self.in_handler, true);
         let closing = std::mem::replace(&mut self.closing, handler.closing.clone());
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
@@ -3558,6 +3727,7 @@ impl<'a> Play<'a> {
         };
         self.hushed = hushed;
         self.closing = closing;
+        self.in_handler = inside;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {
@@ -4429,6 +4599,15 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
         Arg::Scalar { raw, .. } => names_in(raw, out),
         Arg::List(items) => items.iter().for_each(|i| condition_words(i, out)),
         Arg::Map(_) => {}
+    }
+}
+
+/// Whether a text in `a` is an expression.
+fn has_template(a: &Arg) -> bool {
+    match a {
+        Arg::Scalar { value, .. } => matches!(value, Scalar::Template(_)),
+        Arg::List(items) => items.iter().any(has_template),
+        Arg::Map(entries) => entries.iter().any(|(_, v)| has_template(v)),
     }
 }
 

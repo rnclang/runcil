@@ -1,0 +1,12 @@
+- copy:
+    dest: "{{ out }}/site-paint"
+    mode: "0600"
+    content: "collection {{ role_name }} {{ ansible_role_name }}"
+  notify: painted
+- template:
+    src: paint.j2
+    dest: "{{ out }}/site-template"
+    mode: "0600"
+- include_role: {name: helper}
+  vars: {caller: site}
+- include_role: {name: web.brush}

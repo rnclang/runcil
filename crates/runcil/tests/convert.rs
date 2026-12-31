@@ -3353,9 +3353,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 1,
         has: &[
             "roles/web/tasks/main.yml:1: not converted: who is the result of a step",
-            "a.yml:7: not converted: found is set inside the module web",
+            "exec \"ask $(web_result.output.found)\"",
         ],
-        lacks: &[],
+        lacks: &["found is set inside the module"],
     },
     Row {
         name: "a role with the name of an operation",
@@ -8617,12 +8617,12 @@ other: "{{ {} | combine({true: 'a'}) }}"
             ("roles/setter/tasks/main.yml", "- set_fact: {v: fact}\n"),
         ],
         paths: &["play.yml"],
-        status: 1,
+        status: 0,
         has: &[
-            "play.yml:5: not converted: v is set inside the module setter, which keeps its names",
-            "the role setter only sets variables",
+            "setter as setter_result",
+            "exec \"echo $(setter_result.output.v)\"",
         ],
-        lacks: &["has no tasks"],
+        lacks: &["has no tasks", "only sets variables"],
     },
     Row {
         name: "a second caller has a value for a default of a nested role",
@@ -8911,9 +8911,9 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "            file \"/a/$item\":\n                when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n                mode: 0o644\n",
             "@tags(conf)\nrunItems:\n    args:\n        go: go\n    notify: again\n",
             "a.yml:9: not converted: register of a loop with a command and additional steps is not converted",
-            "a.yml:12: not converted: no_log of a loop that needs more than one step for an item is not converted",
+            "        fs.stat \"/c/$item\" as found_2:\n            sensitive: true\n",
         ],
-        lacks: &[],
+        lacks: &["a.yml:12: not converted"],
     },
     Row {
         name: "attributes behind a link and the owner of a download",
@@ -16070,6 +16070,425 @@ fn a_preview_of_a_metadata_refresh_keeps_the_tasks_that_read_it() {
 }
 
 #[test]
+fn a_shared_role_is_converted_once_for_all_its_callers() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-layers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |path: String, text: String| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    // Each role depends on both roles of the next layer, so 256 paths lead
+    // to the last one.
+    for layer in 0..8 {
+        for side in ["a", "b"] {
+            let role = format!("roles/{side}{layer}");
+            let next = layer + 1;
+            if next < 8 {
+                put(
+                    format!("{role}/meta/main.yml"),
+                    format!("dependencies: [a{next}, b{next}]\n"),
+                );
+            }
+            put(
+                format!("{role}/tasks/main.yml"),
+                "- debug: {msg: x}\n".into(),
+            );
+        }
+    }
+    put("a.yml".into(), "- hosts: all\n  roles: [a0, b0]\n".into());
+    let (code, report) = runcil(
+        &dir,
+        &[
+            "convert",
+            "--project-root",
+            ".",
+            "--role-dir",
+            "roles",
+            "a.yml",
+            "-o",
+            "out",
+        ],
+    );
+    assert_eq!(code, 0, "{report}");
+    let files = tree(&dir.join("out"));
+    let scenarios = files.keys().filter(|name| name.ends_with(".rcl"));
+    assert_eq!(scenarios.count(), 17, "{:?}", files.keys());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_or_a_name_with_two_meanings_is_reported() {
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, i32, &'a str);
+    let play = |body: &str| format!("- hosts: all\n  gather_facts: false\n{body}");
+    let copies = "- copy: {src: x.txt, dest: /srv/x, mode: '0644'}\n";
+    let nested = play("  roles: [q]\n");
+    let both = play("  roles: [r, q]\n");
+    let defaults = play("  roles: [r, s, q]\n");
+    let account = play(
+        "  vars: {user: root}\n  tasks:\n    - getent: {database: passwd, key: '{{ user }}'}\n    - template: {src: a.j2, dest: /srv/a, mode: '0644'}\n",
+    );
+    let imports = format!(
+        "{}- import_playbook: sub/p.yml\n",
+        play("  tasks:\n    - command: a\n")
+    );
+    let below = play("  tasks:\n    - command: 'cat {{ playbook_dir }}/f'\n");
+    let shared = format!("{}- import_playbook: sub/p.yml\n", play("  roles: [r]\n"));
+    let shared_below = play("  roles: [../roles/r]\n");
+    let caller = "stands beside the tasks and in a role that calls this one";
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "caller",
+            vec![
+                ("a.yml", &nested),
+                ("roles/q/tasks/main.yml", "- include_role: {name: r}\n"),
+                ("roles/q/files/x.txt", "caller\n"),
+                ("roles/r/tasks/main.yml", copies),
+                ("roles/r/tasks/x.txt", "beside\n"),
+            ],
+            1,
+            caller,
+        ),
+        // The first call has no calling role, and the second one has.
+        (
+            "second-caller",
+            vec![
+                ("a.yml", &both),
+                ("roles/q/tasks/main.yml", "- include_role: {name: r}\n"),
+                ("roles/q/files/x.txt", "caller\n"),
+                ("roles/r/tasks/main.yml", copies),
+                ("roles/r/tasks/x.txt", "beside\n"),
+            ],
+            1,
+            caller,
+        ),
+        (
+            "defaults",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/templates/x.j2', dest: /srv/q, mode: '0644'}\n",
+                ),
+                ("templates/x.j2", "{{ bar | default('none') }}\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
+        (
+            "account",
+            vec![
+                ("a.yml", &account),
+                (
+                    "templates/a.j2",
+                    "{% for user in ['root', 'daemon'] %}\n{{ ansible_facts.getent_passwd[user][4] }}\n{% endfor %}\n",
+                ),
+            ],
+            1,
+            "here a name of the template has it",
+        ),
+        // A loop item gives a part of the name of the template.
+        (
+            "looped-template",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/templates/{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0644'}\n  loop: [x, y]\n",
+                ),
+                ("templates/x.j2", "{{ bar | default('none') }}\n"),
+                ("templates/y.j2", "y\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
+        // The same beside the playbook itself.
+        (
+            "looped-beside",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/t-{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0644'}\n  loop: [x, y]\n",
+                ),
+                ("t-x.j2", "{{ bar | default('none') }}\n"),
+                ("t-y.j2", "y\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
+        // A role of both plays has the directory of each of them.
+        (
+            "shared-role",
+            vec![
+                ("a.yml", &shared),
+                ("sub/p.yml", &shared_below),
+                (
+                    "roles/r/tasks/main.yml",
+                    "- debug: {msg: '{{ playbook_dir }}'}\n",
+                ),
+            ],
+            0,
+            "the absolute directory of the playbook, sub here, on the controller",
+        ),
+        // Each scenario of the export has its own parameter.
+        (
+            "imported",
+            vec![("a.yml", &imports), ("sub/p.yml", &below)],
+            0,
+            "the absolute directory of the playbook, sub here, on the controller",
+        ),
+    ];
+    for (name, files, status, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("two-meanings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let root = ["--project-root", "."];
+        let (code, report) = runcil(&dir, &["convert", root[0], root[1], "a.yml", "-o", "out"]);
+        assert_eq!(code, status, "{name}: {report}");
+        assert!(report.contains(why), "{name}: {report}");
+        // A direct run has one value of playbook_dir for all plays.
+        let args = ["check", "--os", "linux", root[0], root[1], "a.yml"];
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, 3, "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn loops_keep_their_failures_handlers_and_protected_lists() {
+    let handler = "  handlers:\n    - name: h\n      debug: {msg: h}\n";
+    let secret =
+        "    - command: ask\n      register: r\n      no_log: true\n      changed_when: false\n";
+    // The tasks, the exit code, and texts of the scenario and of the report.
+    type Case<'a> = (&'a str, String, i32, &'a [&'a str], &'a [&'a str]);
+    let cases: [Case<'_>; 20] = [
+        (
+            "tolerated",
+            "    - copy: {content: x, dest: '/srv/{{ item }}', mode: '0600', force: false}\n      loop: [a, b/c]\n      ignore_errors: true\n      register: r\n    - debug: {msg: x}\n      when: r is succeeded\n".into(),
+            0,
+            &["when: len([i for i in r.iterations when i.failed]) == 0"],
+            &["r.succeeded"],
+        ),
+        (
+            "protected",
+            format!("{secret}    - copy: {{content: '{{{{ item }}}}', dest: /srv/a, mode: '0600'}}\n      loop: '{{{{ r.stdout_lines }}}}'\n      no_log: true\n"),
+            0,
+            &["maxFailures: 1000000000"],
+            &["maxFailures: len("],
+        ),
+        (
+            "omitted",
+            format!("    - copy: {{content: x, dest: '/srv/{{{{ item }}}}', mode: '{{{{ m | default(omit) }}}}'}}\n      loop: [a, b]\n      notify: h\n{handler}"),
+            0,
+            &["    param m: int = 0", "        m: args.m", "mode: args.m"],
+            &[],
+        ),
+        (
+            "two-steps",
+            "    - mysql_user: {name: '{{ item.name }}', password: '{{ item.password }}', priv: 'app.*:ALL'}\n      loop: [{name: a, password: b}, {name: c, password: d}]\n      no_log: true\n".into(),
+            0,
+            &["maxFailures: 3", "sensitive: true"],
+            &[],
+        ),
+        (
+            "files",
+            format!("    - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [one, two]\n      ignore_errors: true\n      notify: h\n{handler}"),
+            1,
+            &["a file loop that notifies and whose failure does not end the play"],
+            &[],
+        ),
+        (
+            "files-rescue",
+            format!("    - block:\n        - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n          loop: [one, two]\n          notify: h\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            1,
+            &["a file loop that notifies and whose failure does not end the play"],
+            &[],
+        ),
+        // Without either, a failure ends the play, and no handler runs.
+        (
+            "files-plain",
+            format!("    - template: {{src: '{{{{ item }}}}.j2', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [one, two]\n      notify: h\n{handler}"),
+            0,
+            &["notify: h"],
+            &[],
+        ),
+        (
+            "rescued-role",
+            "    - block:\n        - include_role: {name: web}\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        // The block can fail after this role, and then its handler still runs.
+        (
+            "rescued-last",
+            "    - block:\n        - include_role: {name: last}\n        - command: b\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["deferHandlers: true"],
+            &["lists them as pending"],
+        ),
+        (
+            "rescued-flush",
+            format!("    - block:\n        - command: a\n          notify: h\n        - command: b\n        - meta: flush_handlers\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        (
+            "rescued-task",
+            format!("    - block:\n        - command: a\n          notify: h\n      rescue:\n        - debug: {{msg: x}}\n{handler}"),
+            0,
+            &["notify: h"],
+            &["lists them as pending"],
+        ),
+        // Names that an expression binds itself are no inputs.
+        (
+            "pairs",
+            format!("    - copy: {{content: '{{{{ item.1 }}}}', dest: '/srv/{{{{ item.0.n }}}}-{{{{ item.1 }}}}', mode: '0600'}}\n      with_subelements: ['{{{{ people }}}}', keys]\n      notify: h\n{handler}"),
+            0,
+            &["operation runItems:", "for "],
+            &[],
+        ),
+        (
+            "inline",
+            format!("    - copy: {{content: 'o:{{% for n in letters %}} -{{{{ n }}}}{{% endfor %}}', dest: '/srv/{{{{ item }}}}', mode: '0600'}}\n      loop: [a, b]\n      notify: h\n{handler}"),
+            0,
+            &["operation runItems:", "for n in letters"],
+            &[],
+        ),
+        (
+            "title",
+            "    - name: 'seed {{ item.pw }}'\n      copy: {content: '{{ item.pw }}', dest: '/srv/{{ item.n }}', mode: '0600', force: false}\n      loop: [{n: a, pw: b}, {n: c, pw: d}]\n      no_log: true\n    - name: 'one {{ item }}'\n      copy: {content: '{{ item }}', dest: /srv/one, mode: '0600'}\n      loop: [a, b]\n      no_log: true\n    - name: 'word {{ word }}'\n      copy: {content: '{{ item }}', dest: /srv/two, mode: '0600'}\n      loop: [a, b]\n      no_log: true\n".into(),
+            0,
+            &["group \"Loop at a.yml:5\"", "title: \"word $word\""],
+            &["seed ", "one "],
+        ),
+        (
+            "defined",
+            "    - copy: {content: x, dest: /srv/a, mode: '{{ m | default(omit) }}'}\n    - copy: {content: x, dest: /srv/b, mode: '0600'}\n      when: m is defined\n    - copy: {content: x, dest: /srv/c, mode: '0600'}\n      when: m is undefined\n".into(),
+            0,
+            &["when: args.m is present", "when: args.m is missing"],
+            &[],
+        ),
+        // The value of a parameter for omit is no value where nobody gives it.
+        (
+            "given",
+            "    - file: {path: /srv/d, state: directory, owner: '{{ own | default(omit) }}'}\n    - copy: {content: \"{{ own | default('usual') }}\", dest: /srv/e, mode: '0600'}\n    - template: {src: given.j2, dest: /srv/f, mode: '0600'}\n".into(),
+            0,
+            &["content: args.own ?? \"usual\"", "args.own ?? null"],
+            &[],
+        ),
+        (
+            "file-title",
+            "    - name: 'write {{ item.pw }}'\n      template: {src: '{{ item.s }}.j2', dest: '/srv/{{ item.s }}', mode: '0600'}\n      loop: [{s: one, pw: zebra1}, {s: two, pw: zebra2}]\n      no_log: true\n    - name: Fixed\n      template: {src: '{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0600'}\n      loop: [one, two]\n      no_log: true\n".into(),
+            0,
+            &["title: \"Fixed\""],
+            &["zebra"],
+        ),
+        // The scope of the flush runs what the role gives to it.
+        (
+            "rescued-given",
+            "    - block:\n        - include_role: {name: last}\n        - command: b\n        - meta: flush_handlers\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        (
+            "rescued-inner",
+            "    - block:\n        - include_role: {name: outer}\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        (
+            "text-around",
+            "    - template: {src: part.j2, dest: /srv/t, mode: '0600'}\n      vars: {vv: 'a-{{ word }}'}\n".into(),
+            0,
+            &["a-$word"],
+            &[],
+        ),
+    ];
+    for (name, tasks, status, has, lacks) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("loop-review-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {{word: wd, letters: [a, b], people: [{{n: x, keys: [k, l]}}]}}\n  tasks:\n{tasks}"
+        );
+        for (path, text) in [
+            ("a.yml", play.as_str()),
+            ("templates/one.j2", "one\n"),
+            ("templates/two.j2", "two\n"),
+            ("templates/part.j2", "{{ vv }}\n"),
+            (
+                "templates/given.j2",
+                "{% if own is defined %}{{ own }}{% endif %} {{ own | default('none') }}\n",
+            ),
+            (
+                "roles/outer/tasks/main.yml",
+                "- include_role: {name: last}\n- command: b\n- meta: flush_handlers\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: a\n  notify: own\n- command: b\n",
+            ),
+            ("roles/last/tasks/main.yml", "- command: a\n  notify: own\n"),
+            (
+                "roles/last/handlers/main.yml",
+                "- name: own\n  debug: {msg: x}\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: own\n  debug: {msg: x}\n",
+            ),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, status, "{name}: {report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).expect("the scenario");
+        let all = format!("{scenario}\n{report}");
+        for text in has {
+            assert!(all.contains(text), "{name}: {text}\n{all}");
+        }
+        for text in lacks {
+            assert!(!all.contains(text), "{name}: {text}\n{all}");
+        }
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            let expected = if status == 1 && entry == "a.yml" {
+                3
+            } else {
+                0
+            };
+            assert_eq!(code, expected, "{name} {entry}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_removal_keeps_its_literal_selectors() {
     for (i,(task,want)) in [
         ("apt: {name: 'atlas-*', state: absent}", "apt.remove [\"atlas-*\"]"),
@@ -16108,6 +16527,545 @@ fn apt_removal_keeps_its_literal_selectors() {
                 assert_eq!(code,0,"{entry}: {log}");
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
+    let sets = ("roles/a/tasks/main.yml", "- set_fact: {x: fromtask}\n");
+    let shows = "- debug: {msg: '{{ x }}'}\n";
+    let wins = "in Ansible the value of the task wins";
+    let later = "Ansible runs the handler later";
+    let again = "again: Ansible runs a role once";
+    let abc = "  roles: [a, b, c]\n";
+    let notifies = "- command: tool\n  notify: h\n";
+    let handler = "- name: h\n  debug: {msg: '{{ x }}'}\n";
+    type Files<'a> = Vec<(&'a str, &'a str)>;
+    let cases: Vec<(&str, &str, Files<'_>, Option<&str>)> = vec![
+        (
+            "include-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                ("roles/b/vars/more.yml", "x: included\n"),
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_vars: more.yml\n- debug: {msg: '{{ x }}'}\n",
+                ),
+            ],
+            Some(wins),
+        ),
+        (
+            "task-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- debug: {msg: '{{ x }}'}\n  vars: {x: own}\n",
+                ),
+            ],
+            Some(wins),
+        ),
+        (
+            "import-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- import_role: {name: c}\n  vars: {x: own}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(wins),
+        ),
+        // The variables of a dynamic include win over a fact.
+        (
+            "include-role-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n  vars: {x: own}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
+        (
+            "play-fact",
+            "  tasks:\n    - set_fact: {x: fromtask}\n    - include_role: {name: b}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- debug: {msg: '{{ x }}'}\n  vars: {x: own}\n",
+            )],
+            Some(wins),
+        ),
+        // Another name in vars does not matter.
+        (
+            "other-vars",
+            "  roles: [a, b]\n",
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- debug: {msg: '{{ x }} {{ y }}'}\n  vars: {y: own}\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            "handler",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-register",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- command: tool\n  register: x\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-flushed",
+            abc,
+            vec![
+                sets,
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: tool\n  notify: h\n- meta: flush_handlers\n",
+                ),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-own-name",
+            abc,
+            vec![
+                sets,
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  block:\n    - command: tool\n      register: own\n      changed_when: false\n    - debug: {msg: '{{ own.stdout }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {other: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "repeated-role",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {x: custom}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // A parameter of a role wins over a fact, also of a role inside it.
+        (
+            "nested-fact",
+            "  roles: [{role: b, x: param}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        // The role keeps the given value, and a role inside it does not.
+        (
+            "nested-fact-kept",
+            "  roles: [{role: b, x: param}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- set_fact: {x: usual}\n  when: x is not defined\n- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        (
+            "given-kept",
+            "  roles: [{role: b, x: param}]\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: usual}\n  when: x is not defined\n- debug: {msg: '{{ x }}'}\n",
+            )],
+            None,
+        ),
+        // The tasks of the file stand in the play, because one notifies.
+        (
+            "nested-fact-placed",
+            "  tasks:\n    - include_tasks: t.yml\n      vars: {x: param}\n  handlers:\n    - name: h\n      command: a\n",
+            vec![
+                (
+                    "t.yml",
+                    "- include_role: {name: c}\n- command: show {{ x }}\n  notify: h\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to the tasks of this file and also set in c"),
+        ),
+        (
+            "nested-fact-loop",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: x}\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: c}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: inner}\n"),
+            ],
+            Some("x is given to b and also set by a task inside it"),
+        ),
+        // The play sets the variable before the first run and after it.
+        (
+            "repeated-same-file",
+            "  tasks:\n    - set_fact: {x: early}\n    - import_role: {name: b}\n    - set_fact: {x: custom}\n    - import_role: {name: c}\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The second run is in a file of tasks.
+        (
+            "repeated-in-file",
+            "  roles: [b]\n  tasks:\n    - include_tasks: t.yml\n",
+            vec![
+                ("t.yml", "- include_role: {name: c}\n"),
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {x: custom}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        (
+            "repeated-value",
+            "  vars: {base: /p}\n  roles: [b, c]\n",
+            vec![
+                (
+                    "roles/a/tasks/main.yml",
+                    "- set_fact: {x: '{{ base }}/x'}\n",
+                ),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", "- set_fact: {base: /new}\n"),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The second run gives the same text, and nothing else sets it since.
+        (
+            "repeated-text",
+            "  roles: [d, b, c]\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: base}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- set_fact: {x: early}\n- debug: {msg: '{{ x }}'}\n",
+                ),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+                ("roles/c/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
+        (
+            "handler-variable",
+            "  vars: {x: play, text: 'm{{ x }}'}\n  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ text }}'}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "handler-parameter",
+            "  roles: [{role: b, x: given}, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-loop",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", notifies),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x }}'}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n",
+                ),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+            ],
+            None,
+        ),
+        (
+            "handler-twice",
+            "  roles: [{role: b, n: '1'}, {role: b, n: '2'}]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: 'tool {{ n }}'\n  register: x\n  notify: h\n",
+                ),
+                (
+                    "roles/b/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x.stdout }}'}\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            "protected-merge",
+            "  vars: {flag: true}\n  roles: [a, b]\n",
+            vec![
+                (
+                    "roles/a/tasks/main.yml",
+                    "- set_fact: {x: s3cret}\n  no_log: true\n- set_fact: {x: other}\n  when: not flag\n",
+                ),
+                (
+                    "roles/b/tasks/main.yml",
+                    "- command: \"true {{ x }}\"\n  no_log: true\n",
+                ),
+            ],
+            Some("this text can name a value that no_log hides"),
+        ),
+        (
+            "notified-loop",
+            "  roles: [a]\n  tasks:\n    - copy: {dest: '/srv/{{ item }}', content: '{{ x }}', mode: '0600'}\n      loop: [p, q]\n      notify: h\n  handlers:\n    - name: h\n      debug: {msg: h}\n",
+            vec![sets],
+            Some("cannot be passed to a loop that notifies"),
+        ),
+    ];
+    for (name, body, files, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("module-values-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let play = format!("- hosts: all\n  gather_facts: false\n{body}");
+        for (path, text) in files.into_iter().chain([("a.yml", play.as_str())]) {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn many_values_of_modules_need_few_attempts() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("module-names-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tasks: String = (0..300)
+        .map(|i| format!("- set_fact: {{x{i}: a}}\n"))
+        .collect();
+    let text: String = (0..300).map(|i| format!("{{{{ x{i} }}}} ")).collect();
+    for (path, text) in [
+        (
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  roles: [a, b]\n".to_owned(),
+        ),
+        ("roles/a/tasks/main.yml", tasks),
+        (
+            "roles/b/tasks/main.yml",
+            format!("- debug: {{msg: '{text}'}}\n"),
+        ),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let start = std::time::Instant::now();
+    let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    // This takes about a second. One attempt for each name took minutes.
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_module_publishes_only_what_another_file_reads() {
+    // Each row: the tasks of the role, the play behind the role, whether it
+    // converts, and lines that the module has to have.
+    let call = "    - include_role: {name: first}\n";
+    let command = "- command: tool\n  register: got\n  changed_when: false\n";
+    let size = "- set_fact: {size: '{{ got.stdout }}', other: x}\n";
+    let read = "    - debug: {msg: '{{ size }}'}\n";
+    let decision = "- debug: {msg: x}\n      when: got.changed\n";
+    let rows: [(String, String, bool, &[&str]); 16] = [
+        // Two names that give one identifier.
+        (
+            "- set_fact: {size: a, _size: b}\n".into(),
+            format!("{call}    - debug: {{msg: '{{{{ size }}}} {{{{ _size }}}}'}}\n"),
+            true,
+            &["    size: size_2", "    size_2: size"],
+        ),
+        // no_log holds for set_fact too.
+        (
+            "- set_fact: {size: a}\n  no_log: true\n".into(),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+        // A default must not hide a field that stays in the module.
+        (
+            command.into(),
+            format!(
+                "{call}    {decision}    - debug: {{msg: '{{{{ got.stdout | default(1) }}}}'}}\n"
+            ),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            command.into(),
+            format!("{call}    {decision}    - debug: {{msg: x}}\n      when: got.rc is defined\n"),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            command.into(),
+            format!("{call}    {decision}    - debug: {{msg: x}}\n      when: got is failed\n"),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            format!("{command}{size}"),
+            format!("{call}{read}"),
+            true,
+            &["outputs:", "    size: size"],
+        ),
+        (
+            command.into(),
+            format!("{call}    - debug: {{msg: x}}\n      when: got is changed\n"),
+            true,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            "- set_fact: {size: a}\n- set_fact: {size: '{{ size }}b'}\n".into(),
+            format!("{call}{read}"),
+            true,
+            &["    size: size_2"],
+        ),
+        (
+            "- set_fact: {size: only}\n".into(),
+            format!("{call}{read}"),
+            true,
+            &["    size: size"],
+        ),
+        // Nothing outside reads a value, so there is no output.
+        (format!("{command}{size}"), call.into(), true, &[]),
+        // The output of a program can hold anything.
+        (
+            command.into(),
+            format!("{call}    - debug: {{msg: '{{{{ got.stdout }}}}'}}\n"),
+            false,
+            &[],
+        ),
+        // The value is protected.
+        (
+            format!(
+                "{}{size}",
+                command.replace("  register", "  no_log: true\n  register")
+            ),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+        // The role does not always run, or not once.
+        (
+            format!("{command}{size}"),
+            format!("{call}      when: flag | bool\n{read}"),
+            false,
+            &[],
+        ),
+        (
+            format!("{command}{size}"),
+            format!("{call}      loop: [1, 2]\n{read}"),
+            false,
+            &[],
+        ),
+        (
+            format!("{command}{size}"),
+            format!("{call}      tags: [setup]\n{read}"),
+            false,
+            &[],
+        ),
+        // The role does not always set it.
+        (
+            "- set_fact: {size: a}\n  when: flag | bool\n".into(),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+    ];
+    for (i, (role, play, ok, lines)) in rows.iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("published-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("roles/first/tasks")).unwrap();
+        fs::write(dir.join("roles/first/tasks/main.yml"), role).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            format!("- hosts: all\n  gather_facts: false\n  tasks:\n{play}"),
+        )
+        .unwrap();
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(direct, if *ok { 0 } else { 3 }, "{i} {log}");
+        let (status, log) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{i} {log}");
+        let (exported, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(exported, 0, "{i} {log}");
+        let module = fs::read_to_string(dir.join("out/roles/first/first.rcl")).unwrap();
+        for line in *lines {
+            assert!(module.lines().any(|l| l == *line), "{i} {line}\n{module}");
+        }
+        assert_eq!(
+            module.contains("outputs:"),
+            !lines.is_empty(),
+            "{i} {module}"
+        );
+        assert!(!module.contains("    other: other"), "{i} {module}");
         fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -16448,6 +17406,395 @@ fn explicit_role_directories_follow_the_project_across_entries() {
             let (code, msg) = runcil(&dir, &args);
             assert!(matches!(code, 1..=3), "{command} {code} {msg}");
             assert!(!msg.contains("outside-project"), "{msg}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_role_of_a_collection_is_never_another_one_than_in_ansible() {
+    let site = "- hosts: all\n  roles: [ROLE]\n";
+    let shows = "- debug: {msg: '{{ role_name }}'}\n";
+    let calls = "- include_role: {name: h}\n";
+    let other = "are not in the same collection";
+    let without = "does not name it as one of its roles";
+    // The files beside those of all cases, the entry, and what is reported.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        // The collection of the playbook comes after that of the role.
+        (
+            "playbook",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                ("base/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", "- does_not_exist: {}\n".into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "module",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                (
+                    "base/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                ("own/plugins/action/stat.py", String::new()),
+            ],
+            "own/a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "routing",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                (
+                    "own/meta/runtime.yml",
+                    "plugin_routing:\n  modules:\n    stat: {redirect: fresh.base.stat}\n".into(),
+                ),
+            ],
+            "a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "x")),
+                (
+                    "roles/x/meta/main.yml",
+                    "collections: [fresh.base]\n".into(),
+                ),
+                ("roles/x/tasks/main.yml", calls.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some("the role x names the collection fresh.base in its metadata"),
+        ),
+        // These lists add no collection to the search.
+        (
+            "own-metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/meta/main.yml",
+                    "collections: [fresh.own, community.general, ansible.builtin]\n".into(),
+                ),
+                ("own/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            None,
+        ),
+        // No name of a collection can mean a directory with a dot.
+        (
+            "dotted",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "author.web")),
+                ("own/roles/author.web/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path-inside",
+            vec![
+                ("own/plays/a.yml", site.replace("ROLE", "../roles/h")),
+                ("own/roles/h/tasks/main.yml", "- debug: {msg: x}\n".into()),
+            ],
+            "own/plays/a.yml",
+            None,
+        ),
+        (
+            "import",
+            vec![
+                (
+                    "a.yml",
+                    format!(
+                        "- import_playbook: own/b.yml\n{}",
+                        site.replace("ROLE", "h")
+                    ),
+                ),
+                ("own/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some(other),
+        ),
+        (
+            "import-inside",
+            vec![
+                ("own/a.yml", "- import_playbook: more/b.yml\n".into()),
+                ("own/more/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path",
+            vec![
+                ("plays/a.yml", site.replace("ROLE", "../own/roles/h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "plays/a.yml",
+            Some(without),
+        ),
+    ];
+    for (name, files, entry, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("collection-names-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let own = (
+            "own/galaxy.yml",
+            "{namespace: fresh, name: own}\n".to_owned(),
+        );
+        let base = (
+            "base/galaxy.yml",
+            "{namespace: fresh, name: base}\n".to_owned(),
+        );
+        for (path, text) in files.into_iter().chain([own, base]) {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let options = [
+            "--project-root",
+            ".",
+            "--collection",
+            "own",
+            "--collection",
+            "base",
+        ];
+        let mut args = vec!["convert"];
+        args.extend(options);
+        args.extend([entry, "-o", "out"]);
+        let (code, report) = runcil(&dir, &args);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let mut args = vec!["check", "--os", "linux"];
+        args.extend(options);
+        args.push(entry);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        // YAML reads these words as other types.
+        for word in ["yes", "null", "Site", "1x", "''"] {
+            fs::write(
+                dir.join("own/galaxy.yml"),
+                format!("namespace: fresh\nname: {word}\n"),
+            )
+            .expect("write");
+            let (code, log) = runcil(&dir, &args);
+            assert_eq!(code, 2, "{word}: {log}");
+            assert!(log.contains("galaxy.yml needs name"), "{word}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_entry_role_reports_the_collections_in_its_metadata() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("own/galaxy.yml", "{namespace: fresh, name: own}\n"),
+        ("own/roles/h/tasks/main.yml", "- debug: {msg: right}\n"),
+        ("roles/h/tasks/main.yml", "- debug: {msg: wrong}\n"),
+        ("roles/p/tasks/main.yml", "- include_role: {name: h}\n"),
+        ("roles/p/meta/main.yml", "---\ncollections: [fresh.own]\n"),
+        ("main.rcl", "import \"./roles/p\" as p\n\np\n"),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let options = ["--project-root", ".", "--collection", "own"];
+    let mut args = vec!["convert"];
+    args.extend(options);
+    args.extend(["roles/p", "-o", "out"]);
+    let (code, report) = runcil(&dir, &args);
+    assert_eq!(code, 1, "{report}");
+    assert!(
+        report.contains("roles/p/meta/main.yml:2: not converted:"),
+        "{report}"
+    );
+    let mut args = vec!["check", "--os", "linux"];
+    args.extend(options);
+    args.push("main.rcl");
+    let (code, log) = runcil(&dir, &args);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("RCL2110"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_files_that_describe_a_collection_are_inputs() {
+    use std::os::unix::fs::symlink;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-inputs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: own}\n";
+    let routing = "plugin_routing: {modules: {stat: {redirect: a.b.c}}}\n";
+    put("own/galaxy.yml", galaxy);
+    put("own/meta/runtime.yml", routing);
+    put(
+        "own/a.yml",
+        "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: x}\n",
+    );
+    let options = ["--project-root", ".", "--collection", "own"];
+    // A plan never replaces them.
+    for (file, text) in [
+        ("own/galaxy.yml", galaxy),
+        ("own/meta/runtime.yml", routing),
+    ] {
+        let mut args = vec!["build"];
+        args.extend(options);
+        args.extend(["--emit", "plan", "-o", file, "own/a.yml"]);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, 2, "{file}: {log}");
+        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), text, "{log}");
+    }
+    let check = |more: &[&str]| {
+        let mut args = vec!["check"];
+        args.extend(options);
+        args.extend(more);
+        args.push("own/a.yml");
+        runcil(&dir, &args)
+    };
+    let (code, log) = check(&[]);
+    assert_eq!(code, 0, "{log}");
+    // The routing keeps the limits and the root of the project.
+    put("own/meta/runtime.yml", &"# long\n".repeat(200));
+    let (code, log) = check(&["--max-file-size", "1KiB"]);
+    assert_eq!(code, 2, "{log}");
+    assert!(log.contains("runtime.yml exceeds the file"), "{log}");
+    fs::rename(dir.join("own/meta"), dir.join("elsewhere")).unwrap();
+    symlink("../elsewhere", dir.join("own/meta")).unwrap();
+    let (code, log) = check(&[]);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn roles_with_a_shared_handler_keep_the_modules_of_their_collection() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [fresh.own.a, fresh.own.b]\n",
+    );
+    put("own/galaxy.yml", "{namespace: fresh, name: own}\n");
+    let task = "- copy: {content: x, dest: /srv/x, mode: '0600'}\n  notify: h\n";
+    put("own/roles/a/tasks/main.yml", task);
+    put(
+        "own/roles/a/handlers/main.yml",
+        "- name: h\n  command: echo ready\n",
+    );
+    put("own/roles/b/tasks/main.yml", task);
+    let convert = |out: &str| {
+        runcil(
+            &dir,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "--collection",
+                "own",
+                "site.yml",
+                "-o",
+                out,
+            ],
+        )
+    };
+    let (code, log) = convert("usual");
+    assert_eq!(code, 0, "{log}");
+    // The module of a task, and that of the handler.
+    for module in ["copy", "command"] {
+        let plugin = format!("own/plugins/action/{module}.py");
+        put(&plugin, "");
+        let (code, log) = convert(module);
+        assert_eq!(code, 1, "{module}: {log}");
+        let why = format!("the collection fresh.own has a module {module} of its own");
+        assert!(log.contains(&why), "{module}: {log}");
+        fs::remove_file(dir.join(plugin)).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_collection_never_selects_another_role() {
+    use std::os::unix::fs::symlink;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("collections-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: site}\n";
+    put("site.yml", "- hosts: all\n  roles: [fresh.site.paint]\n");
+    put(
+        "roles/fresh.site.paint/tasks/main.yml",
+        "- debug: {msg: wrong}\n",
+    );
+    put("own/galaxy.yml", galaxy);
+    put("own/roles/real/tasks/main.yml", "- debug: {msg: right}\n");
+    put("linked/other.yml", galaxy);
+    symlink("real", dir.join("own/roles/paint")).unwrap();
+    symlink("other.yml", dir.join("linked/galaxy.yml")).unwrap();
+    symlink("own", dir.join("alias")).unwrap();
+    // The link to the role is an error at the call, and the search ends there.
+    let options = ["--project-root", ".", "--collection"];
+    let run = |command: &str, collection: &str| {
+        let mut args = vec![command];
+        args.extend(options);
+        args.extend([collection, "site.yml"]);
+        if command == "convert" {
+            args.extend(["-o", "out"]);
+        }
+        runcil(&dir, &args)
+    };
+    let (code, log) = run("check", "own");
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    let (code, log) = run("convert", "own");
+    assert_eq!(code, 1, "{log}");
+    fs::remove_dir_all(dir.join("out")).unwrap();
+    // A link to the directory or to galaxy.yml is an error of the command.
+    for collection in ["alias", "linked", "missing", "../own", "roles"] {
+        for command in ["check", "convert"] {
+            let (code, log) = run(command, collection);
+            assert_eq!(code, 2, "{command} {collection}: {log}");
+            assert!(
+                log.contains("--collection"),
+                "{command} {collection}: {log}"
+            );
+            assert!(!dir.join("out").exists());
         }
     }
     fs::remove_dir_all(dir).unwrap();

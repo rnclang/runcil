@@ -27,9 +27,12 @@ program, connects to no machine and needs neither Ansible nor Python. It
 writes below the output directory and replaces no file there.
 
 When a path refers to `playbook_dir`, pass the absolute directory of the
-entry playbook on the controller. For example, for `deploy/site.yml`, use
+playbook on the controller. For example, for `deploy/site.yml`, use
 `runcil run out/site.rcl --playbook-dir "$PWD/deploy"`. Roles use that same
-directory. The path stays out of the generated files, so a different checkout
+directory. A playbook that another one imports has its own directory in
+Ansible, and `convert` writes a scenario of its own for it. A direct run has
+one value for all plays, so there `playbook_dir` of an imported playbook in
+another directory is reported. The path stays out of the generated files, so a different checkout
 can supply its own location. This parameter supplies text to a step. File
 lookups and imports still need paths the converter can resolve at conversion.
 
@@ -83,7 +86,7 @@ Nothing of the result stays then, so the command can run again.
 | `with_dict: "{{ labels }}"` | A loop over `labels` with `dict2items`. Each item has `key` and `value`. With `when: labels is defined`, both forms use an empty map if `labels` is missing. Other conditions still apply to each pair. A fixed record keeps the order of its fields. A map gives the keys in sorted order and the report says so. A literal YAML mapping, a list of mappings or text around the expression still needs a manual step. A task with two loop keywords is reported. |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
-| `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop runs in a local operation. Its caller notifies the handlers once when at least one item changed and no item failed, even with `ignore_errors`. A skipped item has no effect. The caller passes ordinary inputs and the play's `HostFacts` in `args` and binds explicit secrets separately in `using`. For a single-step loop, `no_log` covers the operation call and each item. The converter reports combinations that need a previous task result, a computed secret, `register` or `failed_when: false`. |
+| `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop runs in a local operation. Its caller notifies the handlers once when at least one item changed and no item failed, even with `ignore_errors`. A skipped item has no effect. The caller passes ordinary inputs and the play's `HostFacts` in `args` and binds explicit secrets separately in `using`. `no_log` covers the operation call and each item. The converter reports combinations that need a previous task result, a computed secret, the package manager, `register` or `failed_when: false`. A loop over the source files of `template` or `copy` becomes a step for each file, so with `ignore_errors` or in a block with `rescue` it is reported if it notifies |
 | `become: true` | the session `sudo` before every step on the host |
 | `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. With `become: true` a task can also name a text parameter with a default using `become_user: "{{ account }}"`. The session reads that parameter at invocation. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
 | `ignore_errors` | `policy: allowFail` with a Boolean input or expression, including `"{{ ansible_check_mode }}"`. A task inherits a block or play condition and can override it with `false`. Its own variables apply when the step tests the condition. A failure still counts as failed for `register`. A condition on a loop must apply to the whole list. A group tolerates failures at the item boundary, so a failed precondition stops the current item. The converter reports a condition that depends on the item, a policy on `set_fact` or one that could let a task bypass a required step. |
@@ -95,14 +98,14 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
-| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
+| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A file with this name below `vars/` beside that playbook comes first, as in Ansible. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
-| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
+| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
-| `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible |
+| `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible. If a role in the block fails after one of its tasks has notified a handler of the role, this handler does not run, and Ansible runs it at the end of the play. The same holds for a task before `flush_handlers` in the block. A note says so where it can happen, and the run lists such a handler as pending |
 | `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. The roles are one section with `tasks`. See "Handlers", and "Order" for the handlers of roles |
 
 A variable that the playbook does not define, such as one of the inventory,
@@ -814,6 +817,33 @@ playbook. The first matching directory wins, even if the role has an error.
 To include the project's top-level `roles/`, give `--role-dir roles` at
 the desired position. The exported files need no search option.
 
+A playbook can name a role by its collection, such as `fresh.site.paint`. If
+the collection is in the project, give its directory with `--collection`. For
+a project that is a collection itself, this is `--collection .`:
+
+```sh
+runcil check --project-root . --collection . playbooks/site.yml
+runcil convert --project-root . --collection . --collection vendor/base playbooks/site.yml -o out
+```
+
+The file `galaxy.yml` in the directory says the namespace and the name. The
+role is then `roles/paint` of this directory. A short name is looked up in the
+collection of the calling role first, then in the one that holds the playbook,
+and then in `roles/` beside the playbook, as in Ansible. These cases are
+reported, because Ansible searches in another way there: a role whose metadata
+names another given collection in `collections`, a role of a collection that a
+playbook outside of it finds by a relative path or by `--role-dir`, and an
+import of a playbook that is not in the same collection. A role whose
+directory has a dot in its name, such as `roles/author.nginx`, belongs to no
+collection, because a dot separates directories in the name of a role there. A name with a hyphen is
+no full name there, and Ansible does not find such a role either. A module of
+the collection is not converted. If it has the short name of another module,
+such as `stat`, or if `meta/runtime.yml` sends this name elsewhere, a task with
+the name is reported.
+
+The tool looks for no other collection, reads no `ansible.cfg` and downloads
+nothing. A project without the option converts as before.
+
 A literal path that starts with `../` uses the same nearby directories
 in order. For example, `../roles/web` from `playbooks/site.yml` can select
 `playbooks/roles/web` first and then `roles/web` in the project. Give
@@ -852,7 +882,7 @@ and the default does not have. A key that a mapping does not have is no value:
 because Ansible shares the names of a role with the whole play:
 
 - a task reads a variable that a role set, with `register`, `set_fact` or its
-  `vars/main.yml`;
+  `vars/main.yml`, unless the module can publish it, as described below;
 - a role reads the result of a task of the play;
 - a task of the play reads the default of a role, and the play does not define
   the variable. After the role, a default that the scenario took over is a
@@ -873,6 +903,41 @@ because Ansible shares the names of a role with the whole play:
 - a task notifies a topic or a name, and a handler of another role or of the
   play has it too. Ansible runs all of these handlers, and a module knows its
   own. For a shared topic, keep a single queue in the scope of the play.
+
+**A module publishes what a later file reads.** If a role or a file of tasks
+sets a variable and something behind it reads the variable, the module gets an
+entry in `outputs`, and the caller reads it from the result of the call. A
+module that comes later gets it as an argument. Names that nothing outside
+reads stay in the module. This holds for:
+
+- a value of `set_fact` that is a text, a number, a Boolean or a list of these,
+  and that the module sets in every run;
+- the field `changed` of a registered result, also as `is changed`. The output
+  of a program stays in the module;
+- a value from a role that the module itself runs.
+
+The call must run once in every run, so it has no `when`, `loop` or tags, and
+no task of the module has tags. A value under `no_log`, a value computed from
+one, and a value from a secret stay in the module. Everything else is reported
+as above.
+
+A module gets a value when it is called, and Ansible looks a variable up when a
+task reads it. So these places are reported:
+
+- A task sets a variable, and a later role gives it another value in
+  `vars/main.yml`, with `include_vars`, or in the `vars` of a task, a block, an
+  import or a dependency. In Ansible the value of the task wins there. The
+  `vars` of `include_role` and `include_tasks` and the parameters of a role win
+  over the task, as they do in the scenario.
+- A role gets a variable as a parameter, from the `vars` of its include or as
+  the name of a loop, and a role inside it sets this variable. The same holds
+  for the `vars` of `include_tasks`.
+- A handler of a role reads a variable, directly or through another one, that a
+  later task or role sets before the handler runs. A second call of the same
+  role only gets a note.
+- A role runs a second time as a dependency, which Ansible leaves out, and sets
+  a variable that another file has set in between, or something reads a result
+  or a computed value of it.
 
 Two adjacent, plain entries in `roles` can share a named action when each
 role flushes its handlers and leaves none pending. The second role can

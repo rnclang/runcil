@@ -6,7 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::become_user::Ask;
-use crate::play::{Found, Play};
+use crate::flush::Waiting;
+use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Module, Project, Take};
 use crate::source::{self, File, Item, Param, Prop, Step, TypeField, Value};
 use crate::typed::{Absent, Field, Ty};
@@ -94,15 +95,42 @@ pub(crate) struct Changes {
     /// include or a role: its `vars`, and the name of a loop. Each has the
     /// words of what is inside.
     pub inside: HashMap<String, HashSet<String>>,
+    /// Those that the `vars` of a task, a block, an import or a dependency
+    /// give. In Ansible the value of `set_fact` and `register` wins over
+    /// them, but not over the `vars` of `include_role` and `include_tasks`.
+    pub weak: HashSet<String>,
+    pub setters: Setters,
 }
+
+/// The files whose tasks set each variable.
+pub(crate) type Setters = HashMap<String, BTreeSet<String>>;
+
+fn add_setters(all: &mut Setters, other: &Setters) {
+    for (name, files) in other {
+        let all = all.entry(name.clone()).or_default();
+        all.extend(files.iter().cloned());
+    }
+}
+
+/// What the tasks around the first run of a role set.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Around {
+    pub before: Setters,
+    pub since: Setters,
+}
+
+/// The roles that ran, by their directories.
+pub(crate) type Runs = HashMap<PathBuf, Around>;
 
 impl Changes {
     pub(crate) fn add(&mut self, other: &Changes) {
         self.facts.add(&other.facts);
         self.vars.extend(other.vars.iter().cloned());
+        self.weak.extend(other.weak.iter().cloned());
         for (name, words) in &other.inside {
             self.hides(name, words);
         }
+        add_setters(&mut self.setters, &other.setters);
     }
 
     /// Notes that `name` has another value for a part with these words.
@@ -113,6 +141,11 @@ impl Changes {
 
     fn everywhere(&self, name: &str) -> bool {
         self.facts.reaches(name, false) || self.vars.contains(name)
+    }
+
+    /// Whether `name` gets a value here that a fact of the caller replaces.
+    fn yields(&self, name: &str) -> bool {
+        self.facts.included.contains(name) || self.vars.contains(name) || self.weak.contains(name)
     }
 
     /// Whether some task has another value of `name`.
@@ -133,11 +166,91 @@ impl Changes {
 pub(crate) type Early = HashMap<String, bool>;
 
 impl Play<'_> {
+    /// Notes that tasks set variables after the roles that ran before them.
+    pub(crate) fn sets_since(&mut self, setters: &Setters) {
+        for around in self.runs.values_mut() {
+            add_setters(&mut around.since, setters);
+        }
+    }
+
+    /// Notes that the roles `dirs` ran in `module`. `earlier` has what was set
+    /// before it. Only the first run of a role counts.
+    pub(crate) fn first_runs<'d>(
+        &mut self,
+        dirs: impl Iterator<Item = &'d PathBuf>,
+        module: &Module,
+        earlier: &Setters,
+    ) {
+        for dir in dirs {
+            self.runs.entry(dir.clone()).or_insert_with(|| {
+                let mut around = module.runs.get(dir).cloned().unwrap_or_default();
+                add_setters(&mut around.before, earlier);
+                around
+            });
+        }
+    }
+
     /// Notes that something reads `name` here, and with it the variables in
     /// its value.
     pub(crate) fn read_early(&mut self, name: &str) {
         for name in self.reached(vec![name.to_owned()]) {
             self.read_before(&name, false);
+            self.read_late(name);
+        }
+    }
+
+    /// Notes a read in a handler. Ansible evaluates it when the handler runs,
+    /// after the tasks that follow. What the handler sets itself is no such
+    /// value.
+    pub(crate) fn read_late(&mut self, name: String) {
+        let item = self.st.item.as_ref().is_some_and(|(n, _)| *n == name);
+        let own = item || self.st.scopes.last().is_some_and(|s| s.contains_key(&name));
+        if self.in_handler && !own {
+            self.late.insert(name);
+        }
+    }
+
+    /// The error for a task or a module that sets one of `names` while the
+    /// handlers of a role wait that read it. The module of the role has the
+    /// value of the time when it was invoked. `module` is the one that sets
+    /// them.
+    pub(crate) fn not_awaited<'n>(
+        &self,
+        mut names: impl Iterator<Item = &'n String>,
+        module: Option<&Path>,
+    ) -> Result<(), Reason> {
+        let waits = |name: &&String| {
+            let mut waiting = self.st.notified.iter().filter_map(Waiting::late);
+            waiting.any(|late| Some(late.module.as_path()) != module && late.names.contains(*name))
+        };
+        match names.find(waits) {
+            Some(name) => Err(format!(
+                "a handler of a role before it reads {name}, and Ansible runs the handler later, with the value from here: give one of the variables {name} another name, or run the handler before with flush_handlers"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// An error if a task before `module` set a variable that the module, or
+    /// one inside it, gives another value in `vars` or with `include_vars`.
+    /// There the value of the task wins in Ansible, and a module cannot tell
+    /// that its parameter is one. `before` has what the modules and the plays
+    /// before it set.
+    pub(crate) fn overrules(&self, module: &Module, before: &Facts) -> Result<(), Reason> {
+        let fact = |name: &str| match self.lookup(name) {
+            Some(Found::Bound(b)) => b.fact && !self.st.included.contains(&b.ident),
+            Some(Found::Hidden(_)) => before.reaches(name, true),
+            _ => false,
+        };
+        let mut names: Vec<&String> = module.early.keys().collect();
+        names.sort();
+        let lost = |name: &&String| module.changes.yields(name) && fact(name);
+        match names.into_iter().find(lost) {
+            Some(name) => Err(format!(
+                "a task before {} sets {name}, and {name} has another value in vars or include_vars there: in Ansible the value of the task wins. Give one of them another name",
+                module.name
+            )),
+            None => Ok(()),
         }
     }
 
@@ -287,6 +400,10 @@ impl Reading<'_> {
         if self.open.contains(&real) {
             return Ok(Err(format!("the playbook {name} imports itself")));
         }
+        let dir = from.parent().unwrap_or(Path::new(""));
+        if let Some(reason) = crate::other_collection(dir, &path, name) {
+            return Ok(Err(reason));
+        }
         let entry = &self.open[0];
         if real.parent() != entry.parent() && (has_variables(&real) || has_variables(entry)) {
             return Ok(Err(format!(
@@ -324,6 +441,7 @@ pub(crate) fn join(
     };
     reading.read(path, text, None)?;
     let Reading { books, plays, .. } = reading;
+    project.enters(path.parent().unwrap_or(Path::new("")));
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let name = PathBuf::from(format!("{stem}.rcl"));
     let mut out = Joined::default();
