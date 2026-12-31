@@ -828,7 +828,7 @@ impl<'a> Play<'a> {
             closing: Vec::new(),
             texts: false,
             // Named dependencies can differ between calling playbooks.
-            scoped_source: crate::disk::explicit_roles(),
+            scoped_source: crate::disk::roles_by_caller(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -1804,6 +1804,7 @@ impl<'a> Play<'a> {
         if let (Some((first, _)), Some((second, _))) = (binding, loops.next()) {
             return Err(format!("the task has two loops, {first} and {second}"));
         }
+        self.not_hidden(module)?;
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let outer = inh;
         let mut inh = inh.clone();

@@ -16658,6 +16658,395 @@ fn explicit_role_directories_follow_the_project_across_entries() {
 }
 
 #[test]
+fn a_role_of_a_collection_is_never_another_one_than_in_ansible() {
+    let site = "- hosts: all\n  roles: [ROLE]\n";
+    let shows = "- debug: {msg: '{{ role_name }}'}\n";
+    let calls = "- include_role: {name: h}\n";
+    let other = "are not in the same collection";
+    let without = "does not name it as one of its roles";
+    // The files beside those of all cases, the entry, and what is reported.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        // The collection of the playbook comes after that of the role.
+        (
+            "playbook",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                ("base/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", "- does_not_exist: {}\n".into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "module",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "fresh.base.x")),
+                (
+                    "base/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                ("own/plugins/action/stat.py", String::new()),
+            ],
+            "own/a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "routing",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/tasks/main.yml",
+                    "- stat: {path: /srv}\n".into(),
+                ),
+                (
+                    "own/meta/runtime.yml",
+                    "plugin_routing:\n  modules:\n    stat: {redirect: fresh.base.stat}\n".into(),
+                ),
+            ],
+            "a.yml",
+            Some("the collection fresh.own has a module stat of its own"),
+        ),
+        (
+            "metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "x")),
+                (
+                    "roles/x/meta/main.yml",
+                    "collections: [fresh.base]\n".into(),
+                ),
+                ("roles/x/tasks/main.yml", calls.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some("the role x names the collection fresh.base in its metadata"),
+        ),
+        // These lists add no collection to the search.
+        (
+            "own-metadata",
+            vec![
+                ("a.yml", site.replace("ROLE", "fresh.own.x")),
+                (
+                    "own/roles/x/meta/main.yml",
+                    "collections: [fresh.own, community.general, ansible.builtin]\n".into(),
+                ),
+                ("own/roles/x/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            None,
+        ),
+        // No name of a collection can mean a directory with a dot.
+        (
+            "dotted",
+            vec![
+                ("own/a.yml", site.replace("ROLE", "author.web")),
+                ("own/roles/author.web/tasks/main.yml", calls.into()),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path-inside",
+            vec![
+                ("own/plays/a.yml", site.replace("ROLE", "../roles/h")),
+                ("own/roles/h/tasks/main.yml", "- debug: {msg: x}\n".into()),
+            ],
+            "own/plays/a.yml",
+            None,
+        ),
+        (
+            "import",
+            vec![
+                (
+                    "a.yml",
+                    format!(
+                        "- import_playbook: own/b.yml\n{}",
+                        site.replace("ROLE", "h")
+                    ),
+                ),
+                ("own/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+                ("roles/h/tasks/main.yml", shows.into()),
+            ],
+            "a.yml",
+            Some(other),
+        ),
+        (
+            "import-inside",
+            vec![
+                ("own/a.yml", "- import_playbook: more/b.yml\n".into()),
+                ("own/more/b.yml", site.replace("ROLE", "h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "own/a.yml",
+            None,
+        ),
+        (
+            "path",
+            vec![
+                ("plays/a.yml", site.replace("ROLE", "../own/roles/h")),
+                ("own/roles/h/tasks/main.yml", shows.into()),
+            ],
+            "plays/a.yml",
+            Some(without),
+        ),
+    ];
+    for (name, files, entry, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("collection-names-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let own = (
+            "own/galaxy.yml",
+            "{namespace: fresh, name: own}\n".to_owned(),
+        );
+        let base = (
+            "base/galaxy.yml",
+            "{namespace: fresh, name: base}\n".to_owned(),
+        );
+        for (path, text) in files.into_iter().chain([own, base]) {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let options = [
+            "--project-root",
+            ".",
+            "--collection",
+            "own",
+            "--collection",
+            "base",
+        ];
+        let mut args = vec!["convert"];
+        args.extend(options);
+        args.extend([entry, "-o", "out"]);
+        let (code, report) = runcil(&dir, &args);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        if let Some(why) = why {
+            assert!(report.contains(why), "{name}: {report}");
+        }
+        let mut args = vec!["check", "--os", "linux"];
+        args.extend(options);
+        args.push(entry);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+        // YAML reads these words as other types.
+        for word in ["yes", "null", "Site", "1x", "''"] {
+            fs::write(
+                dir.join("own/galaxy.yml"),
+                format!("namespace: fresh\nname: {word}\n"),
+            )
+            .expect("write");
+            let (code, log) = runcil(&dir, &args);
+            assert_eq!(code, 2, "{word}: {log}");
+            assert!(log.contains("galaxy.yml needs name"), "{word}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_entry_role_reports_the_collections_in_its_metadata() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("own/galaxy.yml", "{namespace: fresh, name: own}\n"),
+        ("own/roles/h/tasks/main.yml", "- debug: {msg: right}\n"),
+        ("roles/h/tasks/main.yml", "- debug: {msg: wrong}\n"),
+        ("roles/p/tasks/main.yml", "- include_role: {name: h}\n"),
+        ("roles/p/meta/main.yml", "---\ncollections: [fresh.own]\n"),
+        ("main.rcl", "import \"./roles/p\" as p\n\np\n"),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    let options = ["--project-root", ".", "--collection", "own"];
+    let mut args = vec!["convert"];
+    args.extend(options);
+    args.extend(["roles/p", "-o", "out"]);
+    let (code, report) = runcil(&dir, &args);
+    assert_eq!(code, 1, "{report}");
+    assert!(
+        report.contains("roles/p/meta/main.yml:2: not converted:"),
+        "{report}"
+    );
+    let mut args = vec!["check", "--os", "linux"];
+    args.extend(options);
+    args.push("main.rcl");
+    let (code, log) = runcil(&dir, &args);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("RCL2110"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_files_that_describe_a_collection_are_inputs() {
+    use std::os::unix::fs::symlink;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-inputs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: own}\n";
+    let routing = "plugin_routing: {modules: {stat: {redirect: a.b.c}}}\n";
+    put("own/galaxy.yml", galaxy);
+    put("own/meta/runtime.yml", routing);
+    put(
+        "own/a.yml",
+        "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: x}\n",
+    );
+    let options = ["--project-root", ".", "--collection", "own"];
+    // A plan never replaces them.
+    for (file, text) in [
+        ("own/galaxy.yml", galaxy),
+        ("own/meta/runtime.yml", routing),
+    ] {
+        let mut args = vec!["build"];
+        args.extend(options);
+        args.extend(["--emit", "plan", "-o", file, "own/a.yml"]);
+        let (code, log) = runcil(&dir, &args);
+        assert_eq!(code, 2, "{file}: {log}");
+        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), text, "{log}");
+    }
+    let check = |more: &[&str]| {
+        let mut args = vec!["check"];
+        args.extend(options);
+        args.extend(more);
+        args.push("own/a.yml");
+        runcil(&dir, &args)
+    };
+    let (code, log) = check(&[]);
+    assert_eq!(code, 0, "{log}");
+    // The routing keeps the limits and the root of the project.
+    put("own/meta/runtime.yml", &"# long\n".repeat(200));
+    let (code, log) = check(&["--max-file-size", "1KiB"]);
+    assert_eq!(code, 2, "{log}");
+    assert!(log.contains("runtime.yml exceeds the file"), "{log}");
+    fs::rename(dir.join("own/meta"), dir.join("elsewhere")).unwrap();
+    symlink("../elsewhere", dir.join("own/meta")).unwrap();
+    let (code, log) = check(&[]);
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn roles_with_a_shared_handler_keep_the_modules_of_their_collection() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("collection-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [fresh.own.a, fresh.own.b]\n",
+    );
+    put("own/galaxy.yml", "{namespace: fresh, name: own}\n");
+    let task = "- copy: {content: x, dest: /srv/x, mode: '0600'}\n  notify: h\n";
+    put("own/roles/a/tasks/main.yml", task);
+    put(
+        "own/roles/a/handlers/main.yml",
+        "- name: h\n  command: echo ready\n",
+    );
+    put("own/roles/b/tasks/main.yml", task);
+    let convert = |out: &str| {
+        runcil(
+            &dir,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "--collection",
+                "own",
+                "site.yml",
+                "-o",
+                out,
+            ],
+        )
+    };
+    let (code, log) = convert("usual");
+    assert_eq!(code, 0, "{log}");
+    // The module of a task, and that of the handler.
+    for module in ["copy", "command"] {
+        let plugin = format!("own/plugins/action/{module}.py");
+        put(&plugin, "");
+        let (code, log) = convert(module);
+        assert_eq!(code, 1, "{module}: {log}");
+        let why = format!("the collection fresh.own has a module {module} of its own");
+        assert!(log.contains(&why), "{module}: {log}");
+        fs::remove_file(dir.join(plugin)).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_collection_never_selects_another_role() {
+    use std::os::unix::fs::symlink;
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("collections-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let galaxy = "{namespace: fresh, name: site}\n";
+    put("site.yml", "- hosts: all\n  roles: [fresh.site.paint]\n");
+    put(
+        "roles/fresh.site.paint/tasks/main.yml",
+        "- debug: {msg: wrong}\n",
+    );
+    put("own/galaxy.yml", galaxy);
+    put("own/roles/real/tasks/main.yml", "- debug: {msg: right}\n");
+    put("linked/other.yml", galaxy);
+    symlink("real", dir.join("own/roles/paint")).unwrap();
+    symlink("other.yml", dir.join("linked/galaxy.yml")).unwrap();
+    symlink("own", dir.join("alias")).unwrap();
+    // The link to the role is an error at the call, and the search ends there.
+    let options = ["--project-root", ".", "--collection"];
+    let run = |command: &str, collection: &str| {
+        let mut args = vec![command];
+        args.extend(options);
+        args.extend([collection, "site.yml"]);
+        if command == "convert" {
+            args.extend(["-o", "out"]);
+        }
+        runcil(&dir, &args)
+    };
+    let (code, log) = run("check", "own");
+    assert_eq!(code, 3, "{log}");
+    assert!(log.contains("without symbolic links"), "{log}");
+    let (code, log) = run("convert", "own");
+    assert_eq!(code, 1, "{log}");
+    fs::remove_dir_all(dir.join("out")).unwrap();
+    // A link to the directory or to galaxy.yml is an error of the command.
+    for collection in ["alias", "linked", "missing", "../own", "roles"] {
+        for command in ["check", "convert"] {
+            let (code, log) = run(command, collection);
+            assert_eq!(code, 2, "{command} {collection}: {log}");
+            assert!(
+                log.contains("--collection"),
+                "{command} {collection}: {log}"
+            );
+            assert!(!dir.join("out").exists());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("convert-indices-shadow-{}", std::process::id()));
