@@ -77,6 +77,7 @@ Nothing of the result stays then, so the command can run again.
 |---|---|
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
+| `run_once` | Literal `false` keeps the per-host behavior. Literal `true` requires a play naming exactly one of `localhost`, `127.0.0.1` or `::1`. Run that exported play once without an inventory. A local connection alone can still select several hosts. A check on the first host can give a different answer on the second, so the same restrictions apply to assertions and imports. |
 | `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A loop ends at the first item that fails, and in Ansible the other items run before the task fails. A note says so once; `maxFailures` lets more items run. A task that needs several steps for an item, such as `state: touch`, becomes a `group` with `each`; there `register` and `no_log` are reported |
 | `with_dict: "{{ labels }}"` | A loop over `labels` with `dict2items`. Each item has `key` and `value`. With `when: labels is defined`, both forms use an empty map if `labels` is missing. Other conditions still apply to each pair. A fixed record keeps the order of its fields. A map gives the keys in sorted order and the report says so. A literal YAML mapping, a list of mappings or text around the expression still needs a manual step. A task with two loop keywords is reported. |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
@@ -112,8 +113,8 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list` and `with_dict`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
-| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
+| In part, as the table above says | `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list` and `with_dict`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
 
@@ -260,7 +261,7 @@ case where the converter first makes a separate task for each file.
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
-| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
+| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
@@ -284,6 +285,9 @@ case where the converter first makes a separate task for each file.
 | `sysctl` | `sysctl.value` of `std/sysctl` | `name`, `value`, `sysctl_file` as `path` (`/etc/sysctl.conf` without it), `state`, `reload` and `sysctl_set` as `apply`. The step gives the kernel this one value if it has another one, and only that and a change of the file count as a change. Ansible loads the whole file after each change of it, also for the other keys in it. The other lines of the file stay as they are, and Ansible removes the spaces around their `=`. `ignoreerrors` is reported |
 | `ini_file` | `ini.option` or `ini.section` of `std/ini` | `path`, `section`, `option` as `name`, `value`, `allow_no_value`, `no_extra_spaces` as `separator: "="`, `state`, `create` (the directory must exist, and Ansible makes it), `owner`, `group`, `mode`. Without `option` the step is `ini.section`. A line that has the value stays as it is, also with other spaces around its `=`. A new option gets a line of its own, and Ansible writes it over a line such as `;name = value`. The step fails if the file has the section twice, or the section has the option twice. `values`, `exclusive: no`, `section_has_values` and `backup` are reported |
 | `git` | `git.checkout` of `std/git` | `repo`, `dest` as `to`, `version` as `ref`, `update`, `force`, `depth`, `recursive` as `submodules`, `key_file` as `identityFile`, `accept_newhostkey` as `acceptNewHostKey`. `accept_hostkey` becomes the same, with a note: a key that has changed is not accepted. An update leaves `HEAD` detached, and Ansible leaves it on the branch. The other options, `clone: no` and a `version` that starts with `refs/` are reported |
+| `community.crypto.openssl_privatekey` | `tls.privateKey` of `std/tls` | `path`, `owner`, `group` and an explicit `mode` of 0600 or 0640. The key is a 4096-bit RSA key. The run stops on an incompatible key |
+| `community.crypto.openssl_csr` | `tls.request` | `path`, `privatekey_path`, `common_name` for one DNS name, `owner`, `group` and an explicit `mode` of 0600, 0640 or 0644 |
+| `community.crypto.x509_certificate` | `tls.selfSigned` | `provider: selfsigned`, `path`, `privatekey_path`, `csr_path`, `selfsigned_not_after` in days such as `+90d`, `owner`, `group` and the same modes as a request |
 | `mount` | `mount.point` of `std/mount` | `path`, `src` as `source`, `fstype` as `type`, `opts` as the list `options`, `dump`, `passno` as `pass`, `fstab` as `table`, and the states `mounted`, `present` (`apply: false`), `absent` and `absent_from_fstab`. The directory stays with `absent`, and a note says so. The step fails if another file system is mounted at `path`. Swap space (`path: none`, `fstype: swap`) with the states `present` and `absent` becomes a `file.line` for the table. The other states, `boot: no`, `backup` and `opts_no_log: yes` are reported: write `no_log: true` for the task instead |
 | `postgresql_user` | `postgres.role` and `postgres.password` of `std/postgres` | `name`, `state`, `role_attr_flags` as `superuser`, `createDatabase` and the other attributes, `conn_limit` as `connectionLimit`, `password` as a second step, `login_host` or `login_unix_socket` as `host`, `login_port` as `port`, `login_user` as `user` (`postgres` without it, as in Ansible). A role that exists and cannot log in can do so after the step, and Ansible leaves that alone. `login_password` is reported: `psql` reads a password from `.pgpass`. So are an empty password, `expires`, `comment`, `configuration`, `priv` and `fail_on_user: no` |
 | `postgresql_db` | `postgres.database` of `std/postgres` | `name`, `state` (`present` and `absent`), `owner`, `encoding`, `lc_collate` as `collate`, `lc_ctype` as `ctype`, `template`, and the connection as above. `tablespace`, `conn_limit`, `comment`, `force` and the other states are reported |
@@ -400,6 +404,22 @@ paths under `vars/`, links, parent paths, a conflicting name in `vars_files`, a 
 a registered loop result or a loop of more than 32 records. A file must
 contain a SOPS metadata block with an encrypted MAC. The structural check
 does not establish that the ciphertext can be decrypted.
+
+### TLS files
+
+The three operations run on Linux with OpenSSL 3. Use absolute paths in
+trusted directories. Only the paths and the desired attributes go into a
+program. The machine makes the key and keeps it across name changes.
+An existing key of another kind or size stops the run, even when the
+Ansible collection would regenerate it. An expired certificate also stops
+the run. Replace such files separately after checking their use.
+
+A dry run cannot check a certificate against a request that does not yet
+exist. On a new machine it reports this failure and leaves the files
+absent. A dry run after the first application checks the whole chain.
+Key contents, passphrases, other providers and additional options require
+a manual step. The converter leaves the source of a rejected task with
+a key or passphrase out of its comments.
 
 ### Values in commands
 
@@ -780,9 +800,19 @@ Ansible runs a role once in a play for the same variables. The converter leaves
 the second entry out. It cannot leave out a role that two other roles depend on,
 and writes a note.
 
+A literal `tasks_from` on `import_role` or `include_role` selects a file under
+the role's `tasks/` directory. For example, `tasks_from: setup/network` tries
+`tasks/setup/network` first, then the same path with `.yml`, `.yaml`, or
+`.json`, in that order. The selected file runs with the defaults, variables,
+dependencies, handlers and file search paths of its role. Different entries
+of a role can be called in the same play. A missing file, a computed selector,
+a path with a link, an empty component, `.` or `..`, and a cycle are reported.
+A named entry with role argument validation or an explicit `public`,
+`allow_duplicates` or `rolespec_validate` option is also reported.
+
 `ignore_errors` and `environment` on a role are reported, and so are
-`tasks_from` with another file than `main`, `apply` with anything but the tags
-of the include, a role with a computed name, and a directory such as
+`apply` with anything but the tags of the include, a role with a computed
+name, and a directory such as
 `defaults/main/`. The plugins and the modules of a role are Python and are not
 read.
 
@@ -1041,6 +1071,14 @@ keep their order, because the input gives the keys.
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output`. With `default('')` before `b64decode`, a skipped read gives empty text. |
 
+For an unconditional loop, `probes.results | map(attribute='stat.exists') | list`
+gives one Boolean per `stat` call, including a false value for each missing
+file. On a loop of ordinary `command` or `shell` tasks, use `stdout` or `rc`
+as the attribute. An unguarded command skipped only in preview keeps its
+position and gives empty text and status zero. Runcil uses the ordered
+`iterations` of the step for these lists. Conditions, tolerated failures,
+protected results, default values and other fields require manual review.
+
 For a registered `command` or `shell` without `creates` or `removes`, a preview
 skips the process. The converter adds `not run.dryRun` to the step's condition
 and supplies empty output streams and status zero to later tasks. For example,
@@ -1053,8 +1091,9 @@ A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
 `r.exitCode ?? -1`; Ansible stops at an undefined variable there. Where the task
 tolerates a failure it is `r.exitCode ?? 2`, because Ansible gives a program
-that is not installed the status 2. The results of a loop are reported. In `until`, `failed_when` and `changed_when`, the
-registered name becomes `result`. `changed` of a command is always true in
+that is not installed the status 2. Other uses of loop results are reported.
+In `until`, `failed_when` and `changed_when`, the registered name becomes
+`result`. `changed` of a command is always true in
 Ansible, or what `changed_when` gives, so `r is changed` becomes `true` or that
 condition there. `until` becomes `failedWhen` with the opposite
 condition, or nothing where it asks whether the command succeeded. A command

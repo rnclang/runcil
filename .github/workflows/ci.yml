@@ -140,16 +140,19 @@ jobs:
           # one under Rosetta.
           - os: ubuntu-latest
             host: x86_64-unknown-linux-gnu
+            # A cold pack build can take seven minutes before the offline tests.
+            timeout: 50
             targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu
             build: linux/amd64 linux/arm64
             run: linux/amd64 linux/arm64
           - os: macos-15
             host: aarch64-apple-darwin
+            timeout: 40
             targets: aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
             build: darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
             run: darwin/arm64 darwin/amd64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout }}
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
@@ -267,6 +270,20 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
+
+      - name: Verify the TLS files made by a playbook and its exported program
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          bin="$PWD/target/debug/runcil"
+          out=$(mktemp -d "$RUNNER_TEMP/tls.XXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          cd tests/tls
+          "$bin" convert playbook.yml -o "$out/generated"
+          "$bin" build -o "$out/direct" playbook.yml
+          "$bin" build -o "$out/exported" "$out/generated/playbook.rcl"
+          sh check.sh "$out/direct"
+          sh check.sh "$out/exported"
 
       - name: Check, run and build with a transitive package offline
         run: |

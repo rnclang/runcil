@@ -2910,13 +2910,11 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "fail \"Assertion failed: port < 1024\":\n    title: \"The port\"\n    when: port >= 1024\n",
-            "fail \"Assertion failed: port != 22\":\n    when: port == 22\n",
-            "a.yml:4: note: run_once of an assertion is left out",
-            "a.yml:7: note: run_once of an assertion is left out",
+            "a.yml:3: not converted: run_once is not converted",
+            "a.yml:6: not converted: run_once is not converted",
             "a.yml:8: not converted: run_once is not converted",
         ],
-        lacks: &[],
+        lacks: &["when: port >= 1024", "when: port == 22"],
     },
     Row {
         name: "merge keys",
@@ -10298,6 +10296,74 @@ fn a_parameter_has_no_option_of_the_tool() {
 }
 
 #[test]
+fn user_descriptions_distinguish_omission_from_an_empty_string() {
+    for (i, (options, expected)) in [
+        (
+            "name: worker, comment: 'Reports, East'",
+            Some("description: \"Reports, East\""),
+        ),
+        ("name: worker, comment: ''", Some("description: \"\"")),
+        ("name: worker, comment: null", Some("")),
+        ("name: worker", Some("")),
+        (
+            "name: worker, comment: 'label $x'",
+            Some("description: 'label $x'"),
+        ),
+        (
+            "name: worker, comment: '{{ label }}'",
+            Some("description: label"),
+        ),
+        (
+            "name: worker, comment: '{{ title | default(omit) }}'",
+            Some("description: args.title"),
+        ),
+        (
+            "name: worker, comment: 'hello world', system: true, create_home: false",
+            Some("description:"),
+        ),
+        ("name: worker, comment: {name: other}", None),
+        ("name: worker, comment: [other]", None),
+        ("name: worker, comment: false", None),
+        ("name: worker, comment: 'Reports', remove: true", None),
+        (
+            "name: worker, comment: 'Reports', generate_ssh_key: yes",
+            None,
+        ),
+        (
+            "name: worker, comment: 'Reports', password: 'synthetic'",
+            None,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  vars: {{label: 'Reports, East'}}\n  tasks:\n    - ansible.builtin.user: {{{options}}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("description-{i}"), &play);
+        let (direct, output) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        if let Some(text) = expected {
+            assert_eq!(code, 0, "{options}: {report}");
+            assert_eq!(direct, 0, "{options}: {output}");
+            assert!(scenario.contains("user \"worker\""), "{scenario}");
+            if text.is_empty() {
+                assert!(!scenario.contains("description:"), "{scenario}");
+            } else {
+                assert!(scenario.contains(text), "{scenario}");
+            }
+            let (generated, output) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(generated, 0, "{options}: {output}");
+        } else {
+            assert_eq!(code, 1, "{options}: {report}");
+            assert_eq!(direct, 3, "{options}: {output}");
+            assert!(report.contains("not converted:"), "{report}");
+            assert!(!scenario.contains("user \"worker\""), "{scenario}");
+        }
+        fs::remove_dir_all(dir).expect("remove the test project");
+    }
+}
+
+#[test]
 fn a_task_can_choose_its_sudo_user_from_a_text_parameter() {
     let source = r#"- command: echo first
   become: true
@@ -11202,6 +11268,178 @@ fn fixed_sources_never_guess_a_runtime_path_or_follow_a_link() {
 }
 
 #[test]
+fn role_entries_resolve_the_requested_file_without_reading_main_tasks() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-entry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tasks = dir.join("roles/server/tasks");
+    fs::create_dir_all(tasks.join("step")).unwrap();
+    for (name, body) in [
+        ("start", "- debug: {msg: exact-file}"),
+        ("start.yml", "- debug: {msg: explicit-file}"),
+        ("step.yml", "- debug: {msg: regular-file}"),
+        ("step.yaml", "- debug: {msg: WRONG}"),
+        ("step/next.yaml", "- import_tasks: detail.yml"),
+        ("step/detail.yml", "- debug: {msg: nested-file}"),
+        ("complete.json", r#"[{"debug":{"msg":"json-file"}}]"#),
+        (
+            "again.yml",
+            "- include_role: {name: server, tasks_from: start}",
+        ),
+        ("main.yml", "- invalid: ["),
+        ("inactive.yml", "- import_role: {name: unrelated}"),
+    ] {
+        fs::write(tasks.join(name), format!("{body}\n")).unwrap();
+    }
+    let unrelated = dir.join("roles/unrelated/tasks");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(unrelated.join("main.yml"), "- invalid: [\n").unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        r#"- hosts: localhost
+  gather_facts: false
+  tasks:
+    - import_role: {name: server, tasks_from: start}
+    - include_role: {name: server, tasks_from: start.yml}
+    - import_role: {name: server, tasks_from: step}
+    - ansible.builtin.include_role: {name: server, tasks_from: step/next}
+    - include_role: {name: server, tasks_from: complete}
+    - import_role: {name: server, tasks_from: again}
+"#,
+    )
+    .unwrap();
+    for args in [
+        &["check", "--project-root", ".", "--os", "linux", "site.yml"][..],
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        &["check", "--os", "linux", "out/site.rcl"],
+    ] {
+        let (code, log) = runcil(&dir, args);
+        assert_eq!(code, 0, "{args:?}: {log}");
+    }
+    let modules = tree(&dir.join("out/roles"));
+    let text = modules
+        .values()
+        .map(|bytes| String::from_utf8_lossy(bytes))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for output in [
+        "exact-file",
+        "explicit-file",
+        "regular-file",
+        "nested-file",
+        "json-file",
+    ] {
+        assert!(text.contains(output), "{output}: {text}");
+    }
+    assert!(!text.contains("WRONG"), "{text}");
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  tasks:\n    - include_role: {name: server, tasks_from: main}\n",
+    )
+    .unwrap();
+    for args in [
+        &["check", "--project-root", ".", "site.yml"][..],
+        &["convert", "--project-root", ".", "site.yml", "-o", "failed"],
+    ] {
+        let (code, log) = runcil(&dir, args);
+        assert_ne!(code, 0, "{log}");
+        assert!(log.contains("main.yml"), "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn role_entries_do_not_guess_a_selector_or_change_the_role_boundary() {
+    use std::os::unix::fs::symlink;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("role-boundary-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tasks = dir.join("roles/server/tasks");
+    fs::create_dir_all(tasks.join("folder")).unwrap();
+    let foreign = dir.join("outside");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(
+        foreign.join("test.yml"),
+        "- debug: {msg: OTHER_TASK_BODY}\n",
+    )
+    .unwrap();
+    fs::write(tasks.join("main.yml"), "- debug: {msg: WRONG_MAIN}\n").unwrap();
+    for name in ["work", "7", "True"] {
+        fs::write(tasks.join(format!("{name}.yml")), "- debug: {msg: work}\n").unwrap();
+    }
+    fs::write(
+        tasks.join("loop.yml"),
+        "- include_role: {name: server, tasks_from: cycle}\n",
+    )
+    .unwrap();
+    fs::write(
+        tasks.join("cycle.yml"),
+        "- import_role: {name: server, tasks_from: loop}\n",
+    )
+    .unwrap();
+    symlink(foreign.join("test.yml"), tasks.join("link.yml")).unwrap();
+    symlink(&foreign, tasks.join("sub")).unwrap();
+    let refuse = |i: usize, selector: &str| {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - include_role: {{name: server, tasks_from: {selector}}}\n"
+        );
+        fs::write(dir.join("site.yml"), play).unwrap();
+        let out = format!("out-{i}");
+        for args in [
+            &["check", "--project-root", ".", "--os", "linux", "site.yml"][..],
+            &["convert", "--project-root", ".", "site.yml", "-o", &out],
+        ] {
+            let (code, log) = runcil(&dir, args);
+            assert_ne!(code, 0, "{selector}: {log}");
+            assert!(
+                log.contains("not converted") || log.contains("RCL2110"),
+                "{selector}: {log}"
+            );
+            assert!(!log.contains("OTHER_TASK_BODY"), "{selector}: {log}");
+        }
+        for bytes in tree(&dir.join(out)).values() {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(
+                !text.contains("OTHER_TASK_BODY") && !text.contains("WRONG_MAIN"),
+                "{selector}: {text}"
+            );
+        }
+    };
+    for (i, selector) in [
+        "unknown",
+        "folder",
+        "'./work'",
+        "'sub/../work'",
+        "'folder//work'",
+        "'../../../outside/test.yml'",
+        "'/tmp/file'",
+        "'work/'",
+        "'{{ which }}'",
+        "''",
+        "[work]",
+        "null",
+        "link",
+        "sub/test",
+        "cycle",
+        "7",
+        "true",
+        "work, allow_duplicates: false",
+        "work, public: true",
+        "work, rolespec_validate: false",
+    ]
+    .iter()
+    .enumerate()
+    {
+        refuse(i, selector);
+    }
+    fs::create_dir_all(dir.join("roles/server/meta")).unwrap();
+    fs::write(dir.join("roles/server/meta/argument_specs.yml"),"argument_specs:\n  work:\n    options:\n      required_input: {type: str, required: true}\n").unwrap();
+    refuse(100, "work");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn parent_role_paths_stay_in_the_selected_project() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-paths-{}", std::process::id()));
@@ -12045,6 +12283,157 @@ fn many_path_choices_still_expose_relative_names() {
 }
 
 #[test]
+fn registered_loops_project_only_complete_public_fields() {
+    let files = "stat: {path: '/tmp/{{ item }}'}";
+    let command = "command: {argv: [echo, '{{ item }}']}";
+    for (i, (task, controls, expression, expected)) in [
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.exists') | list",
+            ".output has value",
+        ),
+        (
+            files,
+            "loop_control: {loop_var: part}",
+            "probes['results'] | map(attribute='stat.exists') | list",
+            ".output has value",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            ".text ?? \"\"",
+        ),
+        (
+            command,
+            "",
+            "probes['results'] | map(attribute='rc') | list",
+            ".exitCode ?? 0",
+        ),
+        (
+            "shell: 'echo {{ item }}'",
+            "changed_when: false",
+            "probes.results | map(attribute='stdout') | list",
+            ".text ?? \"\"",
+        ),
+        (
+            files,
+            "when: item != 'second'",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "ignore_errors: true",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "no_log: true",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.path') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            files,
+            "",
+            "probes.results | map(attribute='stat.exists', default=true) | list",
+            "",
+        ),
+        (files, "", "probes.results", ""),
+        (
+            command,
+            "when: enabled",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "failed_when: false",
+            "probes.results | map(attribute='rc') | list",
+            "",
+        ),
+        (
+            command,
+            "ignore_errors: true",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "no_log: true",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='stat.exists') | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute=field) | list",
+            "",
+        ),
+        (
+            command,
+            "",
+            "probes.results | map(attribute='item') | list",
+            "",
+        ),
+        (
+            "command: {cmd: echo, creates: /tmp/item}",
+            "",
+            "probes.results | map(attribute='stdout') | list",
+            "",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let task = if controls.starts_with("loop_control:") {
+            task.replace("{{ item }}", "{{ part }}")
+        } else {
+            (*task).to_owned()
+        };
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n      loop: [first, second]\n      register: probes\n      {controls}\n    - copy:\n        dest: /tmp/observed\n        content: \"{{{{ {expression} | to_json }}}}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("result-fields-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        let error = expected.is_empty();
+        assert_eq!(status, i32::from(error), "{i} {report}\n{scenario}");
+        if error {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
+            assert!(!scenario.contains("content: json."), "{i} {scenario}");
+        } else {
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(scenario.contains(*expected), "{i} {scenario}");
+            assert!(scenario.contains("in probes.iterations"), "{i} {scenario}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn stat_reads_linux_fields_only_for_the_requested_result() {
     for (i, (test, ok, linux)) in [
         ("probe.stat.issock | default(false)", true, true),
@@ -12264,6 +12653,88 @@ fn passwd_home_is_read_from_the_target_after_the_query() {
             let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
             assert_eq!(code, 0, "{input}\n{log}\n{scenario}");
         }
+    }
+}
+
+#[test]
+fn once_is_per_host_only_for_false_or_one_local_host() {
+    for (i, (hosts, once, allowed)) in [
+        ("all", "false", true),
+        ("all", "no", true),
+        ("localhost", "true", true),
+        ("[localhost]", "yes", true),
+        ("'::1'", "true", true),
+        ("127.0.0.1", "true", true),
+        ("all", "true", false),
+        ("web", "true", false),
+        ("[localhost, web]", "true", false),
+        ("localhost", "'{{ enabled }}'", false),
+        ("localhost", "1", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {hosts}\n  gather_facts: false\n  connection: local\n  tasks:\n    - assert: {{that: port == 443}}\n      run_once: {once}\n    - block:\n        - debug: {{msg: kept}}\n      run_once: {once}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("once-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        if *allowed {
+            assert_eq!(status, 0, "{i} {report}");
+            assert_eq!(direct, 0, "{i} {text}");
+            assert!(
+                scenario.contains("port != 443") && scenario.contains("message \"kept\""),
+                "{i} {scenario}"
+            );
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{log}");
+        } else {
+            assert_eq!(status, 1, "{i} {report}");
+            assert_eq!(direct, 3, "{i} {text}");
+            assert_eq!(
+                report.matches("not converted: run_once").count(),
+                2,
+                "{i} {report}"
+            );
+            assert!(!scenario.contains("port != 443"), "{i} {scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn once_in_a_child_role_depends_on_the_calling_play() {
+    for (i, (first, second)) in [("localhost", "all"), ("all", "localhost")]
+        .iter()
+        .enumerate()
+    {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("once-child-{i}-{}", std::process::id()));
+        for (role, content) in [
+            ("outer", "- include_role: {name: inner}\n"),
+            ("inner", "- assert: {that: port == 443}\n  run_once: true\n"),
+        ] {
+            let tasks = dir.join("roles").join(role).join("tasks");
+            fs::create_dir_all(&tasks).unwrap();
+            fs::write(tasks.join("main.yml"), content).unwrap();
+        }
+        fs::write(
+            dir.join("site.yml"),
+            format!("- hosts: {first}\n  roles: [outer]\n- hosts: {second}\n  roles: [outer]\n"),
+        )
+        .unwrap();
+        let (code, text) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 3, "{text}");
+        let (code, text) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{text}");
+        assert_eq!(text.matches("not converted: run_once").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("note: run_once on a single local host")
+                .count(),
+            1,
+            "{text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -12928,6 +13399,60 @@ fn inventory_references_do_not_expand_unknown_or_secret_values() {
             !output.contains(bad) && !report.contains(bad),
             "{output}\n{report}"
         );
+    }
+}
+
+#[test]
+fn local_tls_tasks_require_safe_paths_modes_and_lifetimes() {
+    for (i,(task,want)) in [
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", "tls.privateKey \"/etc/server.key\":"),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', type: RSA, size: 4096}", "mode: 0o600"),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example'}", "commonName: \"node.example\""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", "tls.selfSigned \"/etc/cert\":"),
+        ("x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+3650d'}", "days: 3650"),
+        ("other.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", ""),
+        ("ansible.builtin.openssl_privatekey: {path: /etc/server.key, mode: '0600'}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0644'}", ""),
+        ("community.crypto.openssl_privatekey: {path: relative.pem, mode: '0600'}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', force: true}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', state: absent}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', type: ECC}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', size: 2048}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', regenerate: always}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', passphrase: DO_NOT_COPY}", ""),
+        ("community.crypto.openssl_privatekey: {path: /etc/server.key, mode: '0600', return_content: true}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example', subject_alt_name: ['DNS:node.invalid']}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/server.key, mode: '0640', privatekey_path: /etc/server.key, common_name: 'node.example'}", ""),
+        ("community.crypto.openssl_csr: {path: /etc/req, mode: '0640', privatekey_content: DO_NOT_COPY, common_name: 'node.example'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: ownca, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/cert, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/server.key, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d', privatekey_passphrase: DO_NOT_COPY}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+90d', ignore_timestamps: false}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+0d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '-1d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+1h'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '++7d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '+36501d'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '20300101000000Z'}", ""),
+        ("community.crypto.x509_certificate: {path: /etc/cert, privatekey_path: /etc/server.key, csr_path: /etc/req, provider: selfsigned, mode: '0644', selfsigned_not_after: '{{ period }}'}", ""),
+    ].iter().enumerate() {
+        let play=format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("tls-files-{i}"),&play);
+        assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
+        assert!(!scenario.contains("DO_NOT_COPY") && !report.contains("DO_NOT_COPY"));
+        if want.is_empty() {
+            assert!(report.contains("not converted:"),"{report}");
+            assert!(!scenario.contains("\ntls."),"{scenario}");
+        } else {
+            assert!(scenario.contains(want),"{task}: {scenario}");
+            for entry in ["a.yml","out/a.rcl"] {
+                let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
+                assert_eq!(code,0,"{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

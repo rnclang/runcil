@@ -152,7 +152,7 @@ const MODULES: &[&str] = &[
 /// The short name of a module of the subset, or `None` for any other
 /// module. `ansible.builtin.copy` is `copy`.
 pub fn short_name(module: &str) -> Option<&'static str> {
-    if let Some(short) = databases::short_name(module) {
+    if let Some(short) = databases::short_name(module).or_else(|| crate::tls::short_name(module)) {
         return Some(short);
     }
     let short = module
@@ -293,6 +293,9 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         }
         "apt_repository" => apt_repository(p, args, line)?,
         "deb822_repository" => crate::deb822::repository(p, args, line)?,
+        "openssl_privatekey" | "openssl_csr" | "x509_certificate" => {
+            crate::tls::convert(p, module, args, line)?
+        }
         "apt_key" => {
             return Err("apt_key is not converted: give the key to apt.repository as key".into());
         }
@@ -387,7 +390,7 @@ pub(crate) fn required(
 }
 
 /// As `required`, for the path of a file or a directory.
-fn required_path(
+pub(crate) fn required_path(
     p: &mut Play<'_>,
     args: &mut Args,
     names: &[&str],
@@ -2267,6 +2270,18 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         step.prop("groups", v);
     }
     optional_bool(p, args, &["append"], "append", &mut step, line)?;
+    if let Some(comment) = args.get(&["comment"]) {
+        // An omitted or null comment leaves the account alone. The empty
+        // string explicitly clears its description.
+        match comment.scalar() {
+            Some(Scalar::Null) => {}
+            Some(Scalar::Str(_) | Scalar::Template(_)) => {
+                let text = p.optional(&comment, &Ty::Str, line, Play::string)?;
+                step.prop("description", text);
+            }
+            _ => return Err("the comment of user must be text".into()),
+        }
+    }
     optional_string(p, args, &["shell"], "shell", &mut step, line)?;
     if let Some(a) = args.get(&["home"]) {
         let v = p.optional(&a, &Ty::Str, line, Play::path)?;

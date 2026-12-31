@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::args::Arg;
 use crate::inventory::{sorted, variable_files};
 use crate::play::{Input, Play, Reason, names_read};
-use crate::roles::{roles_of_play, run_roles};
+use crate::roles::{RoleCall, role_names, run_roles};
 use crate::source::Value;
 use crate::vaults::is_sealed;
 use crate::yaml::Node;
@@ -179,7 +179,8 @@ impl Play<'_> {
     /// roles, and in the values of `vars` that these read.
     fn read_by_play(&self, node: &Node, vars: &[Var]) -> HashSet<String> {
         let mut read: HashSet<String> = self.words.values().flatten().cloned().collect();
-        let mut names = roles_of_play(node);
+        let listed = node.get("roles").and_then(Node::items).unwrap_or_default();
+        let mut names: Vec<_> = role_names(listed).into_iter().map(RoleCall::main).collect();
         names.extend(run_roles(node));
         // The files of tasks that the play includes.
         for path in self.words.keys().map(Path::new) {

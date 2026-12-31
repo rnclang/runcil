@@ -208,14 +208,18 @@ fn states(run: usize, ansible: &State, other: &State, times: &BTreeSet<String>) 
     out
 }
 
-/// The files that a run wrote again: another file has the name, or its time
-/// changed. A directory gets a new time from each temporary file in it, so it
-/// does not count.
+/// The files that a run wrote again. A new file can reuse the inode and
+/// preserve the time of its predecessor, as happens with /etc/passwd-.
+/// Directory times change even for temporary files, so they do not count.
 fn written(before: &State, after: &State) -> BTreeSet<String> {
     let same = |path: &String, entry: &Entry| {
         entry.kind == "d"
             || before.get(path).is_some_and(|b| {
-                (&b.kind, &b.inode, &b.time) == (&entry.kind, &entry.inode, &entry.time)
+                b.kind == entry.kind
+                    && b.inode == entry.inode
+                    && b.time == entry.time
+                    && b.hash == entry.hash
+                    && b.target == entry.target
             })
     };
     after
@@ -601,6 +605,24 @@ mod tests {
             .into_iter()
             .map(|d| format!("{} {}", d.run, d.effect))
             .collect()
+    }
+
+    #[test]
+    fn new_bytes_or_a_new_target_count_even_with_the_same_inode_and_time() {
+        let before = made(&[
+            "/file f 644 0 1 5",
+            "/link l 777 0 2 5",
+            "/other f 600 0 3 5",
+        ]);
+        let mut after = before.clone();
+        after.get_mut("/file").unwrap().hash = "bb".into();
+        after.get_mut("/link").unwrap().target = "updated".into();
+        after.get_mut("/other").unwrap().mode = "644".into();
+        assert_eq!(
+            written(&before, &after),
+            BTreeSet::from(["/file".into(), "/link".into()])
+        );
+        assert!(written(&after, &after).is_empty());
     }
 
     #[test]
