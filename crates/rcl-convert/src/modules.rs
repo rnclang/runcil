@@ -1948,6 +1948,68 @@ fn flags_of(pattern: &str) -> (&str, &str) {
     pattern.split_at(end.unwrap_or(0))
 }
 
+/// A check for lines that would be removed must never call the editor.
+/// Python reads text with universal newlines. A regexp sees the final LF
+/// of each terminated line. An equality test sees just the body.
+pub(crate) fn check_lines(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    line: usize,
+    hidden: bool,
+) -> Result<Vec<Op>, Reason> {
+    let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
+    if args.get(&["state"]).as_ref().and_then(Arg::literal_text) != Some("absent") {
+        return Err("check_mode of lineinfile needs state absent".into());
+    }
+    let literal = |a: Arg| match a.scalar() {
+        Some(Scalar::Str(s)) if !s.contains(['\r', '\n']) => Ok(s.clone()),
+        _ => Err("checking for a line needs a literal string without a line break"),
+    };
+    let test = if let Some(a) = args.get(&["regexp", "regex"]) {
+        let pattern = literal(a)?;
+        // Ansible also accepts a match just before the last LF for $.
+        // Keep only simple patterns whose syntax agrees in both engines.
+        let body = pattern.strip_suffix('$').unwrap_or(&pattern);
+        if body.contains(['$', '\\']) || body.contains("(?") || body.contains("[:") {
+            return Err("the pattern for a line check needs a common literal regexp".into());
+        }
+        checked_pattern(&pattern)?;
+        let pattern = if body == pattern {
+            pattern
+        } else {
+            format!(r"{body}(?:\n)?$")
+        };
+        format!("regex.matches(row[0], {})", source::string(&pattern))
+    } else if let Some(a) = args.get(&["search_string"]) {
+        format!("contains(row[0], {})", source::string(&literal(a)?))
+    } else if let Some(a) = args.get(&["line", "value"]) {
+        format!(
+            r#"replace(row[0], "\n", "") == {}"#,
+            source::string(&literal(a)?)
+        )
+    } else {
+        return Err("checking for absent lines needs a regexp, search_string or line".into());
+    };
+    let (mut probe, _, exists) = look(p, &path);
+    probe.policy.push(Prop::expr(
+        "failedWhen",
+        r#"result.output has value and result.output.kind != "file""#,
+    ));
+    let mut read = Step::new("fs.read", Some(path));
+    if !hidden {
+        read.prop("sensitive", "true");
+    }
+    let lines = r#"regex.findAll(replace(replace(result.output, "\r\n", "\n"), "\r", "\n"), '[^\n]*\n|[^\n]+')"#;
+    let changed = format!("len([row for row in {lines} when {test}]) > 0");
+    let inspect = Op {
+        when: Some(exists),
+        changed: Some(changed),
+        ..Op::host(read)
+    };
+    p.note(line, "check_mode of lineinfile reports whether any lines would be removed. It reads a regular UTF-8 file and never edits it. A missing file reports no change".into());
+    Ok(vec![probe, inspect])
+}
+
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
     let mut step = Step::new("file.line", Some(path));

@@ -15578,6 +15578,97 @@ fn apt_removal_keeps_its_literal_selectors() {
 }
 
 #[test]
+fn checking_absent_lines_only_inspects_the_target() {
+    for (i, (options, controls, field, ok)) in [
+        (
+            "state: absent, regexp: '^DEFAULT=[^0]'",
+            "",
+            "changed",
+            true,
+        ),
+        ("state: absent, regexp: '^ready$'", "", "skipped", true),
+        ("state: absent, search_string: 'a+b'", "", "failed", true),
+        ("state: absent, line: 'exact'", "", "changed", true),
+        ("state: present, line: 'text'", "", "changed", false),
+        ("state: absent", "", "changed", false),
+        (
+            "state: absent, regexp: '{{ pattern }}'",
+            "",
+            "changed",
+            false,
+        ),
+        ("state: absent, regexp: '(?=a)'", "", "changed", false),
+        (
+            "state: absent, regexp: 'x', search_string: 'y'",
+            "",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, regexp: 'x', line: 'other'",
+            "",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'y', mode: '0640'",
+            "",
+            "changed",
+            false,
+        ),
+        ("state: absent, line: 'x'", "", "content", false),
+        ("state: absent, line: 'x'", "", "found", false),
+        (
+            "state: absent, line: 'x'",
+            "failed_when: false",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "ignore_errors: true",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "changed_when: true",
+            "changed",
+            false,
+        ),
+        (
+            "state: absent, line: 'x'",
+            "until: proposed.changed",
+            "changed",
+            false,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - check_mode: true\n      ansible.builtin.lineinfile: {{path: /srv/settings, {options}}}\n      register: proposed\n      {controls}\n    - debug: {{msg: '{{{{ proposed.{field} }}}}'}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("checked-lines-{i}"), &play);
+        let (direct, text) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, i32::from(!ok), "{i} {report}\n{scenario}");
+        assert!(!scenario.contains("file.line "), "{i} {scenario}");
+        if *ok {
+            assert_eq!(direct, 0, "{i} {text}");
+            for expected in ["fs.stat ", "fs.read ", "sensitive: true", "changedWhen:"] {
+                assert!(scenario.contains(expected), "{i} {scenario}");
+            }
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(code, 0, "{i} {log}\n{scenario}");
+        } else {
+            assert_eq!(direct, 3, "{i} {text}");
+            assert!(report.contains("not converted:"), "{i} {report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn searches_preserve_flags_and_required_captures() {
     for (i, (expr, expected)) in [
         (

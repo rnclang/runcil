@@ -1803,7 +1803,7 @@ impl<'a> Play<'a> {
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
-        self.check_mode(node, short)?;
+        let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
             && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
@@ -1911,7 +1911,20 @@ impl<'a> Play<'a> {
         if short == "assert" {
             not_asserted(node, &inh)?;
         }
-        let out = modules::call(self, short, &mut args, node.line)?;
+        let out = if check_lines {
+            if inh.ignore_errors.is_some()
+                || ["failed_when", "changed_when", "until", "retries"]
+                    .iter()
+                    .any(|k| node.get(k).is_some())
+            {
+                return Err("a line check with a task policy is not converted".into());
+            }
+            modules::Out::Ops(modules::check_lines(
+                self, &mut args, node.line, inh.hidden,
+            )?)
+        } else {
+            modules::call(self, short, &mut args, node.line)?
+        };
         args.finish()?;
         let ops = match out {
             modules::Out::Values(entries) => {
@@ -1932,18 +1945,21 @@ impl<'a> Play<'a> {
         items
     }
 
-    /// Only `check_mode: false` is converted: check mode performs the task too.
-    fn check_mode(&mut self, node: &Node, module: &str) -> Result<(), Reason> {
+    /// A true return value selects the read-only line check.
+    fn check_mode(&mut self, node: &Node, module: &str) -> Result<bool, Reason> {
         let Some(c) = node.get("check_mode") else {
-            return Ok(());
+            return Ok(false);
         };
         if modules::is_include(module) {
             return Err(keyword_reason("check_mode"));
         }
-        if self.boolean(&Arg::of(c), c.line)? != "false" {
-            return Err("check_mode is converted only with false: a step that never changes the machine is one that a dry run performs".into());
+        match self.boolean(&Arg::of(c), c.line)?.as_str() {
+            "false" => Ok(false),
+            "true" if module == "lineinfile" => Ok(true),
+            _ => Err(format!(
+                "check_mode is converted only with false for {module} outside a check for absent lines"
+            )),
         }
-        Ok(())
     }
 
     /// Reads the keywords that a task or a block passes on.
@@ -2685,6 +2701,9 @@ impl<'a> Play<'a> {
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
+                } else if module == "lineinfile" {
+                    // The internal read never supplies slurp's content field.
+                    typed::Kind::Other
                 } else {
                     kind
                 };
