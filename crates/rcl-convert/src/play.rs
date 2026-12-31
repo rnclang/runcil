@@ -225,6 +225,9 @@ pub struct State {
     /// A comparison had the name of a system or of a connection that Runcil
     /// does not have.
     pub(crate) foreign: bool,
+    /// One package manager observation per play, passed to included modules.
+    pub(crate) manager: Option<String>,
+    pub(crate) manager_source: crate::package_manager::Source,
     /// The name of the step that finds systemd.
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
@@ -2031,7 +2034,8 @@ impl<'a> Play<'a> {
                         && t.absent == Absent::Never
                         && !t.secret
                         && self.st.lines.len() == before.lines.len()
-                        && self.st.facts == before.facts =>
+                        && self.st.facts == before.facts
+                        && self.st.manager == before.manager =>
                 {
                     return Ok(t.code);
                 }
@@ -3261,6 +3265,17 @@ impl<'a> Play<'a> {
             "debugger",
         ];
         self.outer.run = Elevation::outside();
+        if node.get("gather_facts").is_some_and(|flag| {
+            !matches!(
+                Arg::of(flag)
+                    .literal_text()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("true" | "yes" | "on" | "y" | "1")
+            )
+        }) {
+            self.st.manager_source = crate::package_manager::Source::Unavailable;
+        }
         self.read_play(node);
         self.outer.listeners = self.listeners_of_play(node);
         let mut file = File::default();
@@ -3559,17 +3574,19 @@ impl<'a> Play<'a> {
                 }
             }
         }
-        let systemd = || {
-            let step = Step::new("fs.stat", Some(source::string("/run/systemd/system")));
-            (step, self.st.systemd.clone())
-        };
-        // Each one goes before the last one.
-        let reads = [systemd(), (Step::new("facts", None), self.st.facts.clone())];
-        for (mut step, ident) in reads {
-            if ident.is_none() {
-                continue;
-            }
-            step.alias = ident;
+        // Inserting each read at the same position puts the facts first.
+        let systemd = self.st.systemd.as_ref().map(|name| {
+            let path = source::string("/run/systemd/system");
+            (Step::new("fs.stat", Some(path)), name.clone())
+        });
+        let facts = self
+            .st
+            .facts
+            .as_ref()
+            .map(|name| (Step::new("facts", None), name.clone()));
+        let reads = [systemd, self.manager_probe(), facts];
+        for (mut step, ident) in reads.into_iter().flatten() {
+            step.alias = Some(ident);
             // Ansible reads the facts in a run of any tags.
             if (self.st.tagged || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
@@ -3811,9 +3828,14 @@ impl<'a> Play<'a> {
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
                 } else if computed
-                    || [&self.st.facts, &self.st.systemd, &self.st.host]
-                        .into_iter()
-                        .any(read)
+                    || [
+                        &self.st.facts,
+                        &self.st.systemd,
+                        &self.st.manager,
+                        &self.st.host,
+                    ]
+                    .into_iter()
+                    .any(read)
                 {
                     if let Err(reason) = self.computed_default(line, name, arg, t, out) {
                         self.unread_value(line, name, shown_type(arg), &reason);

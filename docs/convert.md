@@ -1253,9 +1253,24 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
+| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
+
+The package manager observation runs only when a task needs it, including
+during preview and runs that select tags. Conversion embeds the observation
+in `generated/package-manager.sh`. Changing a package tool later in the play
+does not change the value seen by a subsequent role. A role converted on its
+own takes the value as an input. An explicit variable can supply a value when
+fact gathering is off. A cached fact or a later `setup` task needs review.
+
+The observation supports the Debian, Red Hat, Alpine, Arch and SUSE families.
+For example, the Red Hat check follows the target of `dnf` to distinguish
+`dnf5` and recognizes a booted OSTree system. Where APT might belong to RPM,
+a query for the owner of the executable can create a database, even during
+preview. The observation stops in this case. It also stops on an unsupported
+system. This translation does not select a manager for native package steps.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 

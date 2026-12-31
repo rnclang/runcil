@@ -13890,6 +13890,145 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
 }
 
 #[test]
+fn package_manager_fact_is_observed_once_per_play_on_the_target() {
+    let source = r#"- hosts: all
+  gather_facts: yes
+  vars:
+    packageManager: other
+    index: "{{ 'deb' if ansible_facts.pkg_mgr == 'apt' else 'rpm' }}"
+  tasks:
+    - debug: {msg: "{{ ansible_pkg_mgr }}={{ index }} {{ packageManager }}"}
+      when: ansible_facts["pkg_mgr"] in ["apt", "dnf", "dnf5", "pacman"]
+      tags: [packages]
+"#;
+    let (dir, status, scenario, report) = convert_text("manager-fact", source);
+    assert_eq!(status, 0, "{report}");
+    assert_eq!(scenario.matches("exec.read ").count(), 1, "{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    assert!(
+        scenario.contains("always") && !scenario.contains("param ansible_pkg_mgr"),
+        "{scenario}"
+    );
+    assert!(
+        report.contains("pkg_mgr") && report.contains("Linux"),
+        "{report}"
+    );
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn package_manager_fact_does_not_replace_an_explicit_variable_or_an_absent_fact() {
+    for (i, (vars, expr, ok)) in [
+        ("{ansible_pkg_mgr: custom}", "ansible_pkg_mgr", true),
+        ("{}", "ansible_pkg_mgr", false),
+        ("{}", "ansible_facts.pkg_mgr", false),
+        ("{}", "ansible_facts['pkg_mgr']", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = format!(
+            "- hosts: all\n  gather_facts: false\n  vars: {vars}\n  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("manager-shadow-{i}"), &input);
+        assert_eq!(status, i32::from(!ok), "{i} {report}");
+        assert!(!scenario.contains("exec.read "), "{scenario}");
+        if !ok {
+            assert!(
+                report.contains("gather_facts") && report.contains("pkg_mgr"),
+                "{report}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn package_manager_fact_distinguishes_the_map_from_the_injected_name() {
+    for (i, (vars, expr, ok)) in [
+        (
+            "{ansible_facts: {pkg_mgr: different}}",
+            "ansible_facts.pkg_mgr",
+            true,
+        ),
+        (
+            "{ansible_facts: {pkg_mgr: different}}",
+            "ansible_facts['pkg_mgr']",
+            true,
+        ),
+        ("{}", "ansible_facts.ansible_pkg_mgr", false),
+        ("{}", "ansible_facts['ansible_pkg_mgr']", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = format!(
+            "- hosts: all\n  gather_facts: true\n  vars: {vars}\n  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("manager-map-{i}"), &input);
+        assert_eq!(status, i32::from(!ok), "{i}\n{report}\n{scenario}");
+        assert!(!scenario.contains("exec.read "), "{scenario}");
+        if *ok {
+            assert!(scenario.contains("different"), "{scenario}");
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{log}");
+            }
+        } else {
+            assert!(report.contains("pkg_mgr"), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn package_manager_fact_obeys_the_play_that_calls_a_role() {
+    for (i, (gather, ok)) in [("false", false), ("true", true)].iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("package-manager-roles-{}-{i}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("roles/outer/tasks")).unwrap();
+        fs::create_dir_all(dir.join("roles/inner/tasks")).unwrap();
+        fs::write(
+            dir.join("a.yml"),
+            format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("roles/outer/tasks/main.yml"),
+            "- include_role: {name: inner}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("roles/inner/tasks/main.yml"),
+            "- debug: {msg: \"{{ ansible_facts.pkg_mgr }} / {{ ansible_pkg_mgr }}\"}\n",
+        )
+        .unwrap();
+        let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(status, i32::from(!ok), "{i}\n{report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        assert_eq!(
+            scenario.matches("exec.read ").count(),
+            usize::from(*ok),
+            "{scenario}"
+        );
+        if *ok {
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{log}");
+            }
+        } else {
+            assert!(report.contains("gather_facts"), "{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn passwd_home_is_read_from_the_target_after_the_query() {
     for (i, read) in [
         "ansible_facts['getent_passwd'][account][4]",
