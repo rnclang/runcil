@@ -797,6 +797,9 @@ pub struct Play<'a> {
     /// The defaults of the roles that it runs, and of the roles in them, that
     /// nothing outside of the file can replace.
     pub(crate) kept: Vec<String>,
+    /// The names that it reads as facts because nothing defines them here,
+    /// also those of the modules that it invokes.
+    pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
@@ -842,6 +845,7 @@ impl<'a> Play<'a> {
             calls: Vec::new(),
             kept: Vec::new(),
             sealed: Vec::new(),
+            observed: BTreeSet::new(),
         }
     }
 
