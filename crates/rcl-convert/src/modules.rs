@@ -900,6 +900,9 @@ fn package(
             let command = Some(source::string("pacman --sync --refresh"));
             return Ok(vec![Op::command(Step::new("exec", command))]);
         }
+        if matches!(module, "dnf" | "yum") && refresh == "true" {
+            return dnf_metadata(p, args, line);
+        }
         return Err(format!("{module} without name is not converted"));
     };
     if module == "apt" && removes(args) {
@@ -1138,6 +1141,39 @@ fn apt_selectors(names: &Arg) -> Result<(), Reason> {
         return Err(bad.into());
     }
     Ok(())
+}
+
+/// `dnf` with `update_cache` and no package. The module calls what
+/// `dnf makecache` calls, and it reports no change on any run. The command
+/// writes to the cache of dnf, so a preview must not start it.
+fn dnf_metadata(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let mut argv = vec![source::string("dnf"), source::string("--quiet")];
+    if let Some(a) = args.get(&["enablerepo"]) {
+        let names = match &a {
+            Arg::List(items) => items.iter().map(Arg::literal_text).collect(),
+            a => a.literal_text().map(|text| text.split(',').collect()),
+        };
+        let names: Vec<&str> =
+            names.ok_or("enablerepo of a metadata refresh needs literal names of repositories")?;
+        for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            argv.push(source::string(&format!("--enablerepo={name}")));
+        }
+    }
+    // Without a package the module returns before it reads the state.
+    args.ignore(&["state"]);
+    argv.push(source::string("makecache"));
+    let step = Step::new("exec", Some(format!("[{}]", argv.join(", "))));
+    p.note(line, "a preview leaves the refresh of the dnf metadata out. Ansible writes the cache of dnf in check mode too".into());
+    Ok(vec![Op {
+        when: Some(Typed::test(
+            "not run.dryRun".into(),
+            level::NOT,
+            "run.dryRun".into(),
+            level::ATOM,
+        )),
+        changed: Some("false".into()),
+        ..Op::host(step)
+    }])
 }
 
 /// The repositories of `enablerepo`: a list, or a text with commas. An empty

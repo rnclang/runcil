@@ -14626,6 +14626,58 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
 }
 
 #[test]
+fn a_dnf_metadata_refresh_needs_no_package() {
+    for (i, (task, argv)) in [
+        (
+            "dnf: {update_cache: true}",
+            Some(r#"exec ["dnf", "--quiet", "makecache"]"#),
+        ),
+        (
+            "yum: {update_cache: yes, state: latest}",
+            Some(r#"exec ["dnf", "--quiet", "makecache"]"#),
+        ),
+        (
+            "dnf: {update_cache: true, enablerepo: 'crb,extras'}",
+            Some(r#"exec ["dnf", "--quiet", "--enablerepo=crb", "--enablerepo=extras", "makecache"]"#),
+        ),
+        (
+            "ansible.builtin.dnf: {update_cache: true, enablerepo: [crb]}",
+            Some(r#"exec ["dnf", "--quiet", "--enablerepo=crb", "makecache"]"#),
+        ),
+        ("dnf: {update_cache: true, enablerepo: '{{ repos }}'}", None),
+        ("dnf: {update_cache: '{{ refresh }}'}", None),
+        ("dnf: {update_cache: false}", None),
+        ("dnf: {update_cache: true, disablerepo: crb}", None),
+        ("dnf: {update_cache: true, use_backend: dnf5}", None),
+        ("package: {update_cache: true}", None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n      register: refreshed\n    - debug: {{msg: '{{{{ refreshed.changed }}}}'}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("dnf-metadata-{i}"), &play);
+        assert_eq!(status, i32::from(argv.is_none()), "{task}: {report}\n{scenario}");
+        let (direct, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        if let Some(argv) = argv {
+            for text in [*argv, "when: not run.dryRun", "changedWhen: false"] {
+                assert!(scenario.contains(text), "{task}: {text}\n{scenario}");
+            }
+            assert!(report.contains("a preview leaves the refresh"), "{report}");
+            assert_eq!(direct, 0, "{task}: {log}");
+            let (exported, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(exported, 0, "{task}: {log}\n{scenario}");
+        } else {
+            assert!(!scenario.contains("\nexec "), "{task}: {scenario}");
+            assert!(report.contains("not converted:"), "{task}: {report}");
+            assert_eq!(direct, 3, "{task}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_removal_keeps_its_literal_selectors() {
     for (i,(task,want)) in [
         ("apt: {name: 'atlas-*', state: absent}", "apt.remove [\"atlas-*\"]"),
