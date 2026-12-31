@@ -1663,11 +1663,11 @@ impl Play<'_> {
     }
 
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
-        if let Some(value) = self.pair_member(base, index) {
-            return value;
-        }
         if let Some(value) = self.capture_or(base, index, line)? {
             return Ok(value);
+        }
+        if let Some(value) = self.pair_member(base, index) {
+            return value;
         }
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {
