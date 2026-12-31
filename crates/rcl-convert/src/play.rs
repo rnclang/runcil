@@ -238,6 +238,8 @@ pub struct State {
     /// The results of the tasks with `no_log`: every field of theirs is a
     /// secret.
     pub(crate) private: HashSet<String>,
+    /// The values of `set_fact` with `no_log`, which stay in their module.
+    pub(crate) unshown: HashSet<String>,
     /// Additional metadata keyed by the scoped alias of fs.stat.
     pub(crate) stat_details: HashMap<String, String>,
     /// The condition that is converted belongs to `assert`.
@@ -1357,7 +1359,7 @@ impl<'a> Play<'a> {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
             Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::Decision | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
             Ty::Major => Typed { ty: Ty::Int, ..t }.present(),
@@ -2982,6 +2984,9 @@ impl<'a> Play<'a> {
                 ..Binding::fact(ident.clone(), t)
             };
             self.bind(&k, binding);
+            if inh.hidden {
+                self.st.unshown.insert(ident.clone());
+            }
             out.push((ident, value));
         }
         self.untagged(node.line, &out, selected, inh);

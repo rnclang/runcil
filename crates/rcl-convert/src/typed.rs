@@ -28,6 +28,9 @@ pub enum Ty {
     Map(Box<Ty>),
     /// The result of an operation.
     Result(Kind),
+    /// Whether a task of another module changed something: a record with the
+    /// one field `changed`. The other fields of the result stay in the module.
+    Decision,
     /// An entry of a file search. Only its path has a translation.
     FileMatch,
     /// `r.stat` of the result of the module `stat`.
@@ -743,7 +746,7 @@ impl Typed {
                 t.code
             )),
             Ty::ServiceManager => Err(SERVICE_MANAGER.into()),
-            Ty::Result(_) | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
+            Ty::Result(_) | Ty::Decision | Ty::FileMatch | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a whole result in a text is not converted: write its fields".into())
             }
         }

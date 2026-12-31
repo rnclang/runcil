@@ -2089,7 +2089,8 @@ impl Play<'_> {
                 | Ty::Empty
                 | Ty::List(_)
                 | Ty::Map(_)
-                | Ty::Record(_) => Ok(Hint {
+                | Ty::Record(_)
+                | Ty::Decision => Ok(Hint {
                     given: t.given,
                     nullable: matches!(t.absent, Absent::Undefined(_)),
                     secret: t.secret,

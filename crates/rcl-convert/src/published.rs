@@ -14,7 +14,7 @@ use crate::jinja::Expr;
 use crate::play::{Binding, Found, Inherit, Play, ident};
 use crate::roles::{Module, Project};
 use crate::source::Step;
-use crate::typed::{Absent, Field, Given, Ty, Typed, level};
+use crate::typed::{Absent, Given, Ty, Typed, level};
 
 /// A variable with the file of the module that sets it.
 type Name = (PathBuf, String);
@@ -78,13 +78,20 @@ impl Play<'_> {
         }
         let facts = self.changes.facts.set.iter();
         let names: BTreeSet<String> = sets.iter().chain(facts).cloned().collect();
-        let mut out = Vec::new();
+        let mut out: Vec<Output> = Vec::new();
         for name in names {
             if !self.project.publishes(path, &name) {
                 continue;
             }
             if let Some((ty, given, code)) = self.output(&name) {
-                let field = ident(&name);
+                // Two variables, such as x and _x, can give one identifier.
+                let base = ident(&name);
+                let mut field = base.clone();
+                let mut n = 1;
+                while out.iter().any(|o| o.field == field) {
+                    n += 1;
+                    field = format!("{base}_{n}");
+                }
                 out.push(Output {
                     name,
                     field,
@@ -115,6 +122,7 @@ impl Play<'_> {
             || b.on_request
             || self.st.protected.contains(&b.ident)
             || self.st.private.contains(&b.ident)
+            || self.st.unshown.contains(&b.ident)
             || self.st.included.contains(&b.ident)
         {
             return None;
@@ -127,28 +135,27 @@ impl Play<'_> {
             if changed.secret || changed.absent != Absent::Never {
                 return None;
             }
-            let field = Field {
-                name: "changed".into(),
-                ty: Ty::Bool,
-                optional: false,
-            };
             let code = format!("{{changed: {}}}", changed.code);
-            return Some((Ty::Record(vec![field]), Given::default(), code));
+            return Some((Ty::Decision, Given::default(), code));
         }
         let value = self.bound(&b);
-        if value.absent != Absent::Never || !simple(&value.ty) {
+        if value.absent != Absent::Never || !(simple(&value.ty) || value.ty == Ty::Decision) {
             return None;
         }
         Some((value.ty, value.given, value.code))
     }
 
-    /// Remembers the names whose value is the result of a task.
+    /// Remembers the names whose value is the result of a task at the end of
+    /// the file. The results that a module in it keeps are there already.
     pub(crate) fn note_results(&mut self, sets: &[String]) {
-        for name in sets {
-            if let Some(Found::Bound(b)) = self.lookup(name)
-                && matches!(b.ty, Ty::Result(_))
-            {
-                self.results.insert(name.clone());
+        let names: Vec<String> = sets.iter().chain(&self.results).cloned().collect();
+        for name in names {
+            if let Some(Found::Bound(b)) = self.lookup(&name) {
+                if matches!(b.ty, Ty::Result(_) | Ty::Decision) {
+                    self.results.insert(name);
+                } else {
+                    self.results.remove(&name);
+                }
             }
         }
     }

@@ -15585,7 +15585,43 @@ fn a_module_publishes_only_what_another_file_reads() {
     let command = "- command: tool\n  register: got\n  changed_when: false\n";
     let size = "- set_fact: {size: '{{ got.stdout }}', other: x}\n";
     let read = "    - debug: {msg: '{{ size }}'}\n";
-    let rows: [(String, String, bool, &[&str]); 11] = [
+    let decision = "- debug: {msg: x}\n      when: got.changed\n";
+    let rows: [(String, String, bool, &[&str]); 16] = [
+        // Two names that give one identifier.
+        (
+            "- set_fact: {size: a, _size: b}\n".into(),
+            format!("{call}    - debug: {{msg: '{{{{ size }}}} {{{{ _size }}}}'}}\n"),
+            true,
+            &["    size: size_2", "    size_2: size"],
+        ),
+        // no_log holds for set_fact too.
+        (
+            "- set_fact: {size: a}\n  no_log: true\n".into(),
+            format!("{call}{read}"),
+            false,
+            &[],
+        ),
+        // A default must not hide a field that stays in the module.
+        (
+            command.into(),
+            format!(
+                "{call}    {decision}    - debug: {{msg: '{{{{ got.stdout | default(1) }}}}'}}\n"
+            ),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            command.into(),
+            format!("{call}    {decision}    - debug: {{msg: x}}\n      when: got.rc is defined\n"),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
+        (
+            command.into(),
+            format!("{call}    {decision}    - debug: {{msg: x}}\n      when: got is failed\n"),
+            false,
+            &["    got: {changed: got.changed == true}"],
+        ),
         (
             format!("{command}{size}"),
             format!("{call}{read}"),

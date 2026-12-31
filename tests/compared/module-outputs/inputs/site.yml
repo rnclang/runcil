@@ -11,6 +11,12 @@
         dest: "{{ out }}/play"
         mode: "0600"
         content: "{{ size }} {{ chosen }} {{ proposed.changed }}"
+    # The decision passes through a role that runs the first one again.
+    - include_role: {name: around}
+    - copy:
+        dest: "{{ out }}/again"
+        mode: "0600"
+        content: "{{ proposed.changed }}"
     - include_role: {name: inner}
       vars: {word: second}
     - copy:

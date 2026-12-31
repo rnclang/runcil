@@ -1395,6 +1395,14 @@ impl Play<'_> {
             Ty::Empty => "list[string]".into(),
             Ty::List(t) => format!("list[{}]", self.type_text(t, hint)?),
             Ty::Record(fields) => self.declare_type(hint, fields)?,
+            Ty::Decision => {
+                let changed = Field {
+                    name: "changed".into(),
+                    ty: Ty::Bool,
+                    optional: false,
+                };
+                self.declare_type(hint, &[changed])?
+            }
             Ty::Map(t) => format!("map[{}]", self.type_text(t, hint)?),
             _ => return Err("a value of this type is not converted".into()),
         })
@@ -1481,6 +1489,15 @@ impl Play<'_> {
                 let field = self.result_field(&b, kind, name)?;
                 Ok(Typed { secret, ..field })
             }
+            Ty::Decision if name == "changed" => Ok(Typed::new(
+                format!("{}.changed", b.at(level::ATOM)),
+                Ty::Bool,
+                level::ATOM,
+            )),
+            // A default would hide that the value is another one here.
+            Ty::Decision => Err(format!(
+                "a module gives only changed of the result of a task, and {name} is read here"
+            )),
             Ty::Stat => Ok(Typed {
                 secret: b.secret,
                 ..self.stat_field(&b, name)?
@@ -2380,11 +2397,7 @@ impl Play<'_> {
                     self.wants_decision(a);
                 }
                 let t = self.expr(a, None, line)?;
-                // A result from another module is a record with its decision.
-                if matches!(name, "changed" | "change")
-                    && let Ty::Record(fields) = &t.ty
-                    && matches!(fields.as_slice(), [f] if f.name == "changed" && f.ty == Ty::Bool)
-                {
+                if matches!(name, "changed" | "change") && t.ty == Ty::Decision {
                     return self.attr(a, "changed", line);
                 }
                 let Ty::Result(kind) = t.ty else {
