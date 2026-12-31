@@ -16849,6 +16849,62 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             ],
             None,
         ),
+        // The handler belongs to a role that both roles include.
+        (
+            "handler-shared",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", "- include_role: {name: d}\n"),
+                ("roles/c/tasks/main.yml", "- include_role: {name: d}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- command: tool\n  register: x\n  notify: h\n",
+                ),
+                (
+                    "roles/d/handlers/main.yml",
+                    "- name: h\n  debug: {msg: '{{ x.stdout }}'}\n",
+                ),
+            ],
+            None,
+        ),
+        (
+            "handler-shared-replaced",
+            "  roles: [b, c]\n",
+            vec![
+                ("roles/b/tasks/main.yml", "- include_role: {name: d}\n"),
+                ("roles/c/tasks/main.yml", "- set_fact: {x: later}\n"),
+                (
+                    "roles/d/tasks/main.yml",
+                    "- set_fact: {x: early}\n- command: tool\n  notify: h\n",
+                ),
+                ("roles/d/handlers/main.yml", handler),
+            ],
+            Some(later),
+        ),
+        // Ansible runs the dependency only for the first item.
+        (
+            "loop-dependency",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: n}\n",
+            vec![
+                ("roles/a/tasks/main.yml", "- set_fact: {x: 'v-{{ n }}'}\n"),
+                ("roles/b/meta/main.yml", "dependencies: [a]\n"),
+                ("roles/b/tasks/main.yml", shows),
+            ],
+            Some(again),
+        ),
+        // The name of a loop is taken when the play gives the variable.
+        (
+            "loop-name",
+            "  vars: {x: play}\n  roles: [o]\n",
+            vec![
+                (
+                    "roles/o/tasks/main.yml",
+                    "- include_role: {name: c}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n- include_role: {name: c}\n",
+                ),
+                ("roles/c/tasks/main.yml", shows),
+            ],
+            None,
+        ),
         (
             "protected-merge",
             "  vars: {flag: true}\n  roles: [a, b]\n",

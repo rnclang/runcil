@@ -212,16 +212,16 @@ impl Play<'_> {
 
     /// The error for a task or a module that sets one of `names` while the
     /// handlers of a role wait that read it. The module of the role has the
-    /// value of the time when it was invoked. `module` is the one that sets
-    /// them.
+    /// value of the time when it was invoked. `setters` has the files of
+    /// the module that sets them.
     pub(crate) fn not_awaited<'n>(
         &self,
         mut names: impl Iterator<Item = &'n String>,
-        module: Option<&Path>,
+        setters: &Setters,
     ) -> Result<(), Reason> {
         let waits = |name: &&String| {
-            let mut waiting = self.st.notified.iter().filter_map(Waiting::late);
-            waiting.any(|late| Some(late.module.as_path()) != module && late.names.contains(*name))
+            let mut waiting = self.st.notified.iter().flat_map(Waiting::late);
+            waiting.any(|late| late.waits_for(name, setters))
         };
         match names.find(waits) {
             Some(name) => Err(format!(

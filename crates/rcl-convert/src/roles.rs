@@ -751,7 +751,7 @@ pub struct Module {
     /// Those of its names that are results of tasks.
     pub(crate) results: HashSet<String>,
     /// The variables that the handlers read which it gives to its caller.
-    pub(crate) late: BTreeSet<String>,
+    pub(crate) late: Vec<crate::flush::Late>,
 }
 
 /// A variable of the caller of a module.
@@ -1648,10 +1648,17 @@ fn close(
     let replaces = sets.iter().filter(|n| left(n) < count(n));
     let replaces = replaces.cloned().collect();
     let gives = !p.st.notified.is_empty() && !p.st.flushed_last;
-    let mut late = BTreeSet::new();
+    let mut late: Vec<crate::flush::Late> = Vec::new();
     for waiting in p.st.notified.iter().filter(|_| gives) {
-        let names = waiting.late().map_or(&p.late, |late| &late.names);
-        late.extend(names.iter().cloned());
+        let own = matches!(waiting, Waiting::Own(_)).then(|| crate::flush::Late {
+            names: p.late.clone(),
+            setters: p.changes.setters.clone(),
+        });
+        for one in own.iter().chain(waiting.late()) {
+            if !late.contains(one) {
+                late.push(one.clone());
+            }
+        }
     }
     let passes = p.st.passes || crate::play::fails_later(&file.steps, true);
     let loses = p.st.loses || crate::play::fails_later(&file.steps, false) || passes && !gives;
@@ -2689,7 +2696,7 @@ impl Play<'_> {
             ));
         }
         self.overrules(&module, &before)?;
-        self.repeats(&module, &ran)?;
+        self.repeats(&module, &ran, each.is_some())?;
         // Of several handlers with one name, Ansible runs the last one of
         // the play, also for the tasks of another role.
         for (handler, text) in &module.handlers {
@@ -2703,12 +2710,14 @@ impl Play<'_> {
                 ));
             }
         }
+        let looped = each.is_some();
         let step = self.invoke(&module, names, inh, node, title, when, each)?;
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
         }
         self.first_runs(std::iter::once(&key), &module, &earlier);
-        self.has_run(&module, &format!("the role {name}"), &earlier, node.line);
+        let what = format!("the role {name}");
+        self.has_run(&module, &what, &earlier, looped, node.line);
         Ok(vec![Item::Step(step)])
     }
 
@@ -2718,10 +2727,11 @@ impl Play<'_> {
         module: &Module,
         what: &str,
         earlier: &crate::plays::Setters,
+        looped: bool,
         line: usize,
     ) {
         let again: Vec<String> = self
-            .again(module)
+            .again(module, looped)
             .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
             .collect();
         if !again.is_empty() {
@@ -2741,10 +2751,12 @@ impl Play<'_> {
         }
     }
 
-    /// The roles inside `module` that ran before with the same variables.
-    /// Ansible does not run them again, and the module does.
-    fn again<'m>(&'m self, module: &'m Module) -> impl Iterator<Item = &'m PathBuf> {
-        let ran = module.ran.iter().filter(|r| self.st.ran.contains(r));
+    /// The roles inside `module` that ran before with the same variables, or
+    /// that run for each item of a loop. Ansible does not run them again, and
+    /// the module does.
+    fn again<'m>(&'m self, module: &'m Module, looped: bool) -> impl Iterator<Item = &'m PathBuf> {
+        let ran = module.ran.iter();
+        let ran = ran.filter(move |r| looped || self.st.ran.contains(r));
         ran.map(|(dir, _)| dir)
             .filter(|dir| !duplicates(self.project, dir))
     }
@@ -2753,8 +2765,13 @@ impl Play<'_> {
     /// another file has replaced, or if the results of its tasks are read:
     /// they are those of the second run. `ran` has what was set around the
     /// first runs, without this module.
-    fn repeats(&self, module: &Module, ran: &crate::plays::Runs) -> Result<(), Reason> {
-        for dir in self.again(module) {
+    fn repeats(
+        &self,
+        module: &Module,
+        ran: &crate::plays::Runs,
+        looped: bool,
+    ) -> Result<(), Reason> {
+        for dir in self.again(module, looped) {
             let Some(role) = self.project.module(dir) else {
                 continue;
             };
@@ -2765,7 +2782,9 @@ impl Play<'_> {
                 let since = ran.get(dir).and_then(|around| around.since.get(*name));
                 let inside = module.runs.get(dir);
                 let inside = inside.and_then(|around| around.before.get(*name));
-                let mut all = since.into_iter().chain(inside).flatten();
+                // The next item comes after all tasks of the module.
+                let item = module.changes.setters.get(*name).filter(|_| looped);
+                let mut all = since.into_iter().chain(inside).chain(item).flatten();
                 all.any(|file| !files.contains(file))
             };
             let replaced = names.into_iter().find(other).map(|(name, _)| name);
@@ -3176,14 +3195,15 @@ impl Play<'_> {
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         self.overrules(&module, &before)?;
-        self.repeats(&module, &ran)?;
+        self.repeats(&module, &ran, each.is_some())?;
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
             self.keeps(&module, runs);
             return Ok(Vec::new());
         }
+        let looped = each.is_some();
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
-        self.has_run(&module, &module.name, &earlier, node.line);
+        self.has_run(&module, &module.name, &earlier, looped, node.line);
         Ok(vec![Item::Step(step)])
     }
 
@@ -3268,10 +3288,10 @@ impl Play<'_> {
             return Ok(());
         }
         let facts = &module.changes.facts;
-        self.not_awaited(facts.set.iter().chain(&facts.included), Some(&module.path))?;
-        let waiting = self.st.notified.iter().filter_map(Waiting::late);
-        let mut own = waiting.filter(|late| late.module == module.path);
-        let name = own.find_map(|late| late.names.iter().find(|name| facts.set.contains(*name)));
+        let setters = &module.changes.setters;
+        self.not_awaited(facts.set.iter().chain(&facts.included), setters)?;
+        let mut waiting = self.st.notified.iter().flat_map(Waiting::late);
+        let name = waiting.find_map(|late| late.names.iter().find(|n| facts.set.contains(*n)));
         if let Some(name) = name {
             self.note(
                 line,
@@ -3441,6 +3461,7 @@ impl Play<'_> {
         let alias = self.module_alias(module);
         let free = |take: &Take| {
             !self.st.used.contains(&take.ident)
+                && !self.st.loops.contains(&take.ident)
                 && match take.give {
                     Give::Nothing => true,
                     Give::Secret | Give::Manager => false,
@@ -3702,11 +3723,14 @@ impl Play<'_> {
                     false => own_names(node),
                 };
                 let given = |name: &String| names.contains(name) && !weak.contains(name);
-                let read = self.reached(module.late.iter().cloned().collect());
-                let late = crate::flush::Late {
-                    module: module.path.clone(),
-                    names: read.into_iter().filter(|name| !given(name)).collect(),
-                };
+                let late = module.late.iter().map(|late| {
+                    let read = self.reached(late.names.iter().cloned().collect());
+                    crate::flush::Late {
+                        names: read.into_iter().filter(|name| !given(name)).collect(),
+                        setters: late.setters.clone(),
+                    }
+                });
+                let late = late.collect();
                 self.st.notified.push(Waiting::Included(what, None, late));
                 self.order_note(line);
             }

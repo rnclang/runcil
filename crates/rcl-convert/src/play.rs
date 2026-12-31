@@ -1046,6 +1046,12 @@ impl<'a> Play<'a> {
     /// its value under a key, which is the name then.
     pub(crate) fn param_name(&mut self, name: &str, line: usize) -> String {
         let key = self.project.key(name);
+        // The name of a loop before it would hide the parameter.
+        for name in [key.as_ref(), Some(&ident(name))].into_iter().flatten() {
+            if self.st.loops.contains(name) {
+                self.st.used.insert(name.clone());
+            }
+        }
         let free = |key: &String| !self.st.used.contains(key) && !self.option_taken(key);
         let Some(key) = key.filter(free) else {
             return self.fresh(name, line, "variable");
@@ -1863,7 +1869,8 @@ impl<'a> Play<'a> {
         self.note_changes(node);
         if !inh.handler && node.get("block").is_none() {
             let (set, included) = self.names_below(node);
-            self.not_awaited(set.iter().chain(&included), None)?;
+            let setters = crate::plays::Setters::default();
+            self.not_awaited(set.iter().chain(&included), &setters)?;
         }
         if let Some(value) = node.get("run_once") {
             self.per_host(value)?;
