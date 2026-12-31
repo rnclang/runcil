@@ -39,6 +39,8 @@ const PROJECT: &str =
 #[derive(Default)]
 struct Shared {
     out: Conversion,
+    /// The directory of the entry playbook, if its imports join it.
+    entry: Option<PathBuf>,
     /// The files of the input in the order in which they were read.
     inputs: Vec<String>,
     /// The templates and the files of `@embed` by their paths, also
@@ -136,6 +138,19 @@ impl Project {
     /// Another playbook begins, which gets nothing from the one before.
     pub(crate) fn begins(&self) {
         self.shared.borrow_mut().facts = crate::plays::Facts::default();
+    }
+
+    /// Notes the directory of the entry playbook, whose plays and those of
+    /// its imports become one scenario.
+    pub(crate) fn enters(&self, dir: &Path) {
+        self.shared.borrow_mut().entry = Some(key(dir));
+    }
+
+    /// Whether the directory of a playbook is another one than that of the
+    /// entry playbook.
+    pub(crate) fn is_elsewhere(&self, dir: &Path) -> bool {
+        let entry = self.shared.borrow().entry.clone();
+        entry.is_some_and(|entry| entry != key(dir))
     }
 
     /// Notes where the next play runs.
@@ -694,6 +709,9 @@ pub struct Module {
     pub(crate) calls: Vec<Call>,
     /// The defaults of roles in it that its caller cannot replace.
     pub(crate) kept: Vec<String>,
+    /// The variables that choose one of its source files, with the values for
+    /// which it has one.
+    pub(crate) chosen: Vec<(String, Vec<String>)>,
     /// The defaults that became secrets for the caller for which it was
     /// converted.
     pub(crate) sealed: Vec<String>,
@@ -733,6 +751,9 @@ pub(crate) struct SourceScope {
     pub(crate) one_local_host: bool,
     /// A short name can designate different roles in different directories.
     pub(crate) role: Option<(String, PathBuf)>,
+    /// The directories of the roles that call this one, the nearest first.
+    /// Ansible looks for the files of a task there too.
+    pub(crate) callers: Vec<PathBuf>,
 }
 
 impl SourceScope {
@@ -741,6 +762,10 @@ impl SourceScope {
             book: self.book.clone(),
             one_local_host: self.one_local_host,
             role: Some((name.to_owned(), dir.to_owned())),
+            callers: (self.role.iter().map(|(_, dir)| dir))
+                .chain(&self.callers)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -788,7 +813,24 @@ fn task_dirs(dir: &Path) -> [PathBuf; 2] {
 }
 
 /// Adds the words of a role that can be names of variables.
-fn words_of_role(role: &Role, read: &mut HashSet<String>) {
+fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
+    // A template can also come from the directory of the playbook.
+    let mut texts = Vec::new();
+    for path in book.into_iter().flat_map(|_| role.task_files()) {
+        let tasks = disk::words(path).and_then(|text| crate::yaml::parse(&text).ok());
+        for src in tasks.iter().flat_map(template_names) {
+            if let Some(("playbook_dir", rest)) = crate::sources::anchored(&Arg::string(&src))
+                && let Some(file) = book.and_then(|dir| disk::local_file(dir, Path::new(rest)))
+            {
+                texts.extend(disk::words(file));
+            }
+        }
+    }
+    for text in texts {
+        let mut words = Vec::new();
+        names_in(&text, &mut words);
+        read.extend(words);
+    }
     // The other files of a role do not go through Jinja2.
     let parts = ["templates", "defaults", "vars", "meta"];
     let inputs = parts
@@ -1420,6 +1462,7 @@ fn close(
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
         kept: std::mem::take(&mut p.kept),
+        chosen: std::mem::take(&mut p.chosen),
         sealed: std::mem::take(&mut p.sealed),
         gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
@@ -2005,7 +2048,7 @@ impl Play<'_> {
         while let Some((call, dirs)) = todo.pop() {
             self.project.ahead(|| {
                 if let Some(role) = call.follow(self, &dirs, &mut seen) {
-                    words_of_role(&role, read);
+                    words_of_role(&role, self.outer.sources.book.as_deref(), read);
                     let next = roles_of(self.project, &role);
                     todo.extend(next.into_iter().map(|call| (call, dirs_of(&role.dir))));
                 }
@@ -2337,7 +2380,8 @@ impl Play<'_> {
         } else {
             self.project.module(&key)
         };
-        let module = match cached.filter(|m| self.outer.sources.in_role(name, dir).accepts(m)) {
+        let scope = self.outer.sources.in_role(name, dir);
+        let module = match cached.filter(|m| scope.accepts(m) && self.has_files_of(m)) {
             Some(m) => m,
             None => {
                 if !self.project.open(&key) {
@@ -2407,6 +2451,23 @@ impl Play<'_> {
         Ok(vec![Item::Step(step)])
     }
 
+    /// Whether `module` has a source file for each value that this call gives
+    /// to a variable in the name of one. It was made for another call.
+    fn has_files_of(&self, module: &Module) -> bool {
+        module.chosen.iter().all(|(name, known)| {
+            let texts = match self.lookup(name) {
+                Some(Found::Value(v)) => v.literal_text().map(str::to_owned).into_iter().collect(),
+                Some(Found::Bound(b)) => b.known.map_or(b.given.texts, |text| vec![text]),
+                Some(Found::Hidden(_)) | None => {
+                    let hint = self.outer.hints.get(name);
+                    hint.map(|h| h.given.texts.clone()).unwrap_or_default()
+                }
+            };
+            let mut texts = texts.iter();
+            texts.all(|text| text.contains('\0') || known.contains(text))
+        })
+    }
+
     fn make_role(
         &mut self,
         name: &str,
@@ -2421,7 +2482,7 @@ impl Play<'_> {
             return Err("tasks_from with role argument validation is not converted".into());
         }
         let mut read = HashSet::new();
-        words_of_role(&role, &mut read);
+        words_of_role(&role, self.outer.sources.book.as_deref(), &mut read);
         let mut below = HashSet::new();
         let names = roles_of(self.project, &role).into_iter();
         let names = names.map(|name| (name, dirs_of(dir))).collect();
@@ -2749,7 +2810,7 @@ impl Play<'_> {
         let module = match self
             .project
             .module(key)
-            .filter(|m| self.outer.sources.accepts(m))
+            .filter(|m| self.outer.sources.accepts(m) && self.has_files_of(m))
         {
             Some(m) => m,
             None => {

@@ -724,13 +724,27 @@ impl Play<'_> {
             "omit" => Err("omit is converted only as default(omit)".into()),
             "loop" => Err("the variable loop of Jinja2 is not converted".into()),
             "playbook_dir" => {
+                let book = self.outer.sources.book.clone();
+                if let Some(book) = book
+                    .as_deref()
+                    .filter(|book| self.project.is_elsewhere(book))
+                {
+                    return Err(format!(
+                        "playbook_dir of an imported playbook in another directory is not converted: it is {} there, and the run has one playbook_dir for all plays",
+                        book.display()
+                    ));
+                }
                 // A scenario can move after conversion. Only its caller knows
-                // which controller tree contains the original entry.
+                // which controller tree contains the original playbook.
                 let b = self.parameter(name, Ty::Str, None, false, line)?;
+                let place = match book.filter(|book| !book.as_os_str().is_empty()) {
+                    Some(book) => format!("the playbook, {} here,", book.display()),
+                    None => "the entry playbook".to_owned(),
+                };
                 self.note(
                     line,
                     format!(
-                        "give {} the absolute directory of the entry playbook on the controller",
+                        "give {} the absolute directory of {place} on the controller",
                         b.ident
                     ),
                 );
@@ -1701,11 +1715,16 @@ impl Play<'_> {
         let (Ty::List(t), Absent::Never, Expr::Int(n)) = (&list.ty, &list.absent, index) else {
             return element_at(list, index);
         };
+        let at = match n.checked_neg().filter(|n| *n > 0) {
+            Some(_) if !is_name(&list.code) => return element_at(list, index),
+            Some(distance) => format!("len({}) - {distance}", list.code),
+            None => n.to_string(),
+        };
         Ok(Typed {
             absent: Absent::Undefined(format!("the element {n}")),
             given: list.given.element(),
             ..Typed::new(
-                format!("at({}, {n})", list.code),
+                format!("at({}, {at})", list.code),
                 (**t).clone(),
                 level::ATOM,
             )
@@ -3515,7 +3534,7 @@ impl Play<'_> {
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
-            Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
+            Expr::Index(list, n) if matches!(**n, Expr::Int(_)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")
                     && args.list.is_empty()

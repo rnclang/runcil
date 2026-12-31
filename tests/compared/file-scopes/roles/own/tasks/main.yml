@@ -1,0 +1,4 @@
+- copy:
+    src: shared
+    dest: "{{ out }}/own"
+    mode: "0644"

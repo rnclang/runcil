@@ -1,0 +1,5 @@
+# A template beside the playbook reads the default of another role.
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  roles: [sets, anchored]

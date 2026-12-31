@@ -27,9 +27,12 @@ program, connects to no machine and needs neither Ansible nor Python. It
 writes below the output directory and replaces no file there.
 
 When a path refers to `playbook_dir`, pass the absolute directory of the
-entry playbook on the controller. For example, for `deploy/site.yml`, use
+playbook on the controller. For example, for `deploy/site.yml`, use
 `runcil run out/site.rcl --playbook-dir "$PWD/deploy"`. Roles use that same
-directory. The path stays out of the generated files, so a different checkout
+directory. A playbook that another one imports has its own directory in
+Ansible, and `convert` writes a scenario of its own for it. A direct run has
+one value for all plays, so there `playbook_dir` of an imported playbook in
+another directory is reported. The path stays out of the generated files, so a different checkout
 can supply its own location. This parameter supplies text to a step. File
 lookups and imports still need paths the converter can resolve at conversion.
 
@@ -95,7 +98,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
-| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
+| `vars_files` of a play | a plain YAML or JSON map, or an ordered list of paths to such maps. A file overrides play `vars`, and each later file overrides earlier keys. Paths are literal and relative to the playbook that declares them, including in an imported play. A file with this name below `vars/` beside that playbook comes first, as in Ansible. A path can begin with `{{ playbook_dir }}/` before the fixed name. Other expressions are reported. Paths must end in `.yml`, `.yaml`, or `.json` and stay inside the project (`--project-root` for a shared parent). Links, lists of alternative paths, and encrypted files are reported. Converted source includes the values. Use only public configuration here and pass secrets separately. |
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |

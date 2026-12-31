@@ -1,0 +1,4 @@
+- copy:
+    src: "{{ file }}"
+    dest: "{{ out }}/names-{{ file }}"
+    mode: "0644"

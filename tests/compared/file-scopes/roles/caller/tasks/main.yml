@@ -1,0 +1,4 @@
+- copy:
+    src: shared
+    dest: "{{ out }}/caller"
+    mode: "0644"

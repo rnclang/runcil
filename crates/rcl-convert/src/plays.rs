@@ -324,6 +324,7 @@ pub(crate) fn join(
     };
     reading.read(path, text, None)?;
     let Reading { books, plays, .. } = reading;
+    project.enters(path.parent().unwrap_or(Path::new("")));
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let name = PathBuf::from(format!("{stem}.rcl"));
     let mut out = Joined::default();

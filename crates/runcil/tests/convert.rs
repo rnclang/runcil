@@ -15674,6 +15674,105 @@ fn inventory_references_in_an_address_never_guess_a_destination() {
 }
 
 #[test]
+fn a_file_or_a_name_with_two_meanings_is_reported() {
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, i32, &'a str);
+    let play = |body: &str| format!("- hosts: all\n  gather_facts: false\n{body}");
+    let copies = "- copy: {src: x.txt, dest: /srv/x, mode: '0644'}\n";
+    let nested = play("  roles: [q]\n");
+    let both = play("  roles: [r, q]\n");
+    let defaults = play("  roles: [r, s, q]\n");
+    let account = play(
+        "  vars: {user: root}\n  tasks:\n    - getent: {database: passwd, key: '{{ user }}'}\n    - template: {src: a.j2, dest: /srv/a, mode: '0644'}\n",
+    );
+    let imports = format!(
+        "{}- import_playbook: sub/p.yml\n",
+        play("  tasks:\n    - command: a\n")
+    );
+    let below = play("  tasks:\n    - command: 'cat {{ playbook_dir }}/f'\n");
+    let caller = "stands beside the tasks and in a role that calls this one";
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "caller",
+            vec![
+                ("a.yml", &nested),
+                ("roles/q/tasks/main.yml", "- include_role: {name: r}\n"),
+                ("roles/q/files/x.txt", "caller\n"),
+                ("roles/r/tasks/main.yml", copies),
+                ("roles/r/tasks/x.txt", "beside\n"),
+            ],
+            1,
+            caller,
+        ),
+        // The first call has no calling role, and the second one has.
+        (
+            "second-caller",
+            vec![
+                ("a.yml", &both),
+                ("roles/q/tasks/main.yml", "- include_role: {name: r}\n"),
+                ("roles/q/files/x.txt", "caller\n"),
+                ("roles/r/tasks/main.yml", copies),
+                ("roles/r/tasks/x.txt", "beside\n"),
+            ],
+            1,
+            caller,
+        ),
+        (
+            "defaults",
+            vec![
+                ("a.yml", &defaults),
+                ("roles/r/defaults/main.yml", "bar: one\n"),
+                ("roles/r/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                ("roles/s/defaults/main.yml", "bar: two\n"),
+                ("roles/s/tasks/main.yml", "- debug: {msg: '{{ bar }}'}\n"),
+                (
+                    "roles/q/tasks/main.yml",
+                    "- template: {src: '{{ playbook_dir }}/templates/x.j2', dest: /srv/q, mode: '0644'}\n",
+                ),
+                ("templates/x.j2", "{{ bar | default('none') }}\n"),
+            ],
+            1,
+            "the roles r and s have different defaults for bar",
+        ),
+        (
+            "account",
+            vec![
+                ("a.yml", &account),
+                (
+                    "templates/a.j2",
+                    "{% for user in ['root', 'daemon'] %}\n{{ ansible_facts.getent_passwd[user][4] }}\n{% endfor %}\n",
+                ),
+            ],
+            1,
+            "here a name of the template has it",
+        ),
+        // Each scenario of the export has its own parameter.
+        (
+            "imported",
+            vec![("a.yml", &imports), ("sub/p.yml", &below)],
+            0,
+            "the absolute directory of the playbook, sub here, on the controller",
+        ),
+    ];
+    for (name, files, status, why) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("two-meanings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, status, "{name}: {report}");
+        assert!(report.contains(why), "{name}: {report}");
+        // A direct run has one value of playbook_dir for all plays.
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_removal_keeps_its_literal_selectors() {
     for (i,(task,want)) in [
         ("apt: {name: 'atlas-*', state: absent}", "apt.remove [\"atlas-*\"]"),
