@@ -138,6 +138,10 @@ fn conditions(node: &Node) -> Option<Vec<Expr>> {
 
 /// Whether the task has a loop that can have no element.
 fn can_be_empty(node: &Node) -> bool {
+    // The parameters of a lookup can be present even when no record has children.
+    if node.get("with_subelements").is_some() {
+        return true;
+    }
     let lists = LOOPS.iter().filter_map(|k| node.get(k));
     lists
         .map(Node::items)

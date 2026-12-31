@@ -634,6 +634,9 @@ impl Play<'_> {
                     self.st.depth -= 1;
                     out
                 }
+                Found::Bound(b) if b.pair => Err(format!(
+                    "read {name} at index 0 or 1 instead of the whole subelements pair"
+                )),
                 Found::Bound(b) if self.st.inside.contains(&b.ident) => Err(format!(
                     "the default of {name} in its role reads a fact, and only the role has the value: set {name} in the vars of the play"
                 )),
@@ -1740,6 +1743,9 @@ impl Play<'_> {
         }
         if let Some(value) = self.capture_or(base, index, line)? {
             return Ok(value);
+        }
+        if let Some(value) = self.pair_member(base, index) {
+            return value;
         }
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {

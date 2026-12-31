@@ -12861,6 +12861,88 @@ fn the_values_of_a_role_map_can_be_records() {
 }
 
 #[test]
+fn parent_child_loops_keep_the_two_parent_shapes_separate() {
+    let source = r#"- hosts: all
+  vars:
+    services:
+      - {name: blue, ports: [80, 80]}
+      - {name: empty, ports: []}
+      - {name: green}
+  tasks:
+    - debug:
+        msg: "lookup {{ pair.0.name }} {{ pair.1 }} {{ pair.0.ports is defined }}"
+      with_subelements: ["{{ services }}", ports, {skip_missing: true}]
+      loop_control:
+        loop_var: pair
+    - debug:
+        msg: "filter {{ item[0].name }} {{ item[1] }} {{ item[0].ports is defined }}"
+      loop: "{{ services | subelements('ports', skip_missing=True) }}"
+"#;
+    let (dir, status, scenario, report) = convert_text("two-parents", source);
+    assert_eq!(status, 0, "{report}");
+    assert!(scenario.contains("each: pair in flatten("), "{scenario}");
+    assert!(
+        scenario.contains("$(pair.parent.name) $(pair.child) False"),
+        "{scenario}"
+    );
+    assert!(
+        scenario.contains("$(item.parent.name) $(item.child)"),
+        "{scenario}"
+    );
+    assert!(scenario.contains(".ports ?? []"), "{scenario}");
+    assert!(!scenario.contains("subelements"), "{scenario}");
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{report}");
+}
+
+#[test]
+fn parent_child_loops_reject_ambiguous_pairs_and_invalid_lists() {
+    let source = r#"- hosts: all
+  vars:
+    services:
+      - {name: blue, ports: [80]}
+      - {name: green}
+  tasks:
+    - debug:
+        msg: "{{ item.0.name }} {{ item.1 }}"
+      with_subelements: ["{{ services }}", ports, {skip_missing: true}]
+"#;
+    let lookup = r#"with_subelements: ["{{ services }}", ports, {skip_missing: true}]"#;
+    for (i, text) in [
+        source.replace(", {skip_missing: true}", ""),
+        source.replace("skip_missing: true", "skip: true"),
+        source.replace("ports, {", "ports.numbers, {"),
+        source.replace("name: green", "name: green, skipped: true"),
+        source.replace("item.0.name", "item.parent.name"),
+        source.replace("item.1", "item[2]"),
+        source.replace("item.1", "item[choice]"),
+        source.replace("item.1", "item"),
+        source.replace("ports: [80]", "ports: 80"),
+        source.replace("ports: [80]", "ports: null"),
+        source.replace(lookup, r#"loop: "{{ services | subelements('ports') }}""#),
+        source.replace(
+            lookup,
+            r#"loop: "{{ services | subelements('ports', skip_missing='false') }}""#,
+        ),
+        source.replace(
+            lookup,
+            r#"loop: "{{ services | subelements('ports', extra=True) }}""#,
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (dir, status, scenario, report) = convert_text(&format!("bad-child-{i}"), text);
+        assert_eq!(status, 1, "{text}\n{report}");
+        assert!(scenario.contains("fail "), "{text}\n{scenario}");
+        assert!(report.contains("not converted:"), "{text}\n{report}");
+        let (status, report) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(status, 3, "{text}\n{report}");
+        assert!(report.contains("RCL2110"), "{text}\n{report}");
+    }
+}
+
+#[test]
 fn with_dict_binds_the_same_pairs_as_dict2items() {
     let play = r#"- hosts: all
   gather_facts: false

@@ -81,6 +81,8 @@ fn positions(e: &Expr) -> Option<&str> {
 #[derive(Debug, Clone)]
 pub(crate) struct Binding {
     pub(crate) position: Option<Box<Position>>,
+    /// A parent and a child, read by their positions in the source pair.
+    pub(crate) pair: bool,
     pub ident: String,
     pub ty: Ty,
     /// The original type of a plain YAML value, before conversion.
@@ -142,6 +144,7 @@ impl Binding {
             ident,
             ty,
             position: None,
+            pair: false,
             yaml_type: None,
             absent: Absent::Never,
             known: None,
@@ -382,7 +385,13 @@ impl Inherit {
 }
 
 /// The loop keywords that bind an item during conversion.
-pub(crate) const LOOPS: [&str; 4] = ["loop", "with_items", "with_list", "with_dict"];
+pub(crate) const LOOPS: [&str; 5] = [
+    "loop",
+    "with_items",
+    "with_list",
+    "with_dict",
+    "with_subelements",
+];
 
 /// Read a single mapping expression just as a loop with dict2items.
 /// The use analysis and the conversion must see the same filter.
@@ -432,7 +441,7 @@ fn item_modes(list: &Node, name: &str, mode: &Node) -> Option<BTreeSet<String>> 
 }
 
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 25] = [
+const TASK_KEYS: [&str; 26] = [
     "name",
     "when",
     "loop",
@@ -440,6 +449,7 @@ const TASK_KEYS: [&str; 25] = [
     "with_items",
     "with_list",
     "with_dict",
+    "with_subelements",
     "register",
     "notify",
     "become",
@@ -2060,7 +2070,18 @@ impl<'a> Play<'a> {
             .as_ref()
             .and_then(positions)
             .filter(|_| keyword == "loop");
+        let mut pair = false;
         let list = match (input.as_ref(), &Arg::of(l)) {
+            (_, arg) if keyword == "with_subelements" => {
+                pair = true;
+                self.lookup_pairs(arg, l.line)?
+            }
+            (Some(Expr::Filter(e, filter, args)), _)
+                if keyword == "loop" && filter == "subelements" =>
+            {
+                pair = true;
+                self.filter_pairs(e, args, l.line)?
+            }
             _ if let Some(source) = positions => {
                 if self.lookup("range").is_some()
                     || self.project.in_inventory("range")
@@ -2153,6 +2174,7 @@ impl<'a> Play<'a> {
                 Binding {
                     secret: list.secret,
                     given: list.given.element(),
+                    pair,
                     ..Binding::new(ident, ty)
                 },
             )
