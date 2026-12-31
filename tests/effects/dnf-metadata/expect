@@ -1,0 +1,6 @@
+1 succeeds
+1 has /usr/bin/tree
+1 writes /srv/refreshed
+2 succeeds
+2 keeps /usr/bin/tree
+2 keeps /srv/refreshed

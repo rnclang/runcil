@@ -723,7 +723,8 @@ fn a_run_outlives_the_tool() {
     for args in [&["attach", "far", &id][..], &["attach", "far"]] {
         let shown = far.runcil(args);
         let all = report(&shown);
-        assert!(all.starts_with("step 1\nstep 2\n"), "{all}");
+        // The cancellation can come before the second step.
+        assert!(all.starts_with("step 1\n"), "{all}");
         assert!(all.ends_with("\ncanceled\n"), "{all}");
         assert_eq!(shown.status.code(), Some(1), "{all}");
         assert!(text(&shown.stdout).contains(&id));

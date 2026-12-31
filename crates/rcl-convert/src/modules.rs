@@ -41,6 +41,9 @@ pub struct Op {
     pub required: bool,
     /// Policies of its own, for a module that tries again by itself.
     pub policy: Vec<Prop>,
+    /// A preview leaves the step out, and Ansible performs the task in check
+    /// mode too.
+    pub unplanned: bool,
 }
 
 impl Op {
@@ -56,6 +59,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 
@@ -71,6 +75,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 
@@ -86,6 +91,7 @@ impl Op {
             looks: false,
             required: false,
             policy: Vec::new(),
+            unplanned: false,
         }
     }
 }
@@ -902,6 +908,9 @@ fn package(
             let command = Some(source::string("pacman --sync --refresh"));
             return Ok(vec![Op::command(Step::new("exec", command))]);
         }
+        if matches!(module, "dnf" | "yum") && refresh == "true" {
+            return dnf_metadata(p, args, line);
+        }
         return Err(format!("{module} without name is not converted"));
     };
     if module == "apt" && removes(args) {
@@ -963,8 +972,11 @@ fn package(
                 given_names(&known)?;
                 list_input = true;
                 let list = p.list(&names, line, true)?;
-                // Ansible does nothing for an empty list.
+                // Ansible installs nothing for an empty list.
                 if known.is_empty() && matches!(t.ty, Ty::List(_)) {
+                    if matches!(module, "dnf" | "yum") && refresh == "true" {
+                        p.note(line, "with an empty list of packages the step does nothing. Ansible reads the metadata of dnf again then".into());
+                    }
                     guard = Some(Typed::test(
                         format!("len({list}) > 0"),
                         level::TEST,
@@ -1142,6 +1154,43 @@ fn apt_selectors(names: &Arg) -> Result<(), Reason> {
     Ok(())
 }
 
+/// `dnf` with `update_cache` and no package. The module reports no change on
+/// any run. With dnf5 it reads the metadata of every repository again, and
+/// `makecache` alone keeps what has not expired. With dnf4 the module keeps
+/// that too, so `--refresh` can read more there. The command writes to the
+/// cache of dnf, so a preview must not start it.
+fn dnf_metadata(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let mut argv = ["dnf", "--quiet", "--refresh"].map(source::string).to_vec();
+    if let Some(a) = args.get(&["enablerepo"]) {
+        let names = match &a {
+            Arg::List(items) => items.iter().map(Arg::literal_text).collect(),
+            a => a.literal_text().map(|text| text.split(',').collect()),
+        };
+        let names: Vec<&str> =
+            names.ok_or("enablerepo of a metadata refresh needs literal names of repositories")?;
+        for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            argv.push(source::string(&format!("--enablerepo={name}")));
+        }
+    }
+    // Without a package the module only checks the word.
+    if let Some(state) = args.get(&["state"])
+        && !matches!(
+            state.literal_text(),
+            Some("present" | "installed" | "latest" | "absent" | "removed")
+        )
+    {
+        return Err("a metadata refresh needs a literal state that the module knows".into());
+    }
+    argv.push(source::string("makecache"));
+    let step = Step::new("exec", Some(format!("[{}]", argv.join(", "))));
+    p.note(line, "a preview leaves the refresh of the dnf metadata out. Ansible writes the cache of dnf in check mode too".into());
+    Ok(vec![Op {
+        unplanned: true,
+        changed: Some("false".into()),
+        ..Op::host(step)
+    }])
+}
+
 /// The repositories of `enablerepo`: a list, or a text with commas. An empty
 /// text names none.
 fn repositories(p: &mut Play<'_>, a: &Arg, line: usize) -> Result<Option<String>, Reason> {
@@ -1227,6 +1276,9 @@ fn package_names(module: &str, names: &Arg) -> Result<(), Reason> {
             value: Scalar::Str(s),
             ..
         } => {
+            if s.trim().is_empty() {
+                return Err("a package needs a name that is not empty".into());
+            }
             let list: Vec<&str> = s.split(',').map(str::trim).collect();
             list.iter().try_for_each(|n| check(n, list.len() == 1))
         }

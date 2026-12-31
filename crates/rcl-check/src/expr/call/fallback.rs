@@ -8,7 +8,7 @@ use rcl_syntax::ast;
 use super::super::{Peers, required};
 use super::{Argument, ArgumentValue};
 use crate::stream::Streams;
-use crate::{Checker, Place};
+use crate::{Checker, Place, Presence};
 
 impl Checker<'_> {
     pub(in crate::expr) fn coalesce(
@@ -243,6 +243,15 @@ impl Checker<'_> {
         ty: &Type,
         stage: Option<Span>,
     ) -> Option<Expr> {
+        // A text or bytes for a stream need a conversion, which only a value
+        // can have. A missing one goes on to the operator as it is.
+        let encodes = *required(ty) == Type::Stream && *required(&value.ty) != Type::Stream;
+        if encodes && self.assignable(&value.ty, ty) && self.presence(&value) != Presence::Present {
+            return self.wrap_argument(value, span, false, |checker, mut value| {
+                let aligned = checker.align_element(&mut value, ty);
+                aligned.then_some(value)
+            });
+        }
         if self.align_element(&mut value, ty) {
             return Some(value);
         }
