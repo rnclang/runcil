@@ -133,7 +133,7 @@ fn files(play: &Node, dir: &Path) -> Option<Node> {
         let first = !fixed && !path.starts_with("vars") && !path.is_absolute();
         let nested = Some(nested).filter(|nested| first && disk::exists(&dir.join(nested)));
         let source = disk::configuration(dir, nested.as_deref().unwrap_or(path))?;
-        let mut doc = yaml::parse(&source).ok()?;
+        let mut doc = yaml::strict(&source).ok()?;
         if doc.get("sops").is_some() {
             return None;
         }

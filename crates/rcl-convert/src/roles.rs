@@ -262,6 +262,27 @@ impl Project {
         self.shared.borrow_mut().out.report.append(lines);
     }
 
+    /// Notes the keys that occur twice in a file, once for each place: a file
+    /// is read more than once.
+    pub(crate) fn repeated(&self, shown: &str, keys: &[yaml::Repeated]) {
+        let report = &mut self.shared.borrow_mut().out.report;
+        for key in keys {
+            let text = format!(
+                "the key {} occurs twice in this mapping: its last value counts, as in Ansible",
+                key.key
+            );
+            let same = |l: &Line| l.line == key.line && l.file == shown && l.text == text;
+            if !report.iter().any(same) {
+                report.push(Line {
+                    file: shown.to_owned(),
+                    line: key.line,
+                    kind: crate::Kind::Note,
+                    text,
+                });
+            }
+        }
+    }
+
     /// Adds a file of the result. Two parts of the input can give the same
     /// file, and not two different ones.
     pub fn add(&self, path: PathBuf, bytes: Vec<u8>) -> Result<(), Error> {
@@ -383,8 +404,11 @@ impl Project {
                 text: SEALED.into(),
             }]);
         }
-        match yaml::parse(&text) {
-            Ok(node) => Some((Input::new(&shown, &text), node)),
+        match yaml::noting(&text) {
+            Ok((node, keys)) => {
+                self.repeated(&shown, &keys);
+                Some((Input::new(&shown, &text), node))
+            }
             Err(e) => {
                 let error = Error::at(&shown, e.line, e.message);
                 self.shared.borrow_mut().error.get_or_insert(error);

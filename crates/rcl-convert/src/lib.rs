@@ -812,7 +812,9 @@ impl Playbook {
     ) -> Result<Playbook, Error> {
         let shown = path.to_string_lossy().into_owned();
         project.read(&shown);
-        let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
+        let doc = yaml::noting(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
+        let (mut doc, keys) = doc;
+        project.repeated(&shown, &keys);
         by_system::rename_imports(&mut doc);
         project.spread(&mut doc, path, &[]);
         let Some(plays) = doc.items() else {

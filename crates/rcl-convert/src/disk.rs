@@ -237,7 +237,7 @@ fn collection_name(dir: &Path, limit: u64) -> Result<String, String> {
     if text.len() as u64 > limit {
         return Err(format!("{GALAXY} is larger than the limit"));
     }
-    let about = crate::yaml::parse(&text)
+    let about = crate::yaml::strict(&text)
         .map_err(|e| format!("{GALAXY}, line {}: {}", e.line, e.message))?;
     let part = |key: &str| {
         let value = about.get(key).and_then(crate::yaml::Node::scalar);
@@ -429,7 +429,7 @@ fn routes(root: &Path, base: Option<&Path>, dir: &Path, name: &str) -> io::Resul
         Ok(_) => return Err(io::Error::other("meta/runtime.yml is no regular file")),
     }
     let text = text(&shown_below(base, file))?;
-    let about = crate::yaml::parse(&text)
+    let about = crate::yaml::strict(&text)
         .map_err(|e| io::Error::other(format!("meta/runtime.yml, line {}", e.line)))?;
     let routing = about.get("plugin_routing");
     Ok(["modules", "action"].iter().any(|kind| {

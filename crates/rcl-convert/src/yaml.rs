@@ -106,14 +106,41 @@ pub struct Error {
 const MAX_DEPTH: usize = 128;
 const BUDGET: usize = 64 * 1024 * 1024;
 
+/// A key that occurs twice in one mapping, with the line of the later one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repeated {
+    /// The line, counted from 1.
+    pub line: usize,
+    /// The key.
+    pub key: String,
+}
+
+/// Reads one document, as [`noting`] does.
+pub fn parse(text: &str) -> Result<Node, Error> {
+    noting(text).map(|(doc, _)| doc)
+}
+
+/// Reads one document in which no key occurs twice.
+pub fn strict(text: &str) -> Result<Node, Error> {
+    let (doc, repeated) = noting(text)?;
+    match repeated.into_iter().next() {
+        Some(Repeated { line, key }) => Err(Error {
+            line,
+            message: format!("the key {key:?} occurs twice"),
+        }),
+        None => Ok(doc),
+    }
+}
+
 /// Reads one document. A file without a document is the null scalar. A
-/// second document, a duplicate key and a key that is not a scalar are
-/// errors.
+/// second document and a key that is not a scalar are errors. If a key
+/// occurs twice, its last value counts, as in Ansible, which gives a warning.
+/// The result has these keys too.
 ///
 /// PyYAML accepts a line of a quoted scalar that is not indented more than
 /// its key, such as a `}}"` at the start of a line, and YAML does not. The
 /// indentation of such a line is no part of the value, so it gets more.
-pub fn parse(text: &str) -> Result<Node, Error> {
+pub fn noting(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
     let mut text = std::borrow::Cow::Borrowed(text);
     for _ in 0..1000 {
         match read(&text) {
@@ -160,11 +187,12 @@ fn indented(text: &str, line: usize) -> Option<String> {
     Some(lines.join("\n") + "\n")
 }
 
-fn read(text: &str) -> Result<Node, Error> {
+fn read(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
         budget: BUDGET,
+        repeated: Vec::new(),
     };
     let (event, span) = reader.next()?;
     if event != Event::StreamStart {
@@ -173,7 +201,7 @@ fn read(text: &str) -> Result<Node, Error> {
     let (event, span) = reader.next()?;
     let doc = match event {
         Event::StreamEnd => {
-            return Ok(Node {
+            let empty = Node {
                 line: 1,
                 column: 1,
                 kind: Kind::Scalar(Scalar {
@@ -182,7 +210,8 @@ fn read(text: &str) -> Result<Node, Error> {
                     tag: None,
                     quiet: false,
                 }),
-            });
+            };
+            return Ok((empty, Vec::new()));
         }
         Event::DocumentStart(_) => {
             let (event, span) = reader.next()?;
@@ -198,7 +227,7 @@ fn read(text: &str) -> Result<Node, Error> {
     if event != Event::StreamEnd {
         return Err(error(&span, "a file holds one YAML document"));
     }
-    Ok(doc)
+    Ok((doc, reader.repeated))
 }
 
 fn error(span: &Span, message: &str) -> Error {
@@ -212,6 +241,7 @@ struct Reader<'a> {
     parser: Parser<'a, saphyr_parser::StrInput<'a>>,
     anchors: HashMap<usize, Node>,
     budget: usize,
+    repeated: Vec<Repeated>,
 }
 
 impl<'a> Reader<'a> {
@@ -282,15 +312,27 @@ impl<'a> Reader<'a> {
                             message: "a key of a mapping is not a scalar".to_owned(),
                         });
                     };
-                    if entries.iter().any(|(k, _)| k.text() == Some(text)) {
-                        return Err(Error {
+                    let before = entries.iter().position(|(k, _)| k.text() == Some(text));
+                    if let Some(i) = before {
+                        // Two merges add up, and 1 and "1" are two keys.
+                        let plain = |k: &Node| k.scalar().is_some_and(|s| s.plain);
+                        if text == "<<" || plain(&key) != plain(&entries[i].0) {
+                            return Err(Error {
+                                line: key.line,
+                                message: format!("the key {text:?} occurs twice"),
+                            });
+                        }
+                        self.repeated.push(Repeated {
                             line: key.line,
-                            message: format!("the key {text:?} occurs twice"),
+                            key: text.to_owned(),
                         });
                     }
                     let (event, span) = self.next()?;
                     let value = self.node(event, span, depth + 1)?;
-                    entries.push((key, value));
+                    match before {
+                        Some(i) => entries[i] = (key, value),
+                        None => entries.push((key, value)),
+                    }
                 }
                 let kind = Kind::Map(merged(entries)?);
                 (anchor, tagged(tag_name(tag.as_deref()), kind))
@@ -405,6 +447,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_last_value_of_a_repeated_key_counts() {
+        let (doc, repeated) = noting("a: 1\nb: 2\na: 3\nc: {d: 4, d: 5}\n").expect("yaml");
+        assert_eq!(doc.get("a").and_then(Node::text), Some("3"));
+        let entries = doc.entries().expect("a mapping");
+        let keys: Vec<_> = entries.iter().filter_map(|(k, _)| k.text()).collect();
+        assert_eq!(keys, ["a", "b", "c"]);
+        let lines: Vec<_> = repeated.iter().map(|r| (r.line, r.key.as_str())).collect();
+        assert_eq!(lines, [(3, "a"), (4, "d")]);
+        assert_eq!(strict("a: 1\na: 2\n").expect_err("repeated").line, 2);
+        for text in ["<<: {a: 1}\n<<: {a: 2}\n", "1: a\n\"1\": b\n"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn a_quoted_scalar_ends_at_any_column() {
         let node = parse("a: \"{{\n  b\n}}\"\nlist:\n  - c: 'x\n  y'\nd: 1\n").expect("yaml");
         assert_eq!(node.get("a").and_then(Node::text), Some("{{ b }}"));
@@ -472,7 +529,7 @@ mod tests {
 
     #[test]
     fn errors_have_lines() {
-        assert_eq!(parse("a: 1\na: 2\n").unwrap_err().line, 2);
+        assert_eq!(strict("a: 1\na: 2\n").unwrap_err().line, 2);
         assert!(parse("- [a\n").is_err());
         assert!(parse("a: 1\n---\nb: 2\n").is_err());
         assert!(parse("").unwrap().is_null());

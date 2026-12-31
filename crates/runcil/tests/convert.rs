@@ -17950,6 +17950,49 @@ fn another_default_never_gives_a_value_to_omit() {
 }
 
 #[test]
+fn the_last_value_of_a_repeated_key_counts_with_a_note() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("repeated-keys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  gather_facts: false\n  vars: {a: first, a: second}\n  roles: [r, r2]\n  tasks:\n    - command: 'show {{ a }}'\n",
+    );
+    let task =
+        "- command: one\n  tags:\n  tags: [t]\n  changed_when: true\n  changed_when: false\n";
+    put("roles/r/tasks/main.yml", task);
+    put("roles/r/defaults/main.yml", "b: 1\nb: 2\n");
+    put("roles/r2/tasks/main.yml", "- import_role: {name: r}\n");
+    let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    for (place, key) in [
+        ("site.yml:3", "gather_facts"),
+        ("site.yml:4", "a"),
+        ("roles/r/tasks/main.yml:3", "tags"),
+        ("roles/r/tasks/main.yml:5", "changed_when"),
+        ("roles/r/defaults/main.yml:2", "b"),
+    ] {
+        let note = format!("{place}: note: the key {key} occurs twice in this mapping");
+        assert_eq!(report.matches(&note).count(), 1, "{note}\n{report}");
+    }
+    let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(site.contains("second") && !site.contains("first"), "{site}");
+    let role = fs::read_to_string(dir.join("out/roles/r/r.rcl")).unwrap();
+    assert!(
+        role.contains("changedWhen: false") && role.contains("@tags(t)"),
+        "{role}"
+    );
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("convert-indices-shadow-{}", std::process::id()));
