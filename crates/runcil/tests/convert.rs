@@ -16881,6 +16881,51 @@ fn a_value_of_a_module_is_reported_where_ansible_has_another_one() {
             ],
             Some(later),
         ),
+        // A role that both include is no second call of the one with the handler.
+        (
+            "handler-helper",
+            "  roles: [b, c]\n",
+            vec![
+                (
+                    "roles/b/tasks/main.yml",
+                    "- include_role: {name: e}\n- command: tool\n  notify: h\n",
+                ),
+                ("roles/b/handlers/main.yml", handler),
+                ("roles/c/tasks/main.yml", "- include_role: {name: e}\n"),
+                ("roles/e/tasks/main.yml", "- set_fact: {x: value}\n"),
+            ],
+            Some(later),
+        ),
+        (
+            "loop-grows",
+            "  vars: {x: s}\n  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: i}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: '{{ x }}-{{ i }}'}\n- debug: {msg: '{{ x }}'}\n",
+            )],
+            Some("b reads x before it sets it, and stands in a loop"),
+        ),
+        (
+            "loop-sets",
+            "  tasks:\n    - include_role: {name: b}\n      loop: [p, q]\n      loop_control: {loop_var: i}\n",
+            vec![(
+                "roles/b/tasks/main.yml",
+                "- set_fact: {x: 'v-{{ i }}'}\n- command: 'show {{ x }}'\n  register: r\n- debug: {msg: '{{ r.stdout }}'}\n",
+            )],
+            None,
+        ),
+        (
+            "loop-lazy",
+            "  vars: {x: play, y: 'y-{{ x }}'}\n  roles: [o]\n",
+            vec![
+                (
+                    "roles/o/tasks/main.yml",
+                    "- include_role: {name: b}\n  loop: [p, q]\n  loop_control: {loop_var: x}\n",
+                ),
+                ("roles/b/tasks/main.yml", "- debug: {msg: '{{ y }}'}\n"),
+            ],
+            Some("the value of y reads x, which has another value inside o"),
+        ),
         // Ansible runs the dependency only for the first item.
         (
             "loop-dependency",

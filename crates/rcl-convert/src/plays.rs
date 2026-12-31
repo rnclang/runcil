@@ -148,6 +148,11 @@ impl Changes {
         self.facts.included.contains(name) || self.vars.contains(name) || self.weak.contains(name)
     }
 
+    /// Whether a task sets `name` for the tasks after it.
+    pub(crate) fn sets(&self, name: &str) -> bool {
+        self.facts.reaches(name, false)
+    }
+
     /// Whether some task has another value of `name`.
     pub(crate) fn has(&self, name: &str) -> bool {
         self.everywhere(name) || self.inside.contains_key(name)
