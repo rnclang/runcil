@@ -639,7 +639,7 @@ pub struct Notify {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     /// `timeout`, `attempts`, `delay`, `allowFail`, `changedWhen` or
-    /// `failedWhen`. A group has only `timeout` and `allowFail`.
+    /// `failedWhen`. A group has neither of the last two.
     pub name: String,
     /// The first character of the value. A value outside the limits of the
     /// policy fails here with `RCL4005`.
@@ -796,7 +796,7 @@ pub struct Group {
     pub guard: Option<Expr>,
     /// The title, of the type `string`.
     pub title: Expr,
-    /// The policies `timeout` and `allowFail`, in the order of the source.
+    /// The policies, in the order of the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<Policy>,
     /// The target of the group. Without it, the group has the target of the
@@ -2529,10 +2529,9 @@ impl<'a> Validator<'a> {
 
     fn policy(&self, policy: &Policy, group: bool, scope: &[VarId]) -> Result<(), Error> {
         let ty = match policy.name.as_str() {
-            "timeout" => Type::Duration,
+            "timeout" | "delay" => Type::Duration,
             "allowFail" => Type::Bool,
-            "attempts" if !group => Type::Int,
-            "delay" if !group => Type::Duration,
+            "attempts" => Type::Int,
             "changedWhen" | "failedWhen" if !group => Type::Bool,
             _ => fail!("{} has the policy {:?}", policy.at, policy.name),
         };

@@ -428,7 +428,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The policies of a block `policy` (execution.md, section 3.1). A group
-    /// and a module invocation have only `timeout` and `allowFail`.
+    /// and a module invocation have neither `changedWhen` nor `failedWhen`.
     pub(crate) fn policies(
         &mut self,
         fields: &ast::Fields,
@@ -485,7 +485,8 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
-        if group && !matches!(name.as_str(), "timeout" | "allowFail") {
+        let condition = matches!(name.as_str(), "changedWhen" | "failedWhen");
+        if group && condition {
             self.error(
                 Code::CapabilityNotSupported,
                 field.key.span(),
@@ -493,7 +494,6 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let condition = matches!(name.as_str(), "changedWhen" | "failedWhen");
         let mut value = match tried.filter(|_| condition) {
             Some(tried) => self.with_try(tried, |checker| {
                 checker.value(&field.value, place, Some(&ty))
