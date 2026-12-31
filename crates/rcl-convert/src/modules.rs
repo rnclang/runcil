@@ -439,12 +439,46 @@ fn password(p: &mut Play<'_>, args: &mut Args, step: &mut Step, line: usize) -> 
     Ok(())
 }
 
-/// The address of a request, which can hold a secret.
+/// The address of a request, which can hold a secret. Ansible also reads
+/// `file:` and `ftp:`, and a request of Runcil needs a server for HTTP.
 fn address(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<String, Reason> {
     let a = args
         .get(&["url"])
         .ok_or_else(|| format!("{} needs url", args.module))?;
-    p.protected(&a, line)
+    let t = p.text_of(&a, line)?;
+    let written = match &a {
+        Arg::Scalar { raw, .. } => Some(raw.as_str()),
+        _ => None,
+    };
+    let given = t.given.texts.iter().map(String::as_str);
+    // An empty default says nothing about the address of a run.
+    let mut texts: Vec<&str> = given.filter(|text| !text.is_empty()).collect();
+    if texts.is_empty() {
+        texts.extend(written);
+    }
+    // A caller can replace a default with another address, so one of the
+    // known texts is enough. The operation checks the address of the run.
+    let schemes = texts.iter().map(|text| other_scheme(text));
+    let refused: Option<Vec<String>> = schemes.collect();
+    match refused.and_then(|schemes| schemes.into_iter().next()) {
+        // The rest of the address can be a secret.
+        Some(scheme) => Err(format!(
+            "an address with the scheme {scheme} is not converted, only http and https"
+        )),
+        None => Ok(t.code),
+    }
+}
+
+/// The scheme of an address that is neither `http` nor `https`. A scheme that
+/// an insertion gives is unknown here.
+fn other_scheme(url: &str) -> Option<String> {
+    let (scheme, _) = url.trim_start().split_once(':')?;
+    let known = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let scheme = scheme.to_ascii_lowercase();
+    (known && !matches!(scheme.as_str(), "http" | "https")).then_some(scheme)
 }
 
 fn optional_bool(
@@ -1477,11 +1511,12 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 10] = [
+pub(crate) const GENERAL: [&str; 11] = [
     CREATES_NOTHING,
     ONLY_ASCII,
     ONLY_THE_LAST,
     THROUGH_LINKS,
+    REPLACES_EDITS,
     ENDS_EARLY,
     SEVERAL_LINES,
     NOTHING_FOUND,
@@ -1492,6 +1527,9 @@ pub(crate) const GENERAL: [&str; 10] = [
 
 /// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
+
+/// The note about a download that has nothing to compare the file with.
+pub(crate) const REPLACES_EDITS: &str = "a download without a checksum fetches the file on every run and replaces a file that was edited on the machine. Ansible asks the server only for a newer file, so it can keep the edit: this holds for every get_url. A checksum gives both the same file";
 
 /// The note about a loop with an item that fails, once in a report too.
 pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails in this form, and in Ansible the other items run before the task fails";
@@ -3797,8 +3835,25 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
         };
         step.prop("mode", v);
     }
-    if let Some(c) = args.get(&["checksum"]) {
-        step.prop("sha256", download_checksum(p, &c, line)?);
+    let checksum = args.get(&["checksum"]);
+    if let Some(c) = &checksum {
+        step.prop("sha256", download_checksum(p, c, line)?);
+    }
+    match (opt_bool(p, args, &["force"], line)?, &checksum) {
+        // Ansible sends this header too, so no cache on the way can answer.
+        (Some(true), checksum) => {
+            step.prop("headers", r#"{"Cache-Control": "no-cache"}"#);
+            if checksum.is_some() {
+                p.note(line, "force downloads the file on every run in Ansible. With a checksum, the step asks for it only if the file on the machine differs".into());
+            }
+        }
+        // net.download cannot ask for a file only if it is newer.
+        (Some(false), None) => {
+            return Err("force: false without a checksum is not converted, because net.download replaces a file that was edited on the machine: give a checksum".into());
+        }
+        (None, None) => p.note(line, REPLACES_EDITS.into()),
+        // A file with the checksum stays, and Ansible fetches any other one.
+        (_, Some(_)) => {}
     }
     optional_string(
         p,
