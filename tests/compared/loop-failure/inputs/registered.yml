@@ -1,0 +1,18 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Keep existing reports
+      copy:
+        dest: "{{ out }}/{{ item }}/report"
+        content: "{{ item }}"
+        mode: "0600"
+        force: false
+      loop: [absent, valid, existing, last]
+      when: enabled
+      ignore_errors: true
+      register: writes
+    - copy:
+        dest: "{{ out }}/summary"
+        content: "{{ writes is failed }}-{{ writes is changed }}-{{ writes is skipped }}"
+        mode: "0600"

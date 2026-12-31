@@ -26,6 +26,7 @@ mod listeners;
 mod lists;
 mod local;
 mod modules;
+mod notified_loop;
 mod options;
 mod over;
 mod passwd;

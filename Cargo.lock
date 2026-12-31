@@ -420,6 +420,7 @@ name = "rcl-convert"
 version = "0.1.0"
 dependencies = [
  "rcl-fmt",
+ "rcl-syntax",
  "rcl-value",
  "saphyr-parser",
 ]

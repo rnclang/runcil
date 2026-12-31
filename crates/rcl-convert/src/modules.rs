@@ -1438,7 +1438,7 @@ pub(crate) const GENERAL: [&str; 10] = [
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// The note about a loop with an item that fails, once in a report too.
-pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
+pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails in this form, and in Ansible the other items run before the task fails";
 
 /// The note about a search without a match.
 pub(crate) const NOTHING_FOUND: &str = "regex_search without a match gives an empty text here and None in Ansible: a comparison with a text and the text None can differ. This holds for every regex_search";

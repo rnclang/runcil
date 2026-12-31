@@ -39,6 +39,7 @@ sudo.file.block "/etc/hosts":
 sudo.directory item:
     title: "Create the data directories"
     each: item in ["/srv/data", "/srv/backup"]
+    maxFailures: 3
     fullMode: 0o750
 
 sudo.link "/var/log/app":

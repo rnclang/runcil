@@ -37,6 +37,7 @@ systemd.mask item:
     title: "Mask timers"
     when: retire
     each: item in ["stale.timer", "other.timer"]
+    maxFailures: 3
     masked: true
 
 systemd.mask "worker.service":

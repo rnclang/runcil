@@ -44,6 +44,7 @@ directory webserver_log_dir:
 exec "a2enmod $item":
     title: "Turn on the modules"
     each: item in webserver_modules
+    maxFailures: len(webserver_modules) + 1
     creates: "/etc/apache2/mods-enabled/$item.load"
 
 file webserver_conf:
