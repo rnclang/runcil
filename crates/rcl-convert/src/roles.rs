@@ -647,6 +647,9 @@ pub struct Take {
     pub nullable: bool,
     /// The role has a default behind the null, which its caller does not see.
     pub computed: bool,
+    /// The default comes from the filter `default`: without a caller that
+    /// gives a value, the variable has none in Ansible.
+    pub assumed: bool,
     /// How the caller gives it.
     pub give: Give,
     /// The texts that the input has for it.
@@ -761,6 +764,8 @@ pub struct Outer {
     pub(crate) sources: SourceScope,
     /// The variables that it can give.
     hints: HashMap<String, Hint>,
+    /// The types of those that can have no value there.
+    open: HashMap<String, Ty>,
     /// The variables that it cannot give, and why.
     foreign: HashMap<String, Reason>,
     /// The variables that win over the default of a role, also those that only
@@ -1078,6 +1083,14 @@ fn duplicates(project: &Project, key: &Path) -> bool {
     role.and_then(|r| r.meta)
         .and_then(|(_, m)| m.get("allow_duplicates").map(is_true))
         .unwrap_or(false)
+}
+
+/// Whether a parameter of the type `take` accepts a value of the type `ty`.
+fn fits(take: &Ty, ty: &Ty) -> bool {
+    ty == take
+        || (*ty == Ty::Empty && matches!(take, Ty::List(_)))
+        || *take == Ty::Any
+        || take.common(ty).as_ref() == Some(take)
 }
 
 /// The names in `vars` of a task or of an entry of `roles`.
@@ -1958,6 +1971,13 @@ impl Play<'_> {
         outer.or_else(|| self.project.inventory_type(name))
     }
 
+    /// The type of `name` in the inventory, or in the caller of this module if
+    /// the variable can have no value there.
+    pub(crate) fn possible_type(&self, name: &str) -> Option<Ty> {
+        let inventory = self.project.inventory_type(name);
+        inventory.or_else(|| self.outer.open.get(name).cloned())
+    }
+
     /// The texts that the caller of this module has for `name`.
     pub(crate) fn hint_given(&self, name: &str) -> Given {
         let hint = self.outer.hints.get(name);
@@ -1993,6 +2013,7 @@ impl Play<'_> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             given: Given::default(),
             give: Give::Secret,
             doc,
@@ -2066,10 +2087,17 @@ impl Play<'_> {
                         outer.hints.insert(name.clone(), h.clone());
                     } else if let Some(r) = self.outer.foreign.get(name) {
                         outer.foreign.insert(name.clone(), r.clone());
+                    } else if let Some(ty) = self.outer.open.get(name) {
+                        outer.open.insert(name.clone(), ty.clone());
                     }
                     continue;
                 }
                 Some(Found::Hidden(reason)) => Err(reason),
+                // The module decides what it does without a value.
+                Some(Found::Bound(b)) if self.can_miss(&b.ident) => {
+                    outer.open.insert(name.clone(), b.ty);
+                    continue;
+                }
                 Some(Found::Bound(b)) => {
                     let t = self.bound(&b);
                     Ok(t)
@@ -3042,10 +3070,27 @@ impl Play<'_> {
                         }
                         Some(Found::Bound(b)) => {
                             let t = self.bound(&b);
-                            if self.st.omitted.contains(&b.ident) {
+                            // The module has an answer of its own for a value that
+                            // the caller of this file does not give.
+                            let optional = take.nullable
+                                || take.default.is_some()
+                                || take.give == Give::Omitted;
+                            if self.can_miss(&b.ident) && optional {
+                                if !fits(&take.ty, &b.ty) {
+                                    return Err(format!(
+                                        "{} has another type in the module {}",
+                                        take.name, module.name
+                                    ));
+                                }
                                 let code = format!("args.{}", b.ident);
                                 given.push((take.ident.clone(), code));
                                 continue;
+                            }
+                            if self.st.omitted.contains(&b.ident) {
+                                return Err(format!(
+                                    "{} can be undefined there, and the module {} needs it",
+                                    take.name, module.name
+                                ));
                             }
                             // A parameter of this file with the same type.
                             let own = self.st.takes.iter().find(|t| t.ident == b.ident);
@@ -3115,6 +3160,9 @@ impl Play<'_> {
             };
             let b = self.parameter(&take.name, take.ty.clone(), default, take.nullable, line)?;
             self.gives(&take.name, take.given.clone());
+            if take.assumed {
+                self.assume(&b.ident);
+            }
             if take.give == Give::Omitted {
                 self.st.omitted.insert(b.ident.clone());
                 if let Some(t) = self.st.takes.last_mut() {
@@ -3415,11 +3463,7 @@ impl Play<'_> {
                 )
             });
         }
-        let fits = t.ty == take.ty
-            || (t.ty == Ty::Empty && matches!(take.ty, Ty::List(_)))
-            || take.ty == Ty::Any
-            || take.ty.common(&t.ty).as_ref() == Some(&take.ty);
-        if fits {
+        if fits(&take.ty, &t.ty) {
             return Ok(t.code);
         }
         if take.ty == Ty::Str && t.ty.is_scalar() {
@@ -3485,6 +3529,9 @@ impl Play<'_> {
                 continue;
             }
             let binding = Binding::of(take);
+            if take.assumed {
+                self.st.assumed.insert(take.ident.clone());
+            }
             if take.computed {
                 self.st.inside.insert(binding.ident.clone());
             }

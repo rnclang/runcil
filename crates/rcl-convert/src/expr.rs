@@ -741,7 +741,7 @@ impl Play<'_> {
             }
             _ => {
                 let use_ = self.uses.get(name).cloned().unwrap_or_default();
-                let ty = match (self.project.inventory_type(name), &use_.kind()) {
+                let ty = match (self.possible_type(name), &use_.kind()) {
                     (Some(Ty::Empty), _) => Ty::strings(),
                     (Some(a), Some(b)) => crate::uses::joined(&a, b),
                     (Some(ty), None) => ty,
@@ -763,13 +763,33 @@ impl Play<'_> {
                 };
                 let given = default.as_ref().map(|d| d.given.clone());
                 let given = given.unwrap_or_default().open();
+                let assumed = default.is_some() && !nullable;
                 let b = self.parameter(name, ty, default.map(|d| d.code), nullable, line)?;
                 self.gives(name, given.clone());
+                if assumed {
+                    self.assume(&b.ident);
+                }
                 Ok(Typed {
                     given,
                     ..self.bound(&b)
                 })
             }
+        }
+    }
+
+    /// Whether the variable of this parameter has no value in Ansible if the
+    /// caller gives none. The parameter has one, for a certain place.
+    pub(crate) fn can_miss(&self, ident: &str) -> bool {
+        self.st.omitted.contains(ident) || self.st.assumed.contains(ident)
+    }
+
+    /// The default of this parameter, the last one, comes from the filter
+    /// `default`. For Ansible the variable has no value without a caller, and
+    /// `default(omit)` has to know that.
+    pub(crate) fn assume(&mut self, ident: &str) {
+        self.st.assumed.insert(ident.to_owned());
+        if let Some(take) = self.st.takes.last_mut() {
+            take.assumed = true;
         }
     }
 
@@ -799,6 +819,7 @@ impl Play<'_> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             given: Given::word(),
             give: Give::Host,
             doc: Vec::new(),
@@ -3632,7 +3653,7 @@ impl Play<'_> {
             }
         }
         let t = self.expr(e, want, line)?;
-        if self.st.omitted.contains(&t.code) {
+        if self.can_miss(&t.code) {
             return Ok(Typed {
                 code: format!("args.{}", t.code),
                 absent: Absent::Omit,

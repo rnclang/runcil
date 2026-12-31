@@ -254,6 +254,8 @@ pub struct State {
     pub(crate) render: Option<crate::template::Render>,
     /// The parameters that only `default(omit)` reads.
     pub(crate) omitted: HashSet<String>,
+    /// The parameters whose default comes from the filter `default`.
+    pub(crate) assumed: HashSet<String>,
     /// The values in commands that have a note, which stands once in a file.
     pub(crate) one_word: HashSet<String>,
     /// The values that `quote` puts between quotes, by their expression with
@@ -1156,6 +1158,7 @@ impl<'a> Play<'a> {
             nullable,
             constant: false,
             computed: false,
+            assumed: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),
@@ -4058,6 +4061,7 @@ impl<'a> Play<'a> {
             nullable: false,
             constant: false,
             computed: false,
+            assumed: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),

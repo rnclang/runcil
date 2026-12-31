@@ -117,7 +117,7 @@ impl Play<'_> {
         for p in &self.st.file.params {
             if names.contains(p.name.as_str()) {
                 inputs.insert(p.name.clone(), (p.ty.clone(), p.secret));
-                if self.st.omitted.contains(&p.name)
+                if self.can_miss(&p.name)
                     && let Some(default) = &p.default
                 {
                     defaults.insert(p.name.clone(), default.clone());
@@ -191,7 +191,7 @@ impl Play<'_> {
                 .map(|p| {
                     let source = if self.st.facts.as_ref() == Some(&p.name) {
                         format!("{}.output", p.name)
-                    } else if self.st.omitted.contains(&p.name) {
+                    } else if self.can_miss(&p.name) {
                         format!("args.{}", p.name)
                     } else {
                         p.name.clone()

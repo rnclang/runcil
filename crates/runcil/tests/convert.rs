@@ -16273,6 +16273,99 @@ fn explicit_role_directories_follow_the_project_across_entries() {
 }
 
 #[test]
+fn another_default_never_gives_a_value_to_omit() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("omit-default-{}", std::process::id()));
+    let reads = "- command: 'show {{ m | default(0) }}'\n";
+    let omits = "- file: {path: /srv/d, state: directory, mode: '{{ m | default(omit) }}'}\n";
+    let below = |tasks: &str| format!("    {tasks}");
+    let play = |tasks: &str| format!("- hosts: all\n  gather_facts: false\n  tasks:\n{tasks}");
+    let files = play("    - include_tasks: a.yml\n    - include_tasks: b.yml\n");
+    let roles = "- hosts: all\n  gather_facts: false\n  roles: [a, b]\n".to_owned();
+    // The files, what the scenario has, and what is reported.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str, Option<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "before",
+            vec![("site.yml", play(&format!("{}{}", below(reads), below(omits))))],
+            "fullMode: args.m",
+            None,
+        ),
+        (
+            "after",
+            vec![("site.yml", play(&format!("{}{}", below(omits), below(reads))))],
+            "fullMode: args.m",
+            None,
+        ),
+        (
+            "files",
+            vec![("site.yml", files.clone()), ("a.yml", reads.into()), ("b.yml", omits.into())],
+            "m: args.m",
+            None,
+        ),
+        (
+            "files-back",
+            vec![("site.yml", files.clone()), ("a.yml", omits.into()), ("b.yml", reads.into())],
+            "m: args.m",
+            None,
+        ),
+        (
+            "roles",
+            vec![
+                ("site.yml", roles),
+                ("roles/a/tasks/main.yml", reads.into()),
+                ("roles/b/tasks/main.yml", omits.into()),
+            ],
+            "",
+            None,
+        ),
+        // The file reads the value only where there is one, and it knows the
+        // type from its caller.
+        (
+            "tested",
+            vec![
+                ("site.yml", files.clone()),
+                ("a.yml", omits.into()),
+                (
+                    "b.yml",
+                    "- file: {path: /srv/e, state: directory, mode: '{{ m }}'}\n  when: m is defined\n".into(),
+                ),
+            ],
+            "m: args.m",
+            None,
+        ),
+        (
+            "needed",
+            vec![
+                ("site.yml", files),
+                ("a.yml", omits.into()),
+                ("b.yml", "- file: {path: /srv/e, state: directory, mode: '{{ m }}'}\n".into()),
+            ],
+            "",
+            Some("m can be undefined there, and the module b needs it"),
+        ),
+    ];
+    for (name, files, has, why) in cases {
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(why.is_some()), "{name}: {report}");
+        assert!(report.contains(why.unwrap_or_default()), "{name}: {report}");
+        let out = tree(&dir.join("out"));
+        let text: Vec<u8> = out.into_values().flatten().collect();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains(has), "{name}: {text}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, if why.is_some() { 3 } else { 0 }, "{name}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn list_indices_honor_inventory_shadowing_of_range() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("convert-indices-shadow-{}", std::process::id()));
