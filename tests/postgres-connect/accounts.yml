@@ -1,0 +1,17 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - community.postgresql.postgresql_user:
+        name: archivist
+        login_db: "{{ catalog }}"
+    - community.postgresql.postgresql_db:
+        name: archive
+        maintenance_db: "{{ catalog }}"
+        owner: archivist
+    - community.postgresql.postgresql_privs:
+        login_db: "{{ catalog }}"
+        type: database
+        roles: auditor
+        privs: CONNECT
+        objs: library

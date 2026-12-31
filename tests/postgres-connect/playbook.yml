@@ -1,0 +1,10 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Grant database access
+      community.postgresql.postgresql_privs:
+        login_db: "{{ catalog }}"
+        roles: "{{ reader }}"
+        type: database
+        privs: CONNECT

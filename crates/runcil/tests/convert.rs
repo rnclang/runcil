@@ -6627,7 +6627,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "a.yml:10: not converted: priv of postgresql_user",
             "a.yml:11: not converted: the state dump of postgresql_db",
             "a.yml:12: not converted: tablespace of postgresql_db",
-            "a.yml:13: not converted: another maintenance_db",
+            "postgres.database \"a\":\n    adminDatabase: \"other\"",
             "a.yml:14: not converted: the module other.collection.postgresql_db",
         ],
         lacks: &[],
@@ -12553,6 +12553,105 @@ fn a_long_path_does_not_exhaust_the_nesting_limit() {
     let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(status, 0, "{report}");
+}
+
+#[test]
+fn postgres_session_is_carried_by_every_operation() {
+    for (i, (task, copies)) in [
+        ("postgresql_user: {name: worker, login_db: tenant}", 1),
+        (
+            "postgresql_user: {name: worker, db: tenant, password: sample}",
+            2,
+        ),
+        ("postgresql_db: {name: reports, maintenance_db: tenant}", 1),
+        (
+            "postgresql_db: {name: reports, maintenance_db: tenant, state: absent}",
+            1,
+        ),
+        ("postgresql_user: {name: worker}", 0),
+        ("postgresql_db: {name: reports}", 0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!("- hosts: all\n  tasks:\n    - {task}\n");
+        let (dir, code, scenario, report) = convert_text(&format!("postgres-session-{i}"), &book);
+        assert_eq!(code, 0, "{task}\n{report}");
+        assert_eq!(
+            scenario.matches("adminDatabase: \"tenant\"").count(),
+            *copies,
+            "{scenario}"
+        );
+        if *copies == 0 {
+            assert!(!scenario.contains("adminDatabase:"), "{scenario}");
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (status, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(status, 0, "{task}\n{log}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    for (i,task) in [
+        "postgresql_user: {name: worker, login_db: ''}",
+        "postgresql_user: {name: worker, login_db: a, db: b}",
+        "postgresql_db: {name: reports, maintenance_db: ''}",
+        "postgresql_db: {name: reports, maintenance_db: [a, b]}",
+        "postgresql_db: {name: reports, maintenance_db: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+    ].iter().enumerate() {
+        let book=format!("- hosts: all\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("pg-session-refuse-{i}"),&book);
+        let (direct,log)=runcil(&dir,&["check","--os","linux","a.yml"]);
+        let _=fs::remove_dir_all(&dir);
+        assert_eq!(code,1,"{report}\n{scenario}");
+        assert_eq!(direct,3,"{log}");
+    }
+}
+
+#[test]
+fn postgres_connect_names_one_database_and_role() {
+    for (i,(task,want)) in [
+        ("community.postgresql.postgresql_privs: {login_db: '{{ catalog }}', roles: '{{ reader }}', type: database, privs: CONNECT}", "postgres.connect catalog:\n    grantee: reader\n    adminDatabase: catalog\n    user: \"postgres\""),
+        ("postgresql_privs: {database: shop, roles: 'Night Crew', type: database, privs: connect, state: present}", "postgres.connect \"shop\":\n    grantee: \"Night Crew\"\n    adminDatabase: \"shop\""),
+        ("postgresql_privs: {db: shop, role: reader, type: database, priv: CONNECT, login_user: admin, login_unix_socket: /srv/pg, login_port: 5433}", "host: \"/srv/pg\"\n    port: 5433\n    user: \"admin\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: shop}", "postgres.connect \"shop\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, state: absent}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, grant_option: false}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: other}", "postgres.connect \"other\":\n    grantee: \"reader\"\n    adminDatabase: \"shop\""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: ALL_IN_SCHEMA}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: 'other,shop'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, objs: '{{ other }}'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, session_role: owner}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, login_password: password}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: 'CONNECT,CREATE'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: '{{ rights }}'}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: schema, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {roles: reader, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: 'reader,writer', type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: 'shop,other', roles: reader, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: Public, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: CURRENT_USER, type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: '', type: database, privs: CONNECT}", ""),
+        ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, extra: true}", ""),
+        ("other.collection.postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT}", ""),
+    ].iter().enumerate() {
+        let play=format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        let (dir,code,scenario,report)=convert_text(&format!("pg-grant-{i}"),&play);
+        assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
+        if want.is_empty() {
+            assert!(report.contains("not converted:"),"{report}");
+            assert!(!scenario.contains("\npostgres.connect "),"{scenario}");
+        } else {
+            assert!(scenario.contains(want),"{task}: {scenario}");
+            for entry in ["a.yml","out/a.rcl"] {
+                let (code,log)=runcil(&dir,&["check","--os","linux",entry]);
+                assert_eq!(code,0,"{entry}: {log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
