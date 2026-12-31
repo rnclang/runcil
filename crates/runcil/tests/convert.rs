@@ -718,10 +718,10 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "exec [\"/bin/sh\", \"-c\", \"rm -rf $item\"]:\n    each: item in [\"/srv/cache/*\", \"/srv/a /srv/b\"]",
+            "exec [\"/bin/sh\", \"-c\", \"rm -rf $item\"]:\n    when: not run.dryRun\n    each: item in [\"/srv/cache/*\", \"/srv/a /srv/b\"]",
             "script: f|-\n        ls \"$item\"",
             "exec [\"/bin/sh\", \"-c\", \"ls \\\"$item\\\"\"]:",
-            "sh \"ls $item\":\n    each: item in [\"/srv/a\", \"b.txt\"]",
+            "sh \"ls $item\":\n    when: not run.dryRun\n    each: item in [\"/srv/a\", \"b.txt\"]",
             "exec [\"/bin/sh\", \"-c\", \"ls $(join(item, \" \"))\"]:",
         ],
         lacks: &["one word"],
@@ -1803,7 +1803,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "    when: disks has value and len(disks) > 1 and item.size is missing\n",
+            "    when: disks has value and len(disks) > 1 and item.size is missing and not run.dryRun\n",
             "    each: item in words ?? []\n",
         ],
         lacks: &["not converted", "words has value"],
@@ -2887,8 +2887,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 1,
         has: &[
             "param users: list[User]? = null\n",
-            "exec \"add $(item.name)\":\n    when: item.old is missing\n    each: item in users ?? []\n",
-            "    when: go\n    each: item in parts ?? []\n",
+            "exec \"add $(item.name)\":\n    when: item.old is missing and not run.dryRun\n    each: item in users ?? []\n",
+            "    when: go and not run.dryRun\n    each: item in parts ?? []\n",
             "a.yml:9: not converted: names can be undefined there",
             "a.yml:12: not converted: assert without a condition",
         ],
@@ -4488,9 +4488,83 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "a.yml:3: note: a changed item notifies the handlers here even if another item fails",
+            "operation runItems:",
+            "maxFailures: 3",
+            "policy.allowFail: true",
+            "notify: again",
         ],
-        lacks: &["a.yml:7"],
+        lacks: &["a changed item notifies", "a.yml:7"],
+    },
+    Row {
+        name: "a notified task passes exactly the inputs of the loop to its operation",
+        files: &[
+            (
+                "a.yml",
+                r#"
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    letters: [a, b, a]
+    go: true
+    runItems: project
+    unused: diagnostic
+  tasks:
+    - command: /bin/echo fact
+      register: observed
+      changed_when: false
+    - name: Compute {{ letters[pos] }}
+      copy:
+        dest: "{{ out }}/{{ runItems }}-{{ pos }}"
+        content: |
+          {{ letters[pos] }}
+          {{ row }}
+          unused and observed are literal text
+        mode: "0600"
+      vars:
+        row: "{{ runItems }}!"
+      loop: "{{ range(letters | length) | list }}"
+      loop_control:
+        loop_var: pos
+      when: go
+      tags: [one]
+      notify: [reload, inspect]
+    - name: Export {{ item }}
+      template:
+        src: line.j2
+        dest: "{{ out }}/record-{{ item }}"
+        mode: "0644"
+      loop: "{{ letters }}"
+      become: true
+      notify: inspect
+  handlers:
+    - name: reload
+      copy: {dest: "{{ out }}/reloaded", content: yes1, mode: "0600"}
+    - name: inspect
+      copy: {dest: "{{ out }}/inspected", content: yes2, mode: "0600"}
+"#,
+            ),
+            ("line.j2", "{{ item }} for {{ runItems }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "operation runItems_2:\n    param go: bool\n    param letters: list[string]\n    param out: string\n    param runItems: string",
+            "each: pos, element in letters\n        maxFailures: len(letters) + 1",
+            "unused and observed are literal text",
+            "@tags(one)\nrunItems_2:",
+            "notify: [reload, inspect]",
+            "operation runItems_3:",
+            "content: render(line, item: item, runItems: runItems)",
+            "sudo.runItems_3:",
+        ],
+        lacks: &[
+            "param unused:",
+            "param observed:",
+            "param pos:",
+            "param element:",
+            "sudo.file ",
+        ],
     },
     // Results of loops and of failures that a task ignores.
     Row {
@@ -4520,8 +4594,16 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["when: r.failed\n", "when: r.changed == true\n"],
-        lacks: &["iterations"],
+        has: &[
+            "maxFailures: 3",
+            "exec \"failed\":\n    when: r.failed\n",
+            "when: r.changed == true\n",
+        ],
+        lacks: &[
+            "a loop ends at the first item",
+            "policy.allowFail:",
+            "r.iterations",
+        ],
     },
     Row {
         name: "changed of a command that may fail",
@@ -6515,7 +6597,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "sysctl.value \"vm.swappiness\":\n    value: \"60\"\n    path: \"/etc/sysctl.conf\"\n",
             "sysctl.value \"net.c\":\n    value: \"1\"\n    path: \"/etc/sysctl.d/a.conf\"\n",
-            "sysctl.value item.name:\n    each: item in items\n    value: item.value\n    apply: load\n",
+            "sysctl.value item.name:\n    each: item in items\n    maxFailures: len(items) + 1\n    value: item.value\n    apply: load\n",
             "a.yml:7: note: sysctl of Ansible writes 1 for a value such as yes",
             "sysctl.value \"a\":\n    state: \"absent\"\n",
             "import \"std/system\" as system\n",
@@ -6568,7 +6650,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "a.yml:4: note: sleep: 0 of wait_for becomes a pause of one second",
             "    each: item in [80, 443]\n",
             "        sleep 10s\n",
-            "        net.check \"127.0.0.1\":\n            port: item\n            connectTimeout: 5s\n            policy:\n                allowFail: true\n                attempts: 20\n                delay: 1s\n                timeout: 20s\n",
+            "    policy.allowFail: true\n    steps:\n",
+            "        net.check \"127.0.0.1\":\n            port: item\n            connectTimeout: 5s\n            policy:\n                attempts: 20\n                delay: 1s\n                timeout: 20s\n",
         ],
         lacks: &[],
     },
@@ -6603,8 +6686,8 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "postgres.role app as made_2:\n    user: \"postgres\"\n    createDatabase: true\n    superuser: false\n    connectionLimit: 5\n",
             "postgres.password app as made:\n    user: \"postgres\"\n    using:\n        password: \"s3cret\"\n",
-            "postgres.role item.name:\n    each: item in users\n    host: \"/run/pg\"\n    user: \"postgres\"\n",
-            "postgres.password item.name:\n    when: item.password has value\n    each: item in users\n    host: \"/run/pg\"\n    user: \"postgres\"\n    using:\n        password: item.password\n",
+            "each: item in users\n    maxFailures: len(users) + 1\n    steps:\n        postgres.role item.name:\n            host: \"/run/pg\"\n            user: \"postgres\"\n",
+            "        postgres.password item.name:\n            when: item.password has value\n            host: \"/run/pg\"\n            user: \"postgres\"\n            using:\n                password: item.password\n",
             "postgres.role \"old\":\n    port: 5433\n    user: \"admin\"\n    state: \"absent\"\n    login: false\n",
             "postgres.database \"shop\":\n    host: \"db.example.com\"\n    user: \"postgres\"\n    owner: app\n    encoding: \"UTF-8\"\n    collate: \"C\"\n    template: \"template0\"\n",
             "postgres.database \"old\":\n    user: \"postgres\"\n    state: \"absent\"\n",
@@ -6645,7 +6728,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "    login: \"root\"\n    grants:\n        \"$db.*\": [\"ALL\", \"GRANT OPTION\"]\n        \"my_log.*\": [\"SELECT\", \"INSERT\"]\n        \"x.y\": [\"DELETE\"]\n        \"*.*\": []\n",
             "a.yml:5: note: login_unix_socket is left out",
             "a.yml:5: note: mysql_user takes away the rights on every object",
-            "mysql.password item.name:\n    when: item.password has value\n    each: item in users\n    host: item.host\n    using:\n        password: item.password\n",
+            "each: item in users\n    maxFailures: len(users) + 1\n    steps:\n        mysql.user item.name:\n            host: item.host\n\n        mysql.password item.name:\n            when: item.password has value\n            host: item.host\n            using:\n                password: item.password\n",
             "mysql.user \"root\":\n    optionFile: \"/root/admin.cnf\"\n    grants:\n        \"*.*\": [\"ALL\", \"GRANT OPTION\"]\n",
             "mysql.user \"\":\n    host: host.name\n    state: \"absent\"\n",
             "mysql.database \"one\" as dbs_2:\n",
@@ -7892,8 +7975,16 @@ other: "{{ {} | combine({true: 'a'}) }}"
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["a.yml:9: note: a loop ends at the first item that fails"],
-        lacks: &["a.yml:4: note", "a.yml:6: note", "a.yml:11: note"],
+        has: &[
+            "when: not run.dryRun\n    each: item in [\"a\", \"b\"]\n    maxFailures: 3",
+            "exec \"rm $item\":\n    when: not run.dryRun\n    each: item in [\"a\", \"b\"]\n    maxFailures: 3",
+        ],
+        lacks: &[
+            "a loop ends at the first item",
+            "a.yml:4: note",
+            "a.yml:6: note",
+            "a.yml:11: note",
+        ],
     },
     Row {
         name: "a default of a role that reads a secret",
@@ -8708,7 +8799,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "exec \"a\" as r:\n    title: \"Setting the password\"\n    when: not run.dryRun\n    sensitive: true\n",
             "exec \"b\":\n    when: (r.exitCode ?? 0) == 0",
-            "    each: item in [{name: \"u\"}]\n    sensitive: true\n",
+            "    each: item in [{name: \"u\"}]\n    maxFailures: 2\n    sensitive: true\n",
             "play.yml:10: note: no_log is decided by {{ hide }}: here nothing shows the arguments and the result, whatever its value",
             "exec \"c\":\n    sensitive: true\n",
             "more:\n    sensitive: true\n",
@@ -8779,7 +8870,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "file \"/run/b\" as b_2:\n    when: found_2.output is null\n    content: \"\"\n",
             "exec [\"touch\", \"-c\", \"/run/b\"] as b:\n    when: found_2.output has value\n    policy:\n        changedWhen: true\n",
             "message \"touched\":\n    when: b_2.changed == true or b.changed == true\n",
-            "group \"Loop at a.yml:9\":\n    each: item in [\"c\", \"d\"]\n    steps:\n        fs.stat \"/run/$item\" as found_3\n",
+            "group \"Loop at a.yml:9\":\n    each: item in [\"c\", \"d\"]\n    maxFailures: 3\n    steps:\n        fs.stat \"/run/$item\" as found_3\n",
             "        file \"/run/$item\":\n            when: found_3.output is null\n            content: \"\"\n",
             "a.yml:11: not converted: a touch that keeps one of the two times is not converted",
             "a.yml:12: not converted: this modification_time is not converted",
@@ -8799,7 +8890,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
             "fs.stat \"/etc/b\" as found_2\n",
             "file \"/etc/b\":\n    when: again or found_2.output is null\n    content: \"x\"\n    notify: reload\n",
             "file \"/etc/c\":\n    content: \"x\"\n",
-            "group \"Loop at a.yml:7\":\n    each: item in [\"d\", \"e\"]\n    steps:\n        fs.stat \"/etc/$item\" as found_3\n        file \"/etc/$item\":\n            when: found_3.output is null\n            content: \"x\"\n",
+            "group \"Loop at a.yml:7\":\n    each: item in [\"d\", \"e\"]\n    maxFailures: 3\n    steps:\n        fs.stat \"/etc/$item\" as found_3\n        file \"/etc/$item\":\n            when: found_3.output is null\n            content: \"x\"\n",
             "file \"/etc/f\":\n    content: \"x\"\n",
             "fs.stat \"/etc/g\" as found_4:\n    when: again\n",
             "message \"left out\":\n    when: found_4.skipped\n",
@@ -8816,9 +8907,10 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "@tags(conf)\ngroup \"Enable $item\":\n    each: item in [\"x\", \"y\"]\n    steps:\n        link \"/e/$item\":\n            when: go and item != \"y\"\n            to: \"/a/$item\"\n            notify: again\n",
-            "        file \"/a/$item\":\n            when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n            mode: 0o644\n            notify: again\n",
-            "a.yml:9: not converted: register of a loop that needs more than one step for an item is not converted",
+            "operation runItems:\n    param go: bool\n\n    group \"Enable $item\":\n        each: item in [\"x\", \"y\"]\n        maxFailures: 3\n        steps:\n            link \"/e/$item\":\n                when: go and item != \"y\"\n                to: \"/a/$item\"\n",
+            "            file \"/a/$item\":\n                when: go and item != \"y\" and (found.output has value and found.output.kind != \"directory\")\n                mode: 0o644\n",
+            "@tags(conf)\nrunItems:\n    args:\n        go: go\n    notify: again\n",
+            "a.yml:9: not converted: register of a loop with a command and additional steps is not converted",
             "a.yml:12: not converted: no_log of a loop that needs more than one step for an item is not converted",
         ],
         lacks: &[],
@@ -12644,6 +12736,232 @@ fn numeric_modes_cannot_grant_special_bits_implicitly() {
         assert_eq!(code, 3, "{log}");
         assert!(log.contains(reason), "{log}");
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn failure_conditions_follow_the_task_scope() {
+    for (name, vars, task, expected) in [
+        (
+            "task",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "binding",
+            "  vars: {tolerant: false}\n",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "local",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      vars: {tolerant: true}",
+            "allowFail: true",
+        ),
+        (
+            "override",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      ignore_errors: false",
+            "",
+        ),
+        (
+            "nested",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "block:\n        - command: sample\n      ignore_errors: '{{ bypass }}'",
+            "allowFail: bypass",
+        ),
+        (
+            "negation",
+            "",
+            "command: sample\n      ignore_errors: '{{ not tolerant }}'",
+            "allowFail: not tolerant",
+        ),
+        (
+            "compound",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant or ansible_check_mode }}'",
+            "allowFail: tolerant or run.dryRun",
+        ),
+        (
+            "failed",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "command: sample\n      failed_when: false",
+            "allowFail: true",
+        ),
+        (
+            "partial",
+            "",
+            "command: sample\n      when: ready\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: tolerant",
+        ),
+        (
+            "logical",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerate | bool }}'",
+            "allowFail: tolerate",
+        ),
+        (
+            "blocklocal",
+            "  vars: {tolerant: false}\n",
+            "block:\n        - command: sample\n          vars: {tolerant: true}\n      ignore_errors: '{{ tolerant }}'",
+            "allowFail: true",
+        ),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{vars}  tasks:\n    - {task}\n");
+        let (dir, status, scenario, report) = convert_text(&format!("tolerated-{name}"), &play);
+        assert_eq!(status, 0, "{name}: {report}");
+        let policies: Vec<_> = scenario
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("allowFail:"))
+            .collect();
+        assert_eq!(policies.join("\n"), expected, "{name}: {scenario}");
+        if matches!(name, "override" | "nested" | "local") {
+            assert!(!scenario.contains("param tolerant:"), "{scenario}");
+        }
+        for file in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{name}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_notified_loop_keeps_the_play_facts_and_hides_both_invocations() {
+    let source = r#"- hosts: localhost
+  connection: local
+  gather_facts: true
+  tasks:
+    - name: Keep host information in order
+      copy:
+        dest: "{{ out }}/{{ item.name }}"
+        content: "{{ item.data }}"
+        mode: '0600'
+      loop:
+        - {name: machine, data: "{{ ansible_hostname }}"}
+        - {name: family, data: "{{ ansible_system }}"}
+      notify: refresh
+      no_log: true
+  handlers:
+    - name: refresh
+      copy:
+        dest: "{{ out }}/recorded"
+        content: 'yes'
+        mode: '0600'
+"#;
+    let (dir, status, scenario, report) = convert_text("notify-host", source);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(scenario.matches("facts as system").count(), 1);
+    assert!(scenario.contains("param system: HostFacts"), "{scenario}");
+    assert!(scenario.contains("system: system.output"), "{scenario}");
+    assert_eq!(scenario.matches("sensitive: true").count(), 2, "{scenario}");
+    assert_eq!(scenario.matches("notify: refresh").count(), 1);
+    for input in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+        assert_eq!(code, 0, "{log}\n{scenario}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_notified_loop_cannot_lose_its_result_or_capture_another_task() {
+    for (name, flags, reason) in [
+        ("result", "register: records", "without register"),
+        ("suppress", "failed_when: false", "without register"),
+        ("prior", "when: earlier.rc == 0", "the input earlier"),
+    ] {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - command: inspect\n      register: earlier\n    - command: sample\n      loop: [one, two]\n      notify: reload\n      {flags}\n  handlers:\n    - name: reload\n      command: apply\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("notify-{name}"), &play);
+        assert_eq!(status, 1, "{name}: {report}\n{scenario}");
+        assert!(report.contains(reason), "{name}: {report}");
+        assert!(
+            !scenario.contains("operation runItems:")
+                && !scenario.lines().any(|line| line.trim() == "notify: reload")
+        );
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{name}: {log}");
+        assert!(log.contains(reason), "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn failure_conditions_cannot_be_dropped_or_guessed() {
+    for (name, vars, task, reason) in [
+        (
+            "invalid",
+            "  vars: {tolerant: maybe}\n",
+            "command: sample\n      ignore_errors: '{{ tolerant }}'",
+            "not a Boolean",
+        ),
+        (
+            "unsupported",
+            "",
+            "command: sample\n      ignore_errors: '{{ tolerant | imaginary }}'",
+            "filter imaginary",
+        ),
+        (
+            "list",
+            "",
+            "command: sample\n      ignore_errors: [true]",
+            "a Boolean is expected",
+        ),
+        (
+            "ignored_setfact",
+            "",
+            "set_fact: {x: 1}\n      ignore_errors: '{{ tolerant | imaginary }}'",
+            "set_fact with ignore_errors",
+        ),
+        (
+            "setfact",
+            "  ignore_errors: '{{ tolerant }}'\n",
+            "set_fact: {x: 1}",
+            "set_fact with ignore_errors",
+        ),
+        (
+            "loop",
+            "",
+            "command: sample\n      loop: [true, false]\n      ignore_errors: '{{ item }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "indexed_value",
+            "  vars: {choices: [true, false]}\n",
+            "command: sample\n      loop: '{{ range(choices | length) | list }}'\n      ignore_errors: '{{ choices[item] }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "indexed_position",
+            "  vars: {choices: [true, false]}\n",
+            "command: sample\n      loop: '{{ range(choices | length) | list }}'\n      ignore_errors: '{{ item == 1 }}'",
+            "loop with a conditional ignore_errors",
+        ),
+        (
+            "role",
+            "",
+            "include_role: {name: service}\n      ignore_errors: '{{ tolerant }}'",
+            "ignore_errors on include_role",
+        ),
+        (
+            "required",
+            "",
+            "apt: {name: worker, update_cache: true}\n      ignore_errors: '{{ tolerant }}'",
+            "required steps cannot override failures",
+        ),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{vars}  tasks:\n    - {task}\n");
+        let (dir, status, scenario, report) = convert_text(&format!("tolerated-{name}"), &play);
+        assert_eq!(status, 1, "{name}: {report}\n{scenario}");
+        assert!(report.contains(reason), "{name}: {report}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{name}: {log}");
+        assert!(log.contains(reason), "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

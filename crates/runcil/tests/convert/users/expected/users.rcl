@@ -14,6 +14,7 @@ sudo.user.group "admins":
 sudo.user item:
     title: "Create the admin accounts"
     each: item in admins
+    maxFailures: len(admins) + 1
     groups: ["admins", "sudo"]
     append: true
     shell: "/bin/bash"

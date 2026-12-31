@@ -1,0 +1,10 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - copy:
+        dest: "{{ out }}/{{ item }}"
+        content: "{{ item }}"
+        mode: "0600"
+      loop: "{{ names }}"
+  vars:
+    names: [one, two]

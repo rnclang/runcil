@@ -49,6 +49,16 @@ def check(binary, work):
     text = program.read_text()
     assert all(f"secret {n}: string" in text for n in names)
     assert "param registry_token:" not in text
+    role = (exported / "roles/client/client.rcl").read_text()
+    # Only the two inputs used by one copy travel to its operation. Values
+    # marked secret stay secret at this boundary, including the no_log case.
+    for n in names:
+        if n.startswith("sops_agents_"):
+            assert role.count(f"secret {n}: string") == 2, n
+            assert f"param {n}:" not in role
+            assert role.count(f"{n}: {n}") == 1
+    assert role.count("    using:\n") == 2
+    assert role.count("sensitive: true") >= 2
     assert "settings.sops.yml [agents][south][client]" in text
     assert "settings.sops.yml [registry_token]" in text
     manifest = exported / "runcil.yaml"
@@ -72,6 +82,14 @@ def check(binary, work):
         expected["service"] = ("registry=" + values["registry_token"] + "\n", 0o600)
 
         run(*args[:-2], fails=True)
+        # A failed first item must not leak its input or cancel the next
+        # item. A partially successful task must not notify its handler.
+        partial = dest.with_name(dest.name + "-partial")
+        partial.mkdir()
+        (partial / "south.client").mkdir()
+        run(target, "--out", partial, *args[3:], "--events", "json", fails=True)
+        assert (partial / "north.client").read_text() == values["sops_agents_north_client"]
+        assert not (partial / "events").exists()
         run(*args, "--dry-run")
         assert not list(dest.iterdir())
         run(*args)

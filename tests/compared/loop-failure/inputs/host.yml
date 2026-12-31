@@ -1,0 +1,20 @@
+- hosts: localhost
+  connection: local
+  gather_facts: true
+  tasks:
+    - name: Keep host information in order
+      copy:
+        dest: "{{ out }}/{{ item.name }}"
+        content: "{{ item.data }}"
+        mode: '0600'
+      loop:
+        - {name: machine, data: "{{ ansible_hostname }}"}
+        - {name: family, data: "{{ ansible_system }}"}
+      notify: refresh
+      no_log: true
+  handlers:
+    - name: refresh
+      copy:
+        dest: "{{ out }}/recorded"
+        content: 'yes'
+        mode: '0600'

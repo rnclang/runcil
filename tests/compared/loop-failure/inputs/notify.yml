@@ -1,0 +1,33 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - block:
+        - name: Record {{ item }}
+          command:
+            argv:
+              - /bin/sh
+              - -ec
+              - 'echo "$1" >> "$2/log"; test "$1" != bad'
+              - fixture
+              - "{{ item }}"
+              - "{{ out }}"
+          loop: [one, skip, bad, last]
+          when: item != 'skip' and (item != 'bad' or break_loop)
+          ignore_errors: "{{ tolerate }}"
+          notify: reload
+      rescue:
+        - copy:
+            dest: "{{ out }}/handled"
+            content: ok
+            mode: "0600"
+    - copy:
+        dest: "{{ out }}/after"
+        content: continued
+        mode: "0600"
+  handlers:
+    - name: reload
+      copy:
+        dest: "{{ out }}/notified"
+        content: notified
+        mode: "0600"

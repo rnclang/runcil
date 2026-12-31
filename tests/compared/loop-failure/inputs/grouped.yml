@@ -1,0 +1,17 @@
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - block:
+        - name: Create only missing reports
+          copy:
+            dest: "{{ out }}/{{ item }}/report"
+            content: "{{ item }}"
+            mode: "0600"
+            force: false
+          loop: [absent, valid, existing, last]
+      rescue:
+        - name: Mark recovery
+          copy:
+            dest: "{{ out }}/handled"
+            content: ok
+            mode: "0600"

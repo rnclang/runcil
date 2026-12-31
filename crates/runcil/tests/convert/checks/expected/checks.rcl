@@ -57,6 +57,7 @@ fail "Assertion failed: app_tls_port is not defined or app_tls_port != app_port"
 sudo.user item.name:
     title: "Create the accounts"
     each: item in app_users
+    maxFailures: len(app_users) + 1
     uid: item.uid
     shell: item.shell ?? "/bin/bash"
 
