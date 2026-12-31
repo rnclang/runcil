@@ -441,6 +441,80 @@ fn a_variable_of_localhost_in_a_nested_role() {
     }
 }
 
+/// A value next to the playbook wins over the default of a role, also where
+/// the role runs in a file of tasks.
+#[test]
+fn a_variable_of_localhost_behind_a_file_of_tasks() {
+    for (name, first, second) in [
+        (
+            "imported",
+            "import_tasks: more.yml",
+            "import_role: {name: r}",
+        ),
+        (
+            "included",
+            "include_tasks: more.yml",
+            "include_role: {name: r}",
+        ),
+        ("deeper", "import_tasks: more.yml", "import_tasks: last.yml"),
+    ] {
+        let play = format!("- hosts: localhost\n  tasks:\n    - {first}\n");
+        let tasks = format!("- command: first\n- {second}\n");
+        let files = [
+            ("site.yml", play.as_str()),
+            ("more.yml", tasks.as_str()),
+            ("last.yml", "- command: last\n- import_role: {name: r}\n"),
+            ("group_vars/all.yml", "size: group\n"),
+            ("roles/r/defaults/main.yml", "size: own\n"),
+            ("roles/r/tasks/main.yml", "- command: \"show {{ size }}\"\n"),
+        ];
+        let root = project(&format!("behind-{name}"), &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+        let source = String::from_utf8(run.files[0].1.clone()).unwrap();
+        assert!(
+            source.contains("param size: string = \"group\"\n"),
+            "{name}: {source}"
+        );
+        // The file gets the value itself, and not only one from outside.
+        assert!(source.contains("    forward params\n"), "{name}: {source}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Such a value is the same one for the tasks around the role, so they can read
+/// it too.
+#[test]
+fn a_variable_of_localhost_that_a_role_and_its_caller_read() {
+    let read = "- command: \"show {{ size }}\"\n";
+    let include = format!("- include_role: {{name: r}}\n{read}");
+    let role = "- hosts: localhost\n  roles: [o]\n";
+    let file = "- hosts: localhost\n  tasks:\n    - import_tasks: more.yml\n";
+    for (name, play, tasks, meta) in [
+        ("dependency", role, read, "dependencies: [r]\n"),
+        ("include", role, include.as_str(), "dependencies: []\n"),
+        ("file", file, include.as_str(), "dependencies: []\n"),
+    ] {
+        let files = [
+            ("site.yml", play),
+            ("more.yml", tasks),
+            ("host_vars/localhost.yml", "size: host\n"),
+            ("roles/o/meta/main.yml", meta),
+            ("roles/o/tasks/main.yml", tasks),
+            ("roles/r/defaults/main.yml", "size: own\n"),
+            ("roles/r/tasks/main.yml", read),
+        ];
+        let root = project(&format!("both-{name}"), &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+        assert_eq!(gaps(&run), [], "{name}: {:?}", run.report);
+        let source = String::from_utf8(run.files[0].1.clone()).unwrap();
+        assert!(
+            source.contains("param size: string = \"host\"\n"),
+            "{name}: {source}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 /// A play that works here under another name than `localhost` has the variables
 /// of no host, and the report says so.
 #[test]
