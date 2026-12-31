@@ -268,7 +268,7 @@ impl Project {
         let report = &mut self.shared.borrow_mut().out.report;
         for key in keys {
             let text = format!(
-                "the key {} occurs twice in this mapping: its last value counts, as in Ansible",
+                "the key {:?} occurs twice in this mapping: its last value counts, as in Ansible",
                 key.key
             );
             let same = |l: &Line| l.line == key.line && l.file == shown && l.text == text;

@@ -314,9 +314,10 @@ impl<'a> Reader<'a> {
                     };
                     let before = entries.iter().position(|(k, _)| k.text() == Some(text));
                     if let Some(i) = before {
-                        // Two merges add up, and 1 and "1" are two keys.
-                        let plain = |k: &Node| k.scalar().is_some_and(|s| s.plain);
-                        if text == "<<" || plain(&key) != plain(&entries[i].0) {
+                        // 1 and "1" can be two keys. Ansible reads only the
+                        // last of two merges and says nothing about it.
+                        let kind = |k: &Node| k.scalar().map(|s| (s.plain, s.tag.clone()));
+                        if text == "<<" || kind(&key) != kind(&entries[i].0) {
                             return Err(Error {
                                 line: key.line,
                                 message: format!("the key {text:?} occurs twice"),

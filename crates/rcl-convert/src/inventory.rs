@@ -383,7 +383,7 @@ fn read<'a>(
 
 /// Whether a text of YAML is an inventory: a mapping of groups.
 pub fn holds_groups(text: &str) -> bool {
-    yaml::strict(text).is_ok_and(|doc| {
+    yaml::parse(text).is_ok_and(|doc| {
         doc.entries().is_some_and(|groups| {
             groups.iter().any(|(_, group)| {
                 ["hosts", "children", "vars"]

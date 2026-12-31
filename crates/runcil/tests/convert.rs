@@ -18022,7 +18022,7 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
         ("roles/r/tasks/main.yml:5", "changed_when"),
         ("roles/r/defaults/main.yml:2", "b"),
     ] {
-        let note = format!("{place}: note: the key {key} occurs twice in this mapping");
+        let note = format!("{place}: note: the key {key:?} occurs twice in this mapping");
         assert_eq!(report.matches(&note).count(), 1, "{note}\n{report}");
     }
     let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
@@ -18034,6 +18034,17 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
     );
     let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
     assert_eq!(code, 0, "{log}");
+    // An inventory has no such keys, and the error has the line.
+    put(
+        "hosts.yml",
+        "all:\n  hosts:\n    a:\n  vars: {x: 1}\n  vars: {x: 2}\n",
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.yml", "-o", "two"]);
+    assert_eq!(code, 2, "{log}");
+    assert!(
+        log.contains("hosts.yml:5: the key \"vars\" occurs twice"),
+        "{log}"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
