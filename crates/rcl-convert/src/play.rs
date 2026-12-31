@@ -838,6 +838,16 @@ pub struct Play<'a> {
     pub(crate) late: BTreeSet<String>,
     /// What was set around the first run of each role.
     pub(crate) runs: crate::plays::Runs,
+    /// The variables that its tasks read, or those of a module that has no
+    /// default for them.
+    pub(crate) direct: HashSet<String>,
+    /// The variables for which a role in it has a default of its own, with
+    /// these defaults.
+    pub(crate) shadowed: HashMap<String, BTreeSet<String>>,
+    /// The variables that a task reads with a default of its own, or tests,
+    /// after an included role with a default for them. The task needs to know
+    /// whether the caller has a value.
+    pub(crate) guarded: HashSet<String>,
     /// The variables that the modules set, also where their callers give them.
     pub(crate) nested: BTreeSet<String>,
     /// The variables of the includes whose tasks stand in this file, around
@@ -918,6 +928,9 @@ impl<'a> Play<'a> {
             in_handler: false,
             late: BTreeSet::new(),
             runs: HashMap::new(),
+            direct: HashSet::new(),
+            shadowed: HashMap::new(),
+            guarded: HashSet::new(),
             nested: BTreeSet::new(),
             placed: Vec::new(),
             words: HashMap::new(),
@@ -1199,6 +1212,8 @@ impl<'a> Play<'a> {
             constant: false,
             computed: false,
             assumed: false,
+            inherited: false,
+            private: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),
@@ -4145,6 +4160,8 @@ impl<'a> Play<'a> {
             constant: false,
             computed: false,
             assumed: false,
+            inherited: false,
+            private: false,
             give: Give::Value,
             given: Given::default(),
             doc: Vec::new(),

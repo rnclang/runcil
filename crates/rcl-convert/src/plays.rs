@@ -200,6 +200,7 @@ impl Play<'_> {
     /// its value.
     pub(crate) fn read_early(&mut self, name: &str) {
         for name in self.reached(vec![name.to_owned()]) {
+            self.direct.insert(name.clone());
             self.read_before(&name, false);
             self.read_late(name);
         }

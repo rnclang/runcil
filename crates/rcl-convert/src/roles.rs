@@ -690,6 +690,11 @@ pub struct Take {
     /// The default comes from the filter `default`: without a caller that
     /// gives a value, the variable has none in Ansible.
     pub assumed: bool,
+    /// The default is that of a role in the module. Only a value from outside
+    /// replaces it, and not the default of another role.
+    pub inherited: bool,
+    /// Ansible shows this default only to the role: `include_role` runs it.
+    pub private: bool,
     /// How the caller gives it.
     pub give: Give,
     /// The texts that the input has for it.
@@ -717,6 +722,12 @@ pub struct Module {
     pub(crate) changes: crate::plays::Changes,
     /// What was set around the first run of each role in it.
     pub(crate) runs: crate::plays::Runs,
+    /// See [`Play::direct`].
+    direct: HashSet<String>,
+    /// See [`Play::shadowed`].
+    shadowed: HashMap<String, BTreeSet<String>>,
+    /// See [`Play::guarded`].
+    guarded: HashSet<String>,
     /// The variables that the modules in it set, also where they are given.
     pub(crate) nested: BTreeSet<String>,
     /// The names in the `vars` of the role.
@@ -1707,6 +1718,9 @@ fn close(
         early: std::mem::take(&mut p.early),
         changes: p.changed(&vars),
         runs: std::mem::take(&mut p.runs),
+        direct: std::mem::take(&mut p.direct),
+        shadowed: std::mem::take(&mut p.shadowed),
+        guarded: std::mem::take(&mut p.guarded),
         nested: std::mem::take(&mut p.nested),
         vars,
         fixed: std::mem::take(&mut p.st.fixed),
@@ -1778,6 +1792,13 @@ fn own_setters(all: &crate::plays::Setters, dir: &Path) -> crate::plays::Setters
         (name.clone(), files)
     });
     files.filter(|(_, files)| !files.is_empty()).collect()
+}
+
+/// Whether `public: true` gives the defaults of an included role to the
+/// tasks after it.
+fn exposes(node: &Node) -> bool {
+    let mut entries = node.entries().unwrap_or_default().iter();
+    entries.any(|(_, args)| args.get("public").is_some_and(is_true))
 }
 
 /// The name of the element in the loop of this task.
@@ -2341,6 +2362,8 @@ impl Play<'_> {
             constant: false,
             computed: false,
             assumed: false,
+            inherited: false,
+            private: false,
             given: Given::default(),
             give: Give::Secret,
             doc,
@@ -3383,6 +3406,58 @@ impl Play<'_> {
         changes
     }
 
+    /// An error if the tasks of the module read a default that this file has,
+    /// and a role in the module has another one. In Ansible each gets its own,
+    /// and the module has one parameter for both. `names` are given to it.
+    fn has_one_value(&mut self, module: &Module, names: &[String]) -> Result<(), Reason> {
+        for take in module.takes.iter().filter(|t| !names.contains(&t.name)) {
+            let name = &take.name;
+            // A default of the role itself, and not of one in it.
+            let of_role = take.default.is_some() && !take.assumed && !take.inherited;
+            let own = module.role && of_role;
+            let direct = !own && module.direct.contains(name);
+            let mut defaults = module.shadowed.get(name).cloned().unwrap_or_default();
+            if own && let Some(default) = &take.default {
+                // The same text can read another value in each role.
+                defaults = BTreeSet::from([match take.constant {
+                    true => default.clone(),
+                    false => format!("{}: {default}", module.path.display()),
+                }]);
+            }
+            // A read with a default of its own cannot tell the default that the
+            // caller has from no value, so an equal one is no help.
+            let guarded = !own && module.guarded.contains(name);
+            if (guarded || direct)
+                && !defaults.is_empty()
+                && let Some(Found::Bound(b)) = self.lookup(name)
+                && !b.fact
+                && (!guarded && take.inherited || !self.can_miss(&b.ident))
+                && self.st.takes.iter().any(|t| {
+                    // Equal defaults are one value.
+                    let other =
+                        |default| guarded || !t.constant || defaults.iter().any(|d| d != default);
+                    t.ident == b.ident && t.default.as_ref().is_some_and(other)
+                })
+            {
+                return Err(format!(
+                    "the tasks of {} read {name}, and a role in it has a default for it: in Ansible the tasks get the value from here, and the role its own. Give one of the variables {name} another name",
+                    module.name
+                ));
+            }
+            if direct {
+                self.direct.insert(name.clone());
+            }
+            if guarded {
+                self.guarded.insert(name.clone());
+            }
+            if !defaults.is_empty() {
+                let all = self.shadowed.entry(name.clone()).or_default();
+                all.extend(defaults);
+            }
+        }
+        Ok(())
+    }
+
     /// An error if a value that this file gives to `module` reads a variable
     /// with another value inside of it.
     fn stays(&self, module: &Module) -> Result<(), Reason> {
@@ -3508,6 +3583,7 @@ impl Play<'_> {
             ));
         }
         self.stays(module)?;
+        self.has_one_value(module, names)?;
         // The module has these values of the names, and nothing around it.
         let read: HashSet<String> = module.takes.iter().map(|t| t.name.clone()).collect();
         for name in names.iter().chain(&item) {
@@ -3527,6 +3603,38 @@ impl Play<'_> {
         let embed = module.role && !module.takes.is_empty() && module.takes.iter().all(free);
         if embed {
             self.embed(&alias, &module.takes, line);
+        }
+        // The defaults of an included role are its own. A read here gets only
+        // a value from outside, like that of a filter. Those of an imported
+        // role belong to the whole play.
+        let own = module.takes.iter().filter(|take| {
+            let default = take.default.is_some() && !take.assumed;
+            module.role
+                && default
+                && self
+                    .st
+                    .takes
+                    .iter()
+                    .any(|t| t.ident == take.ident && t.inherited)
+        });
+        let own: Vec<String> = own.map(|take| take.ident.clone()).collect();
+        let exposed = !crate::play::evaluated_once(node) || exposes(node);
+        for take in self.st.takes.iter_mut() {
+            if !own.contains(&take.ident) {
+                continue;
+            }
+            // The default of a role inside this one stays private.
+            let inner = module
+                .takes
+                .iter()
+                .any(|t| t.ident == take.ident && t.private);
+            if exposed && !inner {
+                take.private = false;
+                self.st.assumed.remove(&take.ident);
+            } else if embed {
+                take.private = true;
+                self.st.assumed.insert(take.ident.clone());
+            }
         }
         let mut given = Vec::new();
         let mut using = Vec::new();
@@ -3610,7 +3718,11 @@ impl Play<'_> {
                             let optional = take.nullable
                                 || take.default.is_some()
                                 || take.give == Give::Omitted;
-                            if self.can_miss(&b.ident) && optional {
+                            let mut takes = self.st.takes.iter();
+                            let own = takes.any(|t| t.ident == b.ident && t.default.is_some());
+                            // `forward args` does the same for a role.
+                            let inherited = take.inherited && !module.role && !b.fact && own;
+                            if (inherited || self.can_miss(&b.ident)) && optional {
                                 if !fits(&take.ty, &b.ty) {
                                     return Err(format!(
                                         "{} has another type in the module {}",
@@ -3698,11 +3810,23 @@ impl Play<'_> {
             if take.assumed {
                 self.assume(&b.ident);
             }
+            if take.inherited
+                && let Some(t) = self.st.takes.last_mut()
+            {
+                t.inherited = true;
+                t.private = take.private;
+            }
+            if take.private {
+                self.st.assumed.insert(b.ident.clone());
+            }
             if take.give == Give::Omitted {
                 self.st.omitted.insert(b.ident.clone());
                 if let Some(t) = self.st.takes.last_mut() {
                     t.give = Give::Omitted;
                 }
+                given.push((take.ident.clone(), format!("args.{}", b.ident)));
+            } else if !module.role && (take.assumed || take.inherited) {
+                // `forward params` would give the default as a value.
                 given.push((take.ident.clone(), format!("args.{}", b.ident)));
             } else if b.ident == take.ident {
                 forward = true;
@@ -4072,7 +4196,10 @@ impl Play<'_> {
         let mut needed = Vec::new();
         for take in takes {
             self.st.used.insert(take.ident.clone());
-            self.st.takes.push(take.clone());
+            self.st.takes.push(Take {
+                inherited: take.default.is_some() && !take.assumed,
+                ..take.clone()
+            });
             match take.give {
                 Give::Host => self.st.host = Some(take.ident.clone()),
                 Give::Omitted => {
@@ -4084,7 +4211,7 @@ impl Play<'_> {
                 continue;
             }
             let binding = Binding::of(take);
-            if take.assumed {
+            if take.assumed || take.private {
                 self.st.assumed.insert(take.ident.clone());
             }
             if take.computed {
