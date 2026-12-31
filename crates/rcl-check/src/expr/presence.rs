@@ -113,22 +113,27 @@ impl Checker<'_> {
         }
         let present = value.clone();
         let wrapped = wrap(self, value)?;
-        let node = |ty: &Type, kind| Expr {
-            ty: ty.clone(),
-            at: wrapped.at.clone(),
-            level: Level::Public,
-            kind,
-        };
-        let condition = ExprKind::Test {
-            operand: Box::new(present),
-            test: PresenceTest::Present,
-        };
-        let kind = ExprKind::Conditional {
-            condition: Box::new(node(&Type::Bool, condition)),
-            fallback: Box::new(node(&wrapped.ty, ExprKind::Missing)),
-            value: Box::new(wrapped.clone()),
-        };
-        Some(node(&wrapped.ty, kind))
+        // The wrapper of a stream can have the test already.
+        if let ExprKind::Conditional { condition, .. } = &wrapped.kind
+            && matches!(&condition.kind, ExprKind::Test { operand, test: PresenceTest::Present }
+                if **operand == present)
+        {
+            return Some(wrapped);
+        }
+        Some(if_present(present, wrapped))
+    }
+
+    /// The value as `ty`, a stream, takes it. Only a text that is there has
+    /// bytes. A missing one stays missing, for a fallback or for the argument.
+    pub(super) fn encoded(&self, value: Expr, ty: &Type) -> Expr {
+        let text = *super::required(&value.ty) == Type::String;
+        if !text || self.presence(&value) == Presence::Present {
+            return crate::stream::encode(value);
+        }
+        let present = value.clone();
+        let mut bytes = crate::stream::encode(value);
+        super::widen(&mut bytes, ty);
+        if_present(present, bytes)
     }
 
     pub(super) fn presence_test(
@@ -167,4 +172,24 @@ impl Checker<'_> {
             },
         })
     }
+}
+
+/// `wrapped` where `value` is there, and nothing otherwise.
+fn if_present(value: Expr, wrapped: Expr) -> Expr {
+    let node = |ty: &Type, kind| Expr {
+        ty: ty.clone(),
+        at: wrapped.at.clone(),
+        level: Level::Public,
+        kind,
+    };
+    let condition = ExprKind::Test {
+        operand: Box::new(value),
+        test: PresenceTest::Present,
+    };
+    let kind = ExprKind::Conditional {
+        condition: Box::new(node(&Type::Bool, condition)),
+        fallback: Box::new(node(&wrapped.ty, ExprKind::Missing)),
+        value: Box::new(wrapped.clone()),
+    };
+    node(&wrapped.ty, kind)
 }

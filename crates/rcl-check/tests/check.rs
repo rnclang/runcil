@@ -2344,6 +2344,55 @@ exec "cat", stdin: args.data
 }
 
 #[test]
+fn a_part_of_a_stream_that_is_missing_reaches_its_fallback() {
+    let source = r#"param opt: string
+
+exec "ask" as out:
+    when: false
+
+file "/a", content: (out.text if opt == "d" else "q") ?? "z"
+file "/b", content: default("q" if opt == "d" else out.text, "z")
+file "/c", content: (out.text) ?? "z"
+exec "cat", stdin: out.text if opt == "d" else "q"
+exec "cat", stdin: ((out.text if opt == "d" else "q") if opt != "e" else out.stderr) ?? "z"
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("missing parts of streams", &plan);
+    // No conversion reads the output without a test around it.
+    let text = plan.to_json();
+    for step in plan.scenario.steps.iter().skip(1) {
+        let Step::Operation(operation) = step else {
+            panic!("an operation");
+        };
+        let value = &operation.args.last().expect("an argument").value;
+        assert!(!converts_missing(value, false), "{value:?}\n{text}");
+    }
+}
+
+/// Whether `convert` gets an output of a step where no test says that it is
+/// there.
+fn converts_missing(value: &rcl_plan::Expr, tested: bool) -> bool {
+    match &value.kind {
+        ExprKind::Call { function, args, .. } if function == "convert" => {
+            !tested && !matches!(args[0].kind, ExprKind::String { .. })
+        }
+        ExprKind::Conditional {
+            condition,
+            value,
+            fallback,
+        } => {
+            let test = matches!(condition.kind, ExprKind::Test { .. });
+            converts_missing(value, test) || converts_missing(fallback, false)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            converts_missing(left, false) || converts_missing(right, false)
+        }
+        ExprKind::Widen { value } => converts_missing(value, tested),
+        _ => false,
+    }
+}
+
+#[test]
 fn a_fallback_for_a_stream_converts_only_a_value_that_is_there() {
     let source = r#"exec "ask" as out:
     when: false
