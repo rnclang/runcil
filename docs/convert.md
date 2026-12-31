@@ -785,8 +785,10 @@ export that role, the converter processes the role on its own.
 
 `roles:`, `import_role` and `include_role` with a literal name become an
 invocation. The role is searched in `roles/` next to the playbook and next to
-the playbook itself, and for a role in its own `roles/` and next to it. A role
-that is not there, such as one of Ansible Galaxy, is reported.
+the playbook itself. A role that another role calls is searched in `roles/`
+next to the playbook and then next to the calling role. As in Ansible, a
+directory `roles/` inside a role is not searched. A role that is not there,
+such as one of Ansible Galaxy, is reported.
 
 If the project keeps its playbooks in a subdirectory, specify the root.
 Runcil then also looks in `roles/` under that root after checking the

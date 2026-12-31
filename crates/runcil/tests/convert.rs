@@ -11436,19 +11436,16 @@ fn equally_named_roles_keep_their_own_files_in_a_shared_task_module() {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("same-role-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     for outer in ["one", "two"] {
-        let root = dir.join("roles").join(outer);
-        let worker = root.join("roles/worker");
-        fs::create_dir_all(root.join("tasks")).unwrap();
+        // A role finds those that it depends on next to itself.
+        let root = dir.join(outer).join("roles").join(outer);
+        let worker = dir.join(outer).join("roles/worker");
+        fs::create_dir_all(root.join("meta")).unwrap();
         fs::create_dir_all(worker.join("tasks")).unwrap();
         fs::create_dir_all(worker.join("files/worker")).unwrap();
-        fs::write(
-            root.join("tasks/main.yml"),
-            "- import_role: {name: worker}\n",
-        )
-        .unwrap();
+        fs::write(root.join("meta/main.yml"), "dependencies: [worker]\n").unwrap();
         fs::write(
             worker.join("tasks/main.yml"),
-            "- import_tasks: ../../../../../shared.yml\n",
+            "- import_tasks: ../../../../shared.yml\n",
         )
         .unwrap();
         fs::write(
@@ -11464,7 +11461,7 @@ fn equally_named_roles_keep_their_own_files_in_a_shared_task_module() {
     .unwrap();
     fs::write(
         dir.join("site.yml"),
-        "- hosts: localhost\n  gather_facts: false\n  roles: [one, two]\n",
+        "- hosts: localhost\n  gather_facts: false\n  roles: [one/roles/one, two/roles/two]\n",
     )
     .unwrap();
     let (code, log) = runcil(
@@ -18268,6 +18265,118 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
         log.contains("hosts.yml:5: the key \"vars\" occurs twice"),
         "{log}"
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_role_does_not_find_a_role_inside_itself() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("inner-role-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let _ = fs::remove_dir_all(&dir);
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+    );
+    put("roles/o/roles/r/tasks/main.yml", "- command: inner\n");
+    for (name, tasks, meta) in [
+        (
+            "include",
+            "- include_role: {name: r}\n",
+            "dependencies: []\n",
+        ),
+        ("import", "- import_role: {name: r}\n", "dependencies: []\n"),
+        ("dependency", "- command: own\n", "dependencies: [r]\n"),
+    ] {
+        put("roles/o/tasks/main.yml", tasks);
+        put("roles/o/meta/main.yml", meta);
+        let _ = fs::remove_dir_all(dir.join("roles/r"));
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{name}: {report}");
+        assert!(report.contains("the role r is not"), "{name}: {report}");
+        put("roles/r/tasks/main.yml", "- command: outer\n");
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+        let role = fs::read_to_string(dir.join("out/roles/r/r.rcl")).unwrap();
+        assert!(role.contains("outer"), "{name}: {role}");
+    }
+    // The roles of the playbook win over those next to a role elsewhere.
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [more/o]\n",
+    );
+    put("more/o/meta/main.yml", "dependencies: [r]\n");
+    put("more/r/tasks/main.yml", "- command: beside\n");
+    let _ = fs::remove_dir_all(dir.join("out"));
+    let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{report}");
+    let out = tree(&dir.join("out"));
+    let has = |text: &[u8]| {
+        out.values()
+            .any(|b| b.windows(text.len()).any(|w| w == text))
+    };
+    assert!(has(b"outer") && !has(b"beside"), "{:?}", out.keys());
+    // The same name means another role for a playbook in another directory,
+    // also below a role between them.
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [more/m]\n",
+    );
+    put(
+        "sub/p.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [../more/m]\n",
+    );
+    put("more/m/meta/main.yml", "dependencies: [o]\n");
+    let _ = fs::remove_dir_all(dir.join("out"));
+    let (code, report) = runcil(
+        &dir,
+        &[
+            "convert",
+            "--project-root",
+            ".",
+            "site.yml",
+            "sub/p.yml",
+            "-o",
+            "out",
+        ],
+    );
+    assert_eq!(code, 0, "{report}");
+    let out = tree(&dir.join("out"));
+    let has = |text: &[u8]| {
+        out.values()
+            .any(|b| b.windows(text.len()).any(|w| w == text))
+    };
+    assert!(has(b"outer") && has(b"beside"), "{:?}", out.keys());
+    // Without a playbook, the directory inside the role is not searched either.
+    put("roles/o/tasks/main.yml", "- include_role: {name: r}\n");
+    put("roles/o/meta/main.yml", "dependencies: []\n");
+    let _ = fs::remove_dir_all(dir.join("out"));
+    let (code, report) = runcil(
+        &dir,
+        &[
+            "convert",
+            "--project-root",
+            ".",
+            "--role-dir",
+            "more",
+            "roles/o",
+            "-o",
+            "out",
+        ],
+    );
+    assert_eq!(code, 0, "{report}");
+    let out = tree(&dir.join("out"));
+    let has = |text: &[u8]| {
+        out.values()
+            .any(|b| b.windows(text.len()).any(|w| w == text))
+    };
+    assert!(has(b"outer") && !has(b"inner"), "{:?}", out.keys());
     fs::remove_dir_all(dir).unwrap();
 }
 
