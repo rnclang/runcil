@@ -1951,12 +1951,19 @@ impl Play<'_> {
         let mut seen = [HashSet::new(), HashSet::new()];
         loop {
             while let Some(((input, node), dirs, role)) = nodes.pop() {
-                let calls = calls_in(&node, &["import_role"]).into_iter();
-                todo.extend(calls.map(|(call, task)| (call, dirs.clone(), hides(task))));
-                for name in imported_files(&node) {
+                for task in tasks_in(&node) {
+                    let call = imported_role(task);
+                    todo.extend(call.map(|call| (call, dirs.clone(), hides(task))));
+                    let Some(name) = imported_file(task) else {
+                        continue;
+                    };
                     let path = match &role {
-                        Some(tasks) => Some(tasks.join(&name)).filter(|path| disk::is_file(path)),
-                        None => self.reading(&input, |p| p.find_tasks(&name)),
+                        // Next to the file that names it, then in the role.
+                        Some(tasks) => (Path::new(&*input.path).parent().into_iter())
+                            .chain([tasks.as_path()])
+                            .map(|dir| dir.join(name))
+                            .find(|path| disk::is_file(path)),
+                        None => self.reading(&input, |p| p.find_tasks(name)),
                     };
                     let file = path.filter(|path| files.insert(path.clone()));
                     let file = file.and_then(|path| self.project.load(&path));
@@ -4419,12 +4426,12 @@ pub(crate) fn shape(node: &Node) -> String {
     out
 }
 
-/// The text of a value, by which two values are the same.
 /// The shape of a value that reads no variable.
 fn constant_shape(node: &Node) -> Option<String> {
     Some(value_shape(node)).filter(|shape| !shape.contains("{{") && !shape.contains("{%"))
 }
 
+/// The text of a value, by which two values are the same.
 fn value_shape(node: &Node) -> String {
     let mut out = String::new();
     write_shape(node, &mut out);
@@ -4485,22 +4492,49 @@ fn default_of(name: &str, role: &str) -> Reason {
     )
 }
 
-/// The files that `import_tasks` below `node` names.
-fn imported_files(node: &Node) -> Vec<String> {
+/// The tasks in a play, a list of tasks or a block, with those in its blocks.
+/// The values of variables and the arguments of modules are no tasks.
+/// Ansible refuses an `import_role` in handlers.
+fn tasks_in(node: &Node) -> Vec<&Node> {
+    let lists = [
+        "pre_tasks",
+        "tasks",
+        "post_tasks",
+        "block",
+        "rescue",
+        "always",
+    ];
     let mut out = Vec::new();
     let mut todo = vec![node];
     while let Some(n) = todo.pop() {
         todo.extend(n.items().unwrap_or_default());
-        for (k, v) in n.entries().unwrap_or_default() {
-            let key = k.text().and_then(crate::modules::short_name);
-            if key == Some("import_tasks") {
-                let file = v.text().or_else(|| v.get("file").and_then(Node::text));
-                out.extend(file.map(str::to_owned));
-            }
-            todo.push(v);
-        }
+        todo.extend(lists.iter().filter_map(|key| n.get(key)));
+        out.extend(n.entries().map(|_| n));
     }
     out
+}
+
+/// The file that an `import_tasks` names.
+fn imported_file(task: &Node) -> Option<&str> {
+    let mut entries = task.entries()?.iter();
+    let (_, args) = entries
+        .find(|(key, _)| key.text().and_then(crate::modules::short_name) == Some("import_tasks"))?;
+    args.text().or_else(|| args.get("file")?.text())
+}
+
+/// The role that an `import_role` names.
+fn imported_role(task: &Node) -> Option<RoleCall> {
+    let mut entries = task.entries()?.iter();
+    let (_, args) = entries
+        .find(|(key, _)| key.text().and_then(crate::modules::short_name) == Some("import_role"))?;
+    let name = args.get("name").or(args.get("role"))?.text()?;
+    let entry = args
+        .get("tasks_from")
+        .or_else(|| task.get("args")?.get("tasks_from"));
+    Some(RoleCall {
+        name: name.to_owned(),
+        selector: entry.map(Arg::of),
+    })
 }
 
 /// The literal roles that a task below `node` runs.
@@ -4522,12 +4556,6 @@ pub(crate) fn roles_of(project: &Project, role: &Role) -> Vec<RoleCall> {
 
 /// The literal roles that the `modules` below `node` name.
 fn roles_in(node: &Node, modules: &[&str]) -> Vec<RoleCall> {
-    let calls = calls_in(node, modules).into_iter();
-    calls.map(|(call, _)| call).collect()
-}
-
-/// The same roles, each with its task.
-fn calls_in<'n>(node: &'n Node, modules: &[&str]) -> Vec<(RoleCall, &'n Node)> {
     let mut out = Vec::new();
     let mut todo = vec![node];
     while let Some(n) = todo.pop() {
@@ -4541,8 +4569,10 @@ fn calls_in<'n>(node: &'n Node, modules: &[&str]) -> Vec<(RoleCall, &'n Node)> {
                         .get("tasks_from")
                         .or_else(|| n.get("args")?.get("tasks_from"))
                         .map(Arg::of);
-                    let name = name.to_owned();
-                    out.push((RoleCall { name, selector }, n));
+                    out.push(RoleCall {
+                        name: name.to_owned(),
+                        selector,
+                    });
                 }
             }
             todo.push(v);

@@ -18551,6 +18551,29 @@ fn a_role_behind_a_file_of_tasks_has_its_own_default() {
         let read = name == "below-hidden" || name == "name-of-a-variable";
         assert_eq!(site.contains("see $pre"), read, "{name}: {site}");
     }
+    // The value of a variable is no task, and a file is found next to the one
+    // that names it.
+    put("roles/d/tasks/main.yml", "- import_tasks: sub/a.yml\n");
+    put("roles/d/tasks/sub/a.yml", "- import_tasks: b.yml\n");
+    put("roles/d/tasks/sub/b.yml", "- import_role: {name: a}\n");
+    put("roles/d/tasks/b.yml", "- debug: {msg: x}\n");
+    let data = "  vars: {payload: {import_role: {name: a}}}\n";
+    let nested = "    - import_role: {name: d}\n";
+    for (name, body, open) in [
+        ("data", format!("{data}  tasks:\n{include}{after}"), false),
+        (
+            "nested",
+            format!("  tasks:\n{include}{after}{nested}"),
+            true,
+        ),
+    ] {
+        put("site.yml", &play(&body));
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let (code, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {report}");
+        let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert_eq!(site.contains("see $pre"), open, "{name}: {site}");
+    }
     // The play has the default of another role than the parameter.
     put("i.yml", "- include_role: {name: a}\n");
     put("j.yml", "- import_role: {name: b}\n");
