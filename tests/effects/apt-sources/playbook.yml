@@ -1,0 +1,45 @@
+- name: Keep source entries and their keyring paths independent
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Enable the disabled source under its current name
+      ansible.builtin.apt_repository:
+        repo: deb [arch=amd64 signed-by=/usr/share/keyrings/one.gpg] https://packages.example.invalid/archive stable main
+        filename: alternate
+        update_cache: false
+      register: first
+      notify: Record the change
+    - name: Append the second channel
+      apt_repository:
+        repo: deb [signed-by=/etc/apt/keyrings/two.asc] https://tools.example.invalid/stable bookworm tools
+        filename: packages
+        update_cache: false
+      register: second
+      notify: Record the change
+    - name: Remove one enabled source and leave its neighbors
+      apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/old.gpg] https://old.example.invalid stable main
+        state: absent
+        update_cache: false
+      register: retired
+    - name: Remove the last enabled entry in a file
+      apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/last.gpg] https://last.example.invalid stable main
+        state: absent
+        update_cache: false
+      register: removed
+    - name: Take the default filename from the URL alone
+      apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/one.gpg] https://packages.example.invalid/archive stable contrib
+        mode: '0644'
+        update_cache: false
+      register: automatic
+    - name: Show the decisions before any handler runs
+      debug:
+        msg: "changes={{ first.changed }},{{ second.changed }},{{ retired.changed }},{{ removed.changed }},{{ automatic.changed }}"
+  handlers:
+    - name: Record the change
+      copy:
+        dest: /srv/repository-installed
+        content: refreshed
+        mode: '0644'

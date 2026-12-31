@@ -8,6 +8,7 @@
 //! becomes a step `fail` with the text of the input above it, and a line of
 //! the report. docs/convert.md lists what is converted and how.
 
+mod apt_source;
 mod args;
 mod become_user;
 mod by_system;

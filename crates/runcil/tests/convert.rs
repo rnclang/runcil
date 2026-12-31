@@ -9889,6 +9889,200 @@ fn apt_index_preconditions_cannot_be_bypassed() {
 }
 
 #[test]
+fn apt_sources_keep_the_keyring_order_scope_and_permissions() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  become: yes
+  vars:
+    k: /usr/share/keyrings/tool.gpg
+    suite: bookworm
+    repo_url: https://packages.example.invalid/archive
+  tasks:
+    - apt_repository:
+        repo: "deb [arch=amd64 signed-by={{ k }}] {{ repo_url }} {{ suite }} main contrib"
+        filename: tools
+        mode: '0640'
+        update_cache: false
+      register: edit
+    - ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/old.asc arch=arm64] https://old.example.invalid stable main"
+        filename: tools
+        state: absent
+        update_cache_retries: 1
+      when: edit.changed
+    - apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/flat.gpg] file:///opt/repo ./"
+"#;
+    let (dir, status, scenario, report) = convert_text("apt-line-project", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(
+        scenario
+            .matches("import \"./generated/apt-source.rcl\"")
+            .count(),
+        1
+    );
+    assert_eq!(
+        scenario.matches("sudo.listedSource ").count(),
+        3,
+        "{scenario}"
+    );
+    assert_eq!(scenario.matches("filename: \"tools\"").count(), 2);
+    assert_eq!(scenario.matches("refresh: false").count(), 1);
+    assert_eq!(report.matches("/var/lib/apt/runcil-refresh").count(), 2);
+    for text in [
+        "keyring: k",
+        "createMode: 0o640",
+        "architecture: \"amd64\"",
+        "components: [\"main\", \"contrib\"]",
+        "when: edit.changed",
+        "keyringFirst: true",
+        "keyring: \"/etc/apt/keyrings/old.asc\"",
+        "enable: false",
+        "attempts: 1",
+        "components: []",
+    ] {
+        assert!(scenario.contains(text), "{text}\n{scenario}");
+    }
+    assert!(!scenario.contains("apt.repository") && !scenario.contains("apt.key"));
+    for input in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+        assert_eq!(code, 0, "{input}\n{log}");
+    }
+    let (code, log) = runcil(&dir, &["fmt", "--check", "out/generated/apt-source.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn apt_sources_do_not_discard_unsupported_options_or_change_trust() {
+    let signed = "signed-by=/etc/apt/keyrings/demo.gpg";
+    for (i, (options, address, args, task)) in [
+        ("signed-by=", "https://host stable main", "", ""),
+        (
+            "signed-by=keys/demo.asc",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/../demo.asc",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/a.asc,/keys/b.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        ("signed-by=/keys/key", "https://host stable main", "", ""),
+        (
+            "signed-by=/keys/a.gpg signed-by=/keys/b.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "signed-by=/keys/a.gpg trusted=yes",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "arch=amd64 arch=i386 signed-by=/keys/a.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (
+            "arch=amd64,i386 signed-by=/keys/a.gpg",
+            "https://host stable main",
+            "",
+            "",
+        ),
+        (signed, "https://host stable", "", ""),
+        (signed, "https://host ./ main", "", ""),
+        (signed, "https://host stable  main", "", ""),
+        (signed, "https://host stable main # note", "", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", filename: ../other",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", filename: .hidden",
+            "",
+        ),
+        (signed, "https://host stable main", ", mode: '0666'", ""),
+        (signed, "https://host stable main", ", mode: '0755'", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", mode: '0600', state: absent",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", update_cache_retries: 0",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            ", update_cache_retry_max_delay: 8",
+            "",
+        ),
+        (signed, "https://host stable main", ", state: disabled", ""),
+        (
+            signed,
+            "https://host stable main",
+            ", validate_certs: false",
+            "",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            "",
+            "ignore_errors: true",
+        ),
+        (
+            signed,
+            "https://host stable main",
+            "",
+            "changed_when: false",
+        ),
+        (signed, "https://host stable main", "", "failed_when: false"),
+        (signed, "https://host stable main", "", "check_mode: false"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - apt_repository: {{repo: \"deb [{options}] {address}\"{args}}}\n      {task}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("apt-line-refusal-{i}"), &play);
+        assert_eq!(code, 1, "{play}\n{scenario}\n{report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(
+            !scenario.contains("import \"./generated/apt-source.rcl\""),
+            "{play}\n{scenario}"
+        );
+        assert!(!dir.join("out/generated/apt-source.rcl").exists());
+        assert_eq!(
+            runcil(&dir, &["check", "--os", "linux", "a.yml"]).0,
+            3,
+            "{play}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn apt_permissions_and_selections_remain_separate() {
     for (i, (task, want)) in [
         ("apt: {name: handbook=2}", "apt.install \"handbook\":\n    version: \"2\""),
