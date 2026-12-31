@@ -29,6 +29,7 @@ mod local;
 mod modules;
 mod options;
 mod over;
+mod package_manager;
 mod passwd;
 mod play;
 mod plays;
