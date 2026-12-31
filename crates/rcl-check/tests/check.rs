@@ -4799,6 +4799,84 @@ fn operation(plan: &Plan, index: usize) -> &rcl_plan::Operation {
 }
 
 #[test]
+fn policy_comprehensions_bind_the_levels_of_the_try_result() {
+    use rcl_plan::Level::{Public, Sensitive};
+    for (operation, items) in [
+        (r#"fs.read "sample""#, "lines(result.output)"),
+        (r#"fs.list "files""#, "result.output"),
+        (r#"exec.read ["echo", "one"]"#, "lines(result.stdout)"),
+    ] {
+        for policy in ["changedWhen", "failedWhen", "output"] {
+            let key = if policy == "output" {
+                policy.to_owned()
+            } else {
+                format!("policy.{policy}")
+            };
+            for (sensitive, level) in [(true, Sensitive), (false, Public)] {
+                let setting = format!("    sensitive: {sensitive}");
+                let test = format!(
+                    "    {key}: len([len([inner for inner in [row]]) for row in {items}]) < 0"
+                );
+                for (first, last) in [(&setting, &test), (&test, &setting)] {
+                    let source = format!("{operation} as data:\n{first}\n{last}\n");
+                    for result in [check_all(&source), unfolded(&source)] {
+                        let plan = result.unwrap_or_else(|e| panic!("{source}: {e:?}"));
+                        plan.validate().unwrap_or_else(|e| panic!("{source}: {e}"));
+                        for name in ["row", "inner"] {
+                            let var = plan.variables.iter().find(|v| v.name == name).unwrap();
+                            assert_eq!(var.level, level, "{source}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Only the fields covered by the argument or explicit list are sensitive.
+    for (prefix, property, levels) in [
+        ("", "sensitive: [\"stdout\"]", [Sensitive, Public]),
+        (
+            "secret token: string\n\n",
+            "env:\n        TOKEN: token",
+            [Sensitive, Sensitive],
+        ),
+    ] {
+        let source = format!(
+            "{prefix}exec [\"tool\"]:\n    policy:\n        changedWhen: len([out for out in lines(result.stdout)]) > 0\n        failedWhen: len([err for err in lines(result.stderr)]) > 0\n    {property}\n"
+        );
+        let mut plan = check_all(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        plan.validate().unwrap_or_else(|e| panic!("{source}: {e}"));
+        for (name, level) in ["out", "err"].into_iter().zip(levels) {
+            let var = plan.variables.iter().find(|v| v.name == name).unwrap();
+            assert_eq!(var.level, level, "{source}");
+        }
+        let row = plan.variables.iter_mut().find(|v| v.name == "out").unwrap();
+        row.level = Public;
+        assert!(plan.validate().is_err(), "{source}");
+    }
+}
+
+#[test]
+fn a_policy_and_an_output_share_protected_fields_without_exposing_them() {
+    let source = r#"fs.read "sample" as data:
+    policy.failedWhen: len([value for value in lines(result.output)]) == 0
+    output: collect
+        each: i, row in lines(result.output)
+        item: i
+    sensitive: true
+"#;
+    let plan = check_all(source).unwrap_or_else(|e| panic!("{e:?}"));
+    plan.validate().unwrap();
+    for name in ["value", "i", "row"] {
+        let local = plan.variables.iter().find(|v| v.name == name).unwrap();
+        assert_eq!(local.level, rcl_plan::Level::Sensitive, "{name}");
+    }
+    let public = source.replace("        item: i", "        key: row\n        item: i");
+    let errors = check_all(&public).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2401", "{errors:?}");
+}
+
+#[test]
 fn the_plan_marks_sensitive_fields_and_levels() {
     // Each row: the source, and the sensitive fields of the last step.
     let rows: [(&str, &[&str]); 7] = [
