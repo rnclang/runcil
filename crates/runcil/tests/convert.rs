@@ -15680,7 +15680,7 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
         "    - command: ask\n      register: r\n      no_log: true\n      changed_when: false\n";
     // The tasks, the exit code, and texts of the scenario and of the report.
     type Case<'a> = (&'a str, String, i32, &'a [&'a str], &'a [&'a str]);
-    let cases: [Case<'_>; 16] = [
+    let cases: [Case<'_>; 20] = [
         (
             "tolerated",
             "    - copy: {content: x, dest: '/srv/{{ item }}', mode: '0600', force: false}\n      loop: [a, b/c]\n      ignore_errors: true\n      register: r\n    - debug: {msg: x}\n      when: r is succeeded\n".into(),
@@ -15789,6 +15789,36 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
             &["when: args.m is present", "when: args.m is missing"],
             &[],
         ),
+        // The value of a parameter for omit is no value where nobody gives it.
+        (
+            "given",
+            "    - file: {path: /srv/d, state: directory, owner: '{{ own | default(omit) }}'}\n    - copy: {content: \"{{ own | default('usual') }}\", dest: /srv/e, mode: '0600'}\n    - template: {src: given.j2, dest: /srv/f, mode: '0600'}\n".into(),
+            0,
+            &["content: args.own ?? \"usual\"", "args.own ?? null"],
+            &[],
+        ),
+        (
+            "file-title",
+            "    - name: 'write {{ item.pw }}'\n      template: {src: '{{ item.s }}.j2', dest: '/srv/{{ item.s }}', mode: '0600'}\n      loop: [{s: one, pw: zebra1}, {s: two, pw: zebra2}]\n      no_log: true\n    - name: Fixed\n      template: {src: '{{ item }}.j2', dest: '/srv/{{ item }}', mode: '0600'}\n      loop: [one, two]\n      no_log: true\n".into(),
+            0,
+            &["title: \"Fixed\""],
+            &["zebra"],
+        ),
+        // The scope of the flush runs what the role gives to it.
+        (
+            "rescued-given",
+            "    - block:\n        - include_role: {name: last}\n        - command: b\n        - meta: flush_handlers\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
+        (
+            "rescued-inner",
+            "    - block:\n        - include_role: {name: outer}\n      rescue:\n        - debug: {msg: x}\n".into(),
+            0,
+            &["the end of the run lists them as pending"],
+            &[],
+        ),
         (
             "text-around",
             "    - template: {src: part.j2, dest: /srv/t, mode: '0600'}\n      vars: {vv: 'a-{{ word }}'}\n".into(),
@@ -15809,6 +15839,14 @@ fn loops_keep_their_failures_handlers_and_protected_lists() {
             ("templates/one.j2", "one\n"),
             ("templates/two.j2", "two\n"),
             ("templates/part.j2", "{{ vv }}\n"),
+            (
+                "templates/given.j2",
+                "{% if own is defined %}{{ own }}{% endif %} {{ own | default('none') }}\n",
+            ),
+            (
+                "roles/outer/tasks/main.yml",
+                "- include_role: {name: last}\n- command: b\n- meta: flush_handlers\n",
+            ),
             (
                 "roles/web/tasks/main.yml",
                 "- command: a\n  notify: own\n- command: b\n",

@@ -705,9 +705,11 @@ pub struct Module {
     pub tagged: bool,
     /// One has the tag `never`.
     pub never: bool,
-    /// It can fail after it has notified handlers that it runs or gives to its
-    /// caller.
+    /// It can fail after it has notified handlers that are lost then.
     pub(crate) loses: bool,
+    /// It can fail after a module inside gave it handlers. They are lost if
+    /// the scope that would run them fails too.
+    pub(crate) passes: bool,
     /// It has `flush_handlers`, or invokes a module that has it.
     pub flushes: bool,
     /// It has notified handlers at its end, of its own or of a role inside, and
@@ -1395,7 +1397,8 @@ fn close(
     let replaces = sets.iter().filter(|n| left(n) < count(n));
     let replaces = replaces.cloned().collect();
     let gives = !p.st.notified.is_empty() && !p.st.flushed_last;
-    let loses = p.st.loses || crate::play::fails_later(&file.steps);
+    let passes = p.st.passes || crate::play::fails_later(&file.steps, true);
+    let loses = p.st.loses || crate::play::fails_later(&file.steps, false) || passes && !gives;
     let offers = if handlers.is_some() && p.st.flushes && !gives {
         p.handlers
             .iter()
@@ -1429,6 +1432,7 @@ fn close(
         tagged: p.st.tagged,
         never: p.st.never,
         loses,
+        passes,
         flushes: p.st.flushes,
         gives,
         offers,
@@ -3160,7 +3164,9 @@ impl Play<'_> {
             true => format!("the role {}", module.name),
             false => format!("the file of tasks {}", module.name),
         };
-        self.st.loses |= module.loses;
+        // The handlers of a role in rescue or always run at the end of it.
+        self.st.loses |= module.loses || module.passes && inh.hook;
+        self.st.passes |= module.passes;
         if module.flushes {
             self.st.flushes = true;
             if !self.st.notified.is_empty() {

@@ -2641,33 +2641,49 @@ impl Play<'_> {
         }
     }
 
+    /// The value that the caller gives to a parameter for `default(omit)`, or
+    /// none. The parameter itself has a value that nothing may read where the
+    /// caller gives none. `None` for every other name.
+    fn given(&mut self, name: &str) -> Option<Result<Typed, Reason>> {
+        let local = self.st.render.as_ref();
+        if local.is_some_and(|render| render.locals.iter().any(|l| l == name)) {
+            return None;
+        }
+        let Some(Found::Bound(b)) = self.lookup(name) else {
+            return None;
+        };
+        if !self.st.omitted.contains(&b.ident) {
+            return None;
+        }
+        let t = Typed {
+            absent: Absent::Undefined(name.to_owned()),
+            secret: b.secret,
+            ..Typed::new(format!("args.{}", b.ident), b.ty.clone(), level::ATOM)
+        };
+        if self.st.render.is_none() {
+            return Some(Ok(t));
+        }
+        // A template has no args, so it gets a parameter that can be null.
+        let e = Expr::Name(name.to_owned());
+        let e = Expr::Test(Box::new(e), "given".into(), Args::default());
+        Some(self.pass(&e, t))
+    }
+
     /// Whether a name or a field is defined.
     fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
         let t = match e {
+            Expr::Name(name) if let Some(given) = self.given(name) => given?,
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
         if t.is_nothing() {
             return Ok(Typed::bool(false));
         }
-        // A parameter for default(omit) has a value that nothing reads where
-        // the caller gives none.
-        if self.st.omitted.contains(&t.code) {
-            let code = format!("args.{}", t.code);
-            return Ok(Typed {
-                yes: vec![t.code],
-                ..Typed::test(
-                    format!("{code} is present"),
-                    level::TEST,
-                    format!("{code} is missing"),
-                    level::TEST,
-                )
-            });
-        }
         let code = t.at(level::SUM);
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter
             // of a template that gets a missing field.
+            Absent::Undefined(_) if t.code.starts_with("args.") => ("is present", "is missing"),
             Absent::Undefined(_) if matches!(e, Expr::Name(_)) || is_name(&t.code) => {
                 ("has value", "is null")
             }
@@ -3529,6 +3545,7 @@ impl Play<'_> {
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
+            Expr::Name(name) if let Some(given) = self.given(name) => given?,
             Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
             Expr::Filter(list, name, args)
                 if matches!(name.as_str(), "first" | "last")

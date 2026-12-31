@@ -24,7 +24,7 @@ pub struct Render {
     /// The expressions that became parameters.
     passed: Vec<(Expr, Typed)>,
     /// The names of the loops around the expression, as Jinja2 has them.
-    locals: Vec<String>,
+    pub(crate) locals: Vec<String>,
     /// The position in an unfiltered section over a named list.
     position: Option<Position>,
     /// The names that sections and loops of the template have.
@@ -470,6 +470,10 @@ impl Play<'_> {
 
     /// Makes a value of the scenario a parameter of the template.
     pub(crate) fn pass(&mut self, e: &Expr, t: Typed) -> Result<Typed, Reason> {
+        let render = self.st.render.as_ref();
+        if let Some((_, t)) = render.and_then(|r| r.passed.iter().find(|(p, _)| p == e)) {
+            return Ok(t.clone());
+        }
         if t.is_nothing() {
             return Ok(t);
         }

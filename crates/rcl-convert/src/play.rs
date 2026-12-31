@@ -195,8 +195,10 @@ pub struct State {
     /// The task that is converted has the tag `never`.
     on_request: bool,
     /// A module that the file invokes can fail after it has notified handlers
-    /// of its own.
+    /// that are lost with it.
     pub(crate) loses: bool,
+    /// The same for handlers that go to the caller of this file.
+    pub(crate) passes: bool,
     /// A step of the file, or of a module that it invokes, has a tag of its
     /// own, and one has `never`.
     pub(crate) tagged: bool,
@@ -403,31 +405,34 @@ impl Inherit {
 }
 
 /// Whether a step can fail after another one has notified a handler. The
-/// scope of the handlers fails with it, and they stay pending. A module that
-/// gives its handlers to this scope has succeeded.
-pub(crate) fn fails_later(items: &[Item]) -> bool {
-    fn walk(items: &[Item], notified: &mut bool, fatal: bool) -> bool {
+/// scope of the handlers fails with it, and they stay pending. `given`: the
+/// handlers that a module gives to its caller count too. They are lost if the
+/// scope of these steps runs them itself.
+pub(crate) fn fails_later(items: &[Item], given: bool) -> bool {
+    fn walk(items: &[Item], given: bool, notified: &mut bool, fatal: bool) -> bool {
         let mut lost = false;
         for item in items {
             match item {
                 Item::Step(step) => {
                     lost |= fatal && *notified && step.head != "message";
-                    *notified |= step.get("notify").is_some();
+                    let gives = given && step.get(crate::flush::DEFER).is_some();
+                    *notified |= gives || step.get("notify").is_some();
                 }
                 Item::Group(group) => {
                     // A failure that the group tolerates ends no scope.
-                    let tolerates = group.props.iter().any(|p| {
-                        p.key == "policy.allowFail"
-                            || p.key == "policy"
-                                && matches!(&p.value, Value::Block(list)
-                                    if list.iter().any(|p| p.key == "allowFail"))
+                    let always = |p: &Prop| matches!(&p.value, Value::Expr(v) if v == "true");
+                    let tolerates = group.props.iter().any(|p| match &p.value {
+                        Value::Block(list) if p.key == "policy" => {
+                            list.iter().any(|p| p.key == "allowFail" && always(p))
+                        }
+                        _ => p.key == "policy.allowFail" && always(p),
                     });
                     // The handlers of a group run at its end.
-                    let own = !group.handlers.is_empty();
+                    let own = !group.handlers.is_empty() || group.runs;
                     let mut inside = *notified;
-                    lost |= walk(&group.steps, &mut inside, fatal && !tolerates);
-                    lost |= walk(&group.on_failure, &mut inside, fatal);
-                    lost |= walk(&group.always, &mut inside, fatal);
+                    lost |= walk(&group.steps, given, &mut inside, fatal && !tolerates);
+                    lost |= walk(&group.on_failure, given, &mut inside, fatal);
+                    lost |= walk(&group.always, given, &mut inside, fatal);
                     if !own {
                         *notified = inside;
                     }
@@ -437,14 +442,14 @@ pub(crate) fn fails_later(items: &[Item]) -> bool {
         }
         lost
     }
-    walk(items, &mut false, true)
+    walk(items, given, &mut false, true)
 }
 
-/// Whether a group with handlers of its own, as `flush_handlers` makes it,
+/// Whether a group that runs handlers itself, as `flush_handlers` makes it,
 /// can fail after a notification.
 fn loses_handlers(item: &Item) -> bool {
     matches!(item, Item::Group(group)
-        if !group.handlers.is_empty() && fails_later(&group.steps)
+        if (!group.handlers.is_empty() || group.runs) && fails_later(&group.steps, true)
             || group.steps.iter().any(loses_handlers))
 }
 
@@ -1863,7 +1868,8 @@ impl<'a> Play<'a> {
         self.keywords(node, &mut inh)?;
         let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
-            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors.is_some())?
+            && let Some(mut tasks) =
+                self.by_source(node, module, short, inh.ignore_errors.is_some())?
         {
             let looped = |t: &Node| LOOPS.iter().any(|k| t.get(k).is_some());
             if (inh.ignore_errors.is_some() || inh.rescued)
@@ -1873,6 +1879,16 @@ impl<'a> Play<'a> {
                 && tasks.len() > 1
             {
                 return Err("a file loop that notifies and whose failure does not end the play is not converted: Ansible notifies nothing if an item fails, and each file has its own step here".into());
+            }
+            // The item can stand in the name of each of these tasks, also
+            // through a variable, and a title is public.
+            let named = node.get("name").and_then(Node::text);
+            if inh.hidden && looped(node) && named.is_some_and(|name| name.contains("{{")) {
+                for task in &mut tasks {
+                    if let crate::yaml::Kind::Map(entries) = &mut task.kind {
+                        entries.retain(|(key, _)| key.text() != Some("name"));
+                    }
+                }
             }
             let register = node.get("register").and_then(Node::text).filter(|_| {
                 binding.is_some()
