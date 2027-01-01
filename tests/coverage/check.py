@@ -10,7 +10,16 @@ HOSTS = ("linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64")
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def verify(required, reports, commit, spec):
+def requirements():
+    baseline = (ROOT / "conformance/coverage.json").read_bytes()
+    if hashlib.sha256(baseline).hexdigest() != "4bfdf4bb67c13e36cef77d22e8d346661c449a23b5ffd0ab8f136a43829152cd":
+        raise ValueError("the original 4,235 case identities and targets must stay fixed")
+    required = json.loads(baseline)
+    required["additions"] = json.loads((ROOT / "conformance/additions.json").read_bytes())
+    return required
+
+
+def expected_cases(required):
     stages = required["stages"]
     additions = required.get("additions", {})
     targets = dict(required["targets"])
@@ -24,6 +33,33 @@ def verify(required, reports, commit, spec):
             if target not in HOSTS:
                 raise ValueError(f"unknown host {target}")
             targets[name] = target
+    return new_by_stage, targets
+
+
+def check_stage(label, observed, baseline, additions):
+    if not additions.issubset(observed):
+        raise ValueError(f"{label} is missing additional cases")
+    original = observed - additions
+    data = "".join(name + "\n" for name in sorted(original)).encode()
+    if len(original) != baseline["count"] or hashlib.sha256(data).hexdigest() != baseline["sha256"]:
+        raise ValueError(f"{label} has a different set of cases")
+
+
+def verify_inventory(required, stages, targets):
+    """Check the pinned definitions without creating any execution reports."""
+    new_by_stage, expected = expected_cases(required)
+    if stages.keys() != required["stages"].keys():
+        raise ValueError("the conformance stages changed")
+    if targets != expected:
+        raise ValueError("the conformance targets changed")
+    for stage, observed in stages.items():
+        check_stage(stage, observed, required["stages"][stage], new_by_stage[stage])
+
+
+def verify(required, reports, commit, spec):
+    stages = required["stages"]
+    additions = required.get("additions", {})
+    new_by_stage, targets = expected_cases(required)
     pending = {(host, stage) for host in HOSTS for stage in stages}
     passed = set()
     for report in reports:
@@ -44,13 +80,7 @@ def verify(required, reports, commit, spec):
                 raise ValueError(f"{host} {name!r} reports {result}, expected {expected}")
             if applicable:
                 passed.add(name)
-        if not new_by_stage[stage].issubset(observed):
-            raise ValueError(f"{host} {stage} is missing additional cases")
-        observed -= new_by_stage[stage]
-        data = "".join(name + "\n" for name in sorted(observed)).encode()
-        baseline = stages[stage]
-        if len(observed) != baseline["count"] or hashlib.sha256(data).hexdigest() != baseline["sha256"]:
-            raise ValueError(f"{host} {stage} has a different set of cases")
+        check_stage(f"{host} {stage}", observed, stages[stage], new_by_stage[stage])
     if pending:
         raise ValueError(f"missing reports for {sorted(pending)}")
     if not set(targets).issubset(passed) or len(passed) != sum(s["count"] for s in stages.values()) + len(additions):
@@ -65,11 +95,7 @@ def check(directory, commit):
     exceptions = (ROOT / "conformance/expected-failures.txt").read_text().splitlines()
     if any(line.strip() and not line.startswith("#") for line in exceptions):
         raise ValueError("a release cannot have expected failures")
-    baseline = (ROOT / "conformance/coverage.json").read_bytes()
-    if hashlib.sha256(baseline).hexdigest() != "4bfdf4bb67c13e36cef77d22e8d346661c449a23b5ffd0ab8f136a43829152cd":
-        raise ValueError("the original 4,235 case identities and targets must stay fixed")
-    required = json.loads(baseline)
-    required["additions"] = json.loads((ROOT / "conformance/additions.json").read_bytes())
+    required = requirements()
     reports = (json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.rglob("*.json")))
     count = verify(required, reports, commit, spec.group(1))
     added = len(required["additions"])
