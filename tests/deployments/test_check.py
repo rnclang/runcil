@@ -17,8 +17,8 @@ COMMAND = [sys.executable, "-B", str(HERE / "check.py")]
 MANIFEST = HERE / "projects.tsv"
 
 
-def run(*args):
-    return subprocess.run(COMMAND + list(args), cwd=ROOT, capture_output=True, text=True)
+def run(*args, command=COMMAND):
+    return subprocess.run(command + list(args), cwd=ROOT, capture_output=True, text=True)
 
 
 def digest(s):
@@ -125,7 +125,7 @@ class Acceptance(unittest.TestCase):
         self.first = self.cases[0]
         self.multi = next(c for c in self.cases if len(c["hosts"]) > 1)
 
-    def verify(self, *args, passed=False, fault=None):
+    def verify(self, *args, passed=False, fault=None, command=COMMAND):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "report.json"
             logs = path.parent / "traces"
@@ -144,7 +144,7 @@ class Acceptance(unittest.TestCase):
             if fault == "swap":
                 entries[0]["log"] = entries[1]["log"]
             path.write_text(json.dumps({"inputs": self.data["inputs"], "cases": entries}))
-            got = run("--evidence", str(path), "--require", *args)
+            got = run("--evidence", str(path), "--require", *args, command=command)
         if passed:
             self.assertEqual(got.returncode, 0, got.stderr)
         else:
@@ -250,6 +250,82 @@ class Acceptance(unittest.TestCase):
                     else:
                         host[fault][2] = digest("Autoremove unused packages\nPerform dist upgrade\n")
                 self.verify()
+
+    def reviewed_repeat(self):
+        # The second host has the ordinary empty repeat. Do not approve
+        # any project in the real checkout with these synthetic traces.
+        actions = json.loads((HERE / "forecasts/examples/stable.json").read_bytes())["server"]
+        apply = actions["apply"]
+        repeat = actions["repeat"]
+        host = "node-0"
+        for side in ("ansible", "direct", "converted"):
+            phases = self.multi[side][host]
+            for phase in ("preview", "apply"):
+                phases[phase][2] = digest("".join(action + "\n" for action in apply))
+            phases["repeat"][2] = digest("".join(action + "\n" for action in repeat))
+        return {host: actions}
+
+    def verify_repeat(self, notes, *, passed=False, test="file"):
+        with tempfile.TemporaryDirectory() as work:
+            checkout = Path(work)
+            harness = checkout / "tests/deployments"
+            reviews = harness / "forecasts"
+            reviews.mkdir(parents=True)
+            for name in ("check.py", "projects.tsv"):
+                (harness / name).write_bytes((HERE / name).read_bytes())
+            stem = self.multi["id"] + ".repeat"
+            (reviews / (stem + ".json")).write_text(json.dumps(notes))
+            if test != "missing":
+                example = HERE / "forecasts/examples/stable.yml"
+                path = reviews / (stem + ".yml")
+                if test == "link":
+                    path.symlink_to(example)
+                else:
+                    path.write_bytes(example.read_bytes() if test == "file" else b"")
+            for cmd in (["init", "-q"], ["add", "."]):
+                subprocess.run(["git", *cmd], cwd=checkout, check=True)
+            command = [sys.executable, "-B", str(harness / "check.py")]
+            stamp = run("--inputs", command=command)
+            self.assertEqual(stamp.returncode, 0, stamp.stderr)
+            self.data["inputs"] = stamp.stdout.strip()
+            self.verify(passed=passed, command=command)
+
+    def test_reviewed_repeat_uses_the_same_final_state(self):
+        self.verify_repeat(self.reviewed_repeat(), passed=True)
+
+    def test_repeat_needs_its_own_host_and_ordered_actions(self):
+        for test in ("missing", "link", "empty"):
+            with self.subTest(test=test):
+                self.verify_repeat(self.reviewed_repeat(), test=test)
+        for key in ("host", "apply", "repeat", "reason", "empty", "extra", "omitted", "duplicate"):
+            with self.subTest(key=key):
+                notes = self.reviewed_repeat()
+                if key == "host":
+                    notes["node-1"] = notes.pop("node-0")
+                elif key == "reason":
+                    notes["node-0"][key] = " "
+                elif key == "empty":
+                    notes["node-0"]["repeat"] = []
+                elif key == "extra":
+                    notes["node-1"] = notes["node-0"]
+                elif key == "omitted":
+                    notes["node-0"]["repeat"].pop()
+                elif key == "duplicate":
+                    notes["node-0"]["repeat"].append("Discard")
+                else:
+                    notes["node-0"][key].reverse()
+                self.verify_repeat(notes)
+
+    def test_review_never_allows_drift_or_a_different_repeat(self):
+        for index, value in [(0, digest("other start")), (1, digest("drift")),
+                             (2, digest("wrong actions")), (2, digest("")), (3, 1)]:
+            for sides in [("ansible", "direct", "converted"), ("direct",), ("converted",)]:
+                with self.subTest(index=index, sides=sides):
+                    self.setUp()
+                    notes = self.reviewed_repeat()
+                    for side in sides:
+                        self.multi[side]["node-0"]["repeat"][index] = value
+                    self.verify_repeat(notes)
 
     def test_observations(self):
         for phase, index, value in [
