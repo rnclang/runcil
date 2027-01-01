@@ -965,6 +965,7 @@ fn a_parameter_takes_a_record_as_a_block_of_fields() {
 param store: Store
 param other: Store? = null
 param tags: map[string]? = null
+param single stores: list[Store?] = []
 
 message \"$(store.key) $(store.bucket) $(json(tags ?? {}))\"
 
@@ -983,6 +984,10 @@ message other.key:
             "",
         ),
         ("    args:\n        store:\n            key: \"k\"\n", ""),
+        (
+            "    store: {key: \"k\"}\n    stores:\n        key: \"s\"\n",
+            "",
+        ),
         (
             "    store:\n        bucket: \"b\"\n",
             "main.rcl:5:9: error RCL2203:",

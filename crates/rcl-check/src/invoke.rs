@@ -1362,7 +1362,9 @@ impl<'a> Checker<'a> {
         let list = crate::expr::required(ty);
         let mut written = false;
         let mut value = match arg {
-            ArgValue::Fields(fields) => self.fields(fields, place, Some(item))?,
+            ArgValue::Fields(fields) => {
+                self.fields(fields, place, Some(crate::expr::required(item)))?
+            }
             ArgValue::Expr(expr) => {
                 let inner = crate::expr::ungroup(expr);
                 written = inner.elements().is_some();
