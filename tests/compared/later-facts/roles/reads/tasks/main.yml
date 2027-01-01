@@ -1,0 +1,2 @@
+- copy: {dest: "{{ out }}/p", content: "{{ msg }} {{ deep }}", mode: "0600"}
+- copy: {dest: "{{ out }}/q", content: "{{ c }}", mode: "0600"}

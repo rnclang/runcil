@@ -274,6 +274,7 @@ impl Play<'_> {
         let item = Ty::Record(vec![field("key", Ty::Str), field("value", value.clone())]);
         Ok(Typed {
             secret: map.secret,
+            given: map.given.entries(),
             ..Typed::new(
                 format!(
                     "[{{key: {x}, value: {}[{x}] ?? {other}}} for {x} in keys({})]",
@@ -342,6 +343,8 @@ impl Play<'_> {
             Expr::Name(name) | Expr::Attr(_, name) => name.as_str(),
             _ => "value",
         };
+        let given = values.iter().map(|(k, v)| (k.clone(), v.given.clone()));
+        let given = Given::record(given.collect()).entries();
         let mut items = Vec::new();
         for (name, value) in values {
             let code = match ty.varies() {
@@ -362,6 +365,7 @@ impl Play<'_> {
         Ok(Typed {
             secret: map.secret,
             absent: Absent::Never,
+            given,
             ..Typed::new(
                 format!("[{}]", items.join(", ")),
                 Ty::List(Box::new(item)),

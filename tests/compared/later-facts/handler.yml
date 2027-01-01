@@ -1,0 +1,12 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {msg: "v={{ x }}"}
+  handlers:
+    - name: h
+      copy: {dest: "{{ out }}/h", content: "{{ msg }}", mode: "0600"}
+  tasks:
+    - set_fact: {x: one}
+    - copy: {dest: "{{ out }}/p", content: "a", mode: "0600"}
+      notify: h
+    - set_fact: {x: two}

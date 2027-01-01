@@ -2174,6 +2174,164 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "a value of the play that reads a later fact needs no parameter",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {msg: "v={{ x }}", count: "{{ found.stdout }}", unread: "{{ x }}"}
+  tasks:
+    - set_fact: {x: late}
+    - command: echo 3
+      register: found
+    - debug: {msg: "{{ msg }} {{ count }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["message \"v=$x "],
+        lacks: &["param ", "became the parameter"],
+    },
+    Row {
+        name: "a value of the play that a task reads too early keeps the parameter",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {msg: "v={{ x }}"}
+  tasks:
+    - debug: {msg: "{{ msg }}"}
+    - set_fact: {x: late}
+    - debug: {msg: "{{ msg }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["param x: string", "message \"v=$x\"", "message \"v=$x_2\""],
+        lacks: &[],
+    },
+    Row {
+        name: "arguments with the names of properties stand together",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - set_fact: {sensitive: v1, host: v2, forward: v3, sharedLimit: v4}\n    - include_role: {name: b}\n",
+            ),
+            (
+                "roles/b/tasks/main.yml",
+                "- debug: {msg: \"{{ sensitive }} {{ host }} {{ forward }} {{ sharedLimit }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "b:\n    host: host\n    args.sensitive: sensitive\n    args.forward: forward\n    args.sharedLimit: sharedLimit\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "throttle of a task, a loop, a block and a handler",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  handlers:
+    - name: restart
+      command: restart
+      throttle: 1
+  tasks:
+    - command: one
+      throttle: 2
+      notify: restart
+    - command: "two {{ item }}"
+      loop: [a, b]
+      throttle: "3"
+      tags: [t]
+    - throttle: 4
+      block:
+        - command: three
+        - command: four
+          throttle: 0
+    - command: "five {{ item }}"
+      loop: [a, b]
+      notify: restart
+      throttle: 5
+    - set_fact: {x: 1}
+      throttle: 6
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"restart\":\n        title: \"restart\"\n        sharedLimit: 1\n",
+            "        changedWhen: true\n    notify: restart\n    sharedLimit: 2\n",
+            "@tags(t)\ngroup \"Task at a.yml:10\":\n    sharedLimit: 3\n    steps:\n        exec \"two $item\":\n            when: not run.dryRun\n            each: item in [\"a\", \"b\"]\n",
+            "exec \"three\":\n    sharedLimit: 4\n",
+            "exec \"four\"\n",
+            "runItems:\n    notify: restart\n    sharedLimit: 5\n",
+        ],
+        lacks: &["not converted", "sharedLimit: 6"],
+    },
+    Row {
+        name: "a result of a throttled loop does not leave the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_role: {name: y}\n    - debug: {msg: changed}\n      when: r is changed\n",
+            ),
+            (
+                "roles/y/tasks/main.yml",
+                "- copy: {dest: \"/srv/{{ item }}\", content: a}\n  loop: [a, b]\n  throttle: 1\n  register: r\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: r is set inside the module y",
+            "    sharedLimit: 1\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "throttle that is reported",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  throttle: 1
+  vars: {n: 2}
+  roles: [{role: r, throttle: 1}]
+  tasks:
+    - command: one
+      throttle: "{{ n }}"
+    - command: "two {{ item }}"
+      loop: [a, b]
+      register: results
+      throttle: 1
+    - debug: {msg: "{{ results.results | length }}"}
+    - import_tasks: b.yml
+      throttle: 1
+    - throttle: 1
+      block:
+        - include_tasks: b.yml
+    - include_tasks: b.yml
+      throttle: 1
+"#,
+            ),
+            ("b.yml", "- command: b\n"),
+            ("roles/r/tasks/main.yml", "- command: r\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:2: not converted: throttle is converted on a task or a block",
+            "a.yml:4: not converted: throttle is converted on a task or a block",
+            "a.yml:6: not converted: throttle that is not a literal number",
+            "a.yml:8: not converted: throttle on a task with several steps, or with a loop",
+            "a.yml:13: not converted: throttle around the tasks of import_tasks",
+            "a.yml:17: not converted: throttle around the tasks of include_tasks",
+            "a.yml:18: not converted: Ansible does not accept throttle on include_tasks",
+        ],
+        lacks: &["sharedLimit"],
+    },
+    Row {
         name: "a fact and a variable of a task with one name",
         files: &[(
             "a.yml",
@@ -13572,6 +13730,20 @@ fn postgres_connect_names_one_database_and_role() {
         ("postgresql_privs: {login_db: 'shop,other', roles: reader, type: database, privs: CONNECT}", ""),
         ("postgresql_privs: {login_db: shop, roles: Public, type: database, privs: CONNECT}", ""),
         ("postgresql_privs: {login_db: shop, roles: CURRENT_USER, type: database, privs: CONNECT}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item }}', type: database, privs: CONNECT}, loop: [web, app]}", "postgres.connect \"shop\":\n    each: item in [\"web\", \"app\"]"),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item }}', type: database, privs: CONNECT}, loop: [web, PUBLIC]}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item.to }}', type: database, privs: CONNECT}, loop: [{to: web}, {to: public}]}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item }}', type: database, privs: CONNECT}, loop: [web, 'a,b']}", ""),
+        ("{postgresql_privs: {login_db: '{{ item }}', roles: web, type: database, privs: CONNECT}, loop: [shop, '']}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ who }}', type: database, privs: CONNECT}, vars: {who: PUBLIC}}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item.key }}', type: database, privs: CONNECT}, with_dict: {web: 1, PUBLIC: 2}}", ""),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item }}', type: database, privs: CONNECT}, loop: [web, PUBLIC], when: item | upper != 'PUBLIC'}", "grantee: item"),
+        ("{postgresql_privs: {login_db: shop, roles: '{{ item.to }}', type: database, privs: CONNECT}, loop: [{to: web, go: true}, {to: PUBLIC, go: true}], when: item.go}", ""),
+        ("{postgresql_user: {name: '{{ replica }}'}, vars: {replica: ''}, when: replica | length > 0}", "postgres.role"),
+        ("{postgresql_db: {name: '{{ item.name }}'}, loop: [{name: web}, {name: ''}], when: item.name != ''}", "postgres.database item.name"),
+        ("{postgresql_user: {name: '{{ item }}'}, loop: [web, '']}", ""),
+        ("{postgresql_db: {name: '{{ item }}'}, loop: [web, '']}", ""),
+        ("{postgresql_db: {name: shop, owner: '{{ item }}'}, loop: [web, '']}", ""),
         ("postgresql_privs: {login_db: shop, roles: '', type: database, privs: CONNECT}", ""),
         ("postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT, extra: true}", ""),
         ("other.collection.postgresql_privs: {login_db: shop, roles: reader, type: database, privs: CONNECT}", ""),
@@ -13581,7 +13753,7 @@ fn postgres_connect_names_one_database_and_role() {
         assert_eq!(code,i32::from(want.is_empty()),"{task}: {report}\n{scenario}");
         if want.is_empty() {
             assert!(report.contains("not converted:"),"{report}");
-            assert!(!scenario.contains("\npostgres.connect "),"{scenario}");
+            assert!(!scenario.contains("\npostgres."),"{scenario}");
         } else {
             assert!(scenario.contains(want),"{task}: {scenario}");
             for entry in ["a.yml","out/a.rcl"] {

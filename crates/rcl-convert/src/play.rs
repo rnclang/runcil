@@ -321,6 +321,10 @@ pub struct State {
     /// How many values of variables stand in each other where the expression
     /// is converted.
     pub(crate) depth: usize,
+    /// The conditions of the task as the file has them, and whether a block
+    /// or something else around it has one.
+    pub(crate) tests: Vec<String>,
+    pub(crate) conditional: bool,
 }
 
 /// A value of the play that reads other variables.
@@ -359,6 +363,8 @@ pub(crate) struct Inherit {
     pub ignore_errors: Option<Arg>,
     /// A block around the task has `delegate_to: localhost`.
     pub local: bool,
+    /// How many hosts run a task of the block at the same time.
+    pub throttle: Option<i64>,
     /// The tags that Ansible gives the task: its own and those of the blocks
     /// and of the play, the nearest first.
     pub tags: Vec<String>,
@@ -596,12 +602,8 @@ pub(crate) fn keyword_reason(key: &str) -> String {
              move the step into a scenario of its own and run it with --limit on one host"
                 .into()
         }
-        "serial"
-        | "strategy"
-        | "order"
-        | "throttle"
-        | "max_fail_percentage"
-        | "any_errors_fatal" => {
+        "throttle" => "throttle is converted on a task or a block: write it on the tasks".into(),
+        "serial" | "strategy" | "order" | "max_fail_percentage" | "any_errors_fatal" => {
             format!(
                 "{key} is not converted: --forks and --max-failures of the run choose how hosts run"
             )
@@ -1869,7 +1871,7 @@ impl<'a> Play<'a> {
         }
     }
 
-    pub(crate) fn task(
+    pub(crate) fn plain_task(
         &mut self,
         node: &Node,
         end: usize,
@@ -1950,6 +1952,11 @@ impl<'a> Play<'a> {
         }
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
+        self.st.tests.clear();
+        if let Some(when) = node.get("when") {
+            condition_texts(&Arg::of(when), &mut self.st.tests);
+        }
+        self.st.conditional = !(self.st.tests.is_empty() && inh.when.is_empty()) || inh.conditional;
         self.keywords(node, &mut inh)?;
         let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
@@ -3422,7 +3429,7 @@ impl<'a> Play<'a> {
 
     /// Whether nothing outside of the block reads a name that a task in it
     /// sets.
-    fn private(&self, block: &Node) -> bool {
+    pub(crate) fn private(&self, block: &Node) -> bool {
         let (mut names, included) = self.names_below(block);
         names.extend(included);
         let inside = self.counted(block);
@@ -3588,6 +3595,13 @@ impl<'a> Play<'a> {
             .collect();
         let shared = self.share(crate::roles::roles_of_play(node), &own);
         self.note_exposed(node);
+        // Another name has a value before the task too, and the value of the
+        // play reads that one until then.
+        let project = self.project;
+        self.st.task_names = project.aside(|| self.set_by_tasks(node));
+        self.st
+            .task_names
+            .retain(|name| !own.contains(name) && !self.project.in_inventory(name));
         if self.project.is_run() && self.project.is_here() {
             values = self.local_vars(node, &own);
         }
@@ -4605,7 +4619,7 @@ fn loop_name(control: Option<&Node>) -> Result<String, Reason> {
 }
 
 /// The reason of a name that the group of a block keeps.
-fn kept(name: &str, line: usize) -> Reason {
+pub(crate) fn kept(name: &str, line: usize) -> Reason {
     format!("{name} is set inside the block at line {line}, and a group keeps its names")
 }
 
@@ -4644,6 +4658,15 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
     match a {
         Arg::Scalar { raw, .. } => names_in(raw, out),
         Arg::List(items) => items.iter().for_each(|i| condition_words(i, out)),
+        Arg::Map(_) => {}
+    }
+}
+
+/// The conditions of a list, or the only one.
+fn condition_texts(a: &Arg, out: &mut Vec<String>) {
+    match a {
+        Arg::Scalar { raw, .. } => out.push(raw.clone()),
+        Arg::List(items) => items.iter().for_each(|i| condition_texts(i, out)),
         Arg::Map(_) => {}
     }
 }
@@ -4753,7 +4776,7 @@ fn symbol(tag: &str) -> String {
 }
 
 /// The short name of the include or the import that a task is.
-fn include_of(node: &Node) -> Option<&str> {
+pub(crate) fn include_of(node: &Node) -> Option<&str> {
     node.entries()?.iter().find_map(|(k, _)| {
         let key = k.text()?;
         let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);

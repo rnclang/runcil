@@ -1,0 +1,9 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {msg: "v={{ x }}", l: ["{{ x }}", "b"]}
+  tasks:
+    - include_tasks: set.yml
+    - copy: {dest: "{{ out }}/{{ item }}", content: "{{ msg }}", mode: "0600"}
+      loop: "{{ l }}"
+    - include_tasks: read.yml

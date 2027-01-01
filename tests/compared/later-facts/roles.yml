@@ -1,0 +1,6 @@
+# A variable of the play reads what a role sets. It counts where a task reads it.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {msg: "v={{ x }}", deep: "[{{ msg }}]"}
+  roles: [sets, reads]

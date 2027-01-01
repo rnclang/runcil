@@ -4,10 +4,11 @@
 //! `std/mysql`.
 
 use crate::args::{Arg, Args};
-use crate::modules::{Op, only_off, opt_bool, optional_string, removes, required, state};
-use crate::play::{Play, Reason};
+use crate::modules::{Op, only_off, opt_bool, optional_string, removes, state};
+use crate::options::shown_texts;
+use crate::play::{Play, Reason, names_read};
 use crate::source::{self, Prop, Step, Value};
-use crate::typed::{Ty, level};
+use crate::typed::{Ty, Typed, level};
 use crate::value::Scalar;
 
 /// The short name of a module of this file.
@@ -146,11 +147,77 @@ fn password(
         value: Value::Block(vec![Prop::expr("password", code)]),
     });
     let when = (!conditions.is_empty())
-        .then(|| crate::typed::Typed::new(conditions.join(" and "), Ty::Bool, level::AND));
+        .then(|| Typed::new(conditions.join(" and "), Ty::Bool, level::AND));
     Ok(Some(Op {
         when,
         ..Op::host(step)
     }))
+}
+
+/// Whether PostgreSQL takes none of the names `bad`, and `name` can have one.
+/// The items of a loop count, because a run would stop between two of them.
+/// The condition of the task can keep such a name away: then the run decides.
+fn refused(p: &Play<'_>, arg: &Arg, name: &Typed, bad: impl Fn(&str) -> bool) -> bool {
+    if arg.literal_text().is_some() {
+        return name
+            .known
+            .as_deref()
+            .is_some_and(|known| known.contains('\0') || bad(known));
+    }
+    let read = arg
+        .raw()
+        .and_then(|raw| raw.trim().strip_prefix("{{")?.strip_suffix("}}"));
+    let tested = |read: &str| p.st.tests.iter().any(|test| reads(test, read.trim()));
+    if read.is_none_or(tested) && p.st.conditional {
+        return false;
+    }
+    let item =
+        p.st.item
+            .as_ref()
+            .is_some_and(|(item, _)| names_read(arg).contains(item));
+    // U+0000 stands for a part that the input does not give.
+    (item || name.given.all || name.known.is_some())
+        && shown_texts(name)
+            .iter()
+            .any(|text| !text.contains('\0') && bad(text))
+}
+
+/// Whether the condition `test` reads the variable or the field `read`.
+fn reads(test: &str, read: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    test.match_indices(read).any(|(at, _)| {
+        let after = test[at + read.len()..].chars().next();
+        !test[..at].ends_with(word) && !after.is_some_and(word)
+    })
+}
+
+/// Whether `name` can be empty or longer than a name of PostgreSQL. A variable
+/// that is empty often turns a task off, so this counts only for a task
+/// without a condition.
+fn no_name(p: &Play<'_>, arg: &Arg, name: &Typed) -> bool {
+    let literal = arg.literal_text().is_some();
+    (literal || !p.st.conditional)
+        && refused(p, arg, name, |text| text.is_empty() || text.len() > 63)
+}
+
+/// The name of a database or of a role that the task needs.
+fn server_name(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    keys: &[&str],
+    line: usize,
+) -> Result<Typed, Reason> {
+    let value = args
+        .get(keys)
+        .ok_or_else(|| format!("{} needs {}", args.module, keys[0]))?;
+    let name = p.open_text(&value, line)?;
+    if no_name(p, &value, &name) {
+        return Err(format!(
+            "{} needs a nonempty {} of at most 63 bytes without NUL",
+            args.module, keys[0]
+        ));
+    }
+    Ok(name)
 }
 
 /// How the modules for PostgreSQL connect.
@@ -166,9 +233,7 @@ fn admin_database(
 ) -> Result<(), Reason> {
     if let Some(value) = args.get(keys) {
         let session = p.open_text(&value, line)?;
-        if let Some(name) = &session.known
-            && (name.is_empty() || name.len() > 63 || name.contains('\0'))
-        {
+        if no_name(p, &value, &session) {
             return Err(format!(
                 "{} needs a nonempty database name of at most 63 bytes without NUL",
                 keys[0]
@@ -226,9 +291,9 @@ fn postgres_connection(
 
 /// `postgresql_user`: `postgres.role`, and `postgres.password` for a password.
 pub fn postgresql_user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let name = required(p, args, &["name", "user"], line)?;
+    let name = server_name(p, args, &["name", "user"], line)?;
     let alias = p.import("std/postgres");
-    let mut step = Step::new(&format!("{alias}.role"), Some(name));
+    let mut step = Step::new(&format!("{alias}.role"), Some(name.code));
     if opt_bool(p, args, &["fail_on_user", "fail_on_role"], line)? == Some(false) {
         return Err("fail_on_user: no of postgresql_user is not converted".into());
     }
@@ -321,20 +386,17 @@ pub fn postgresql_privs(p: &mut Play<'_>, args: &mut Args, line: usize) -> Resul
     let role = args
         .get(&["roles", "role"])
         .ok_or("postgresql_privs needs roles")?;
-    let database = p.open_text(&database, line)?;
-    let role = p.open_text(&role, line)?;
-    for arg in [&database, &role] {
-        if let Some(s) = &arg.known
-            && (s.is_empty() || s.len() > 63 || s.contains([',', '\0']))
-        {
+    let (database_arg, role_arg) = (database, role);
+    let database = p.open_text(&database_arg, line)?;
+    let role = p.open_text(&role_arg, line)?;
+    for (arg, name) in [(&database_arg, &database), (&role_arg, &role)] {
+        if no_name(p, arg, name) || refused(p, arg, name, |s| s.contains(',')) {
             return Err("postgresql_privs needs one database and one role".into());
         }
     }
-    if role.known.as_ref().is_some_and(|s| {
-        matches!(
-            s.to_ascii_uppercase().as_str(),
-            "PUBLIC" | "CURRENT_ROLE" | "CURRENT_USER" | "SESSION_USER"
-        )
+    let implicit = ["PUBLIC", "CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"];
+    if refused(p, &role_arg, &role, |s| {
+        implicit.iter().any(|word| s.eq_ignore_ascii_case(word))
     }) {
         return Err("an implicit role of postgresql_privs is not converted".into());
     }
@@ -367,9 +429,9 @@ pub fn postgresql_privs(p: &mut Play<'_>, args: &mut Args, line: usize) -> Resul
 
 /// `postgresql_db`: `postgres.database`.
 pub fn postgresql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let name = required(p, args, &["name", "db"], line)?;
+    let name = server_name(p, args, &["name", "db"], line)?;
     let alias = p.import("std/postgres");
-    let mut step = Step::new(&format!("{alias}.database"), Some(name));
+    let mut step = Step::new(&format!("{alias}.database"), Some(name.code));
     only_off(p, args, &["force"], line)?;
     admin_database(p, args, &["maintenance_db"], &mut step, line)?;
     let without = [
@@ -392,6 +454,16 @@ pub fn postgresql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<V
         ("lc_ctype", "ctype"),
         ("template", "template"),
     ] {
+        if let Some(value) = args.get(&[option]).filter(|a| a.literal_text().is_none())
+            && p.left_out(&value, &Ty::Str, line)?.is_none()
+        {
+            let name = p.open_text(&value, line)?;
+            if no_name(p, &value, &name) {
+                return Err(format!(
+                    "{option} of postgresql_db is empty or longer than 63 bytes for one of its values"
+                ));
+            }
+        }
         text(p, args, &[option], key, &mut step, line)?;
     }
     Ok(vec![Op::host(step)])
@@ -440,7 +512,7 @@ fn mysql_connection(
 
 /// `mysql_user`: `mysql.user`, and `mysql.password` for a password.
 pub fn mysql_user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let name = required(p, args, &["name", "user"], line)?;
+    let name = crate::modules::required(p, args, &["name", "user"], line)?;
     let alias = p.import("std/mysql");
     let mut step = Step::new(&format!("{alias}.user"), Some(name));
     if opt_bool(p, args, &["append_privs"], line)? == Some(true) {

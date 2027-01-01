@@ -1,0 +1,10 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {cnt: "{{ found.stdout }}", n: "{{ found.stdout_lines | length }}"}
+  tasks:
+    - command: echo hi
+      register: found
+    - copy: {dest: "{{ out }}/p", content: "{{ cnt }} {{ n }}", mode: "0600"}
+      when: cnt == 'hi'
+    - template: {src: t.j2, dest: "{{ out }}/t", mode: "0600"}
