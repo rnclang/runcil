@@ -1871,6 +1871,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
+    p.entry = role.selected.first().map(|path| key(path));
     p.role_dirs = dirs_of(&role.dir);
     let vars = role.vars.iter().filter_map(|(_, node)| node.entries());
     let vars = vars.flatten().filter_map(|(k, _)| k.text());
@@ -2558,6 +2559,7 @@ impl Play<'_> {
             .to_owned();
         if !role {
             args.finish()?;
+            self.same_file(&name, module == "import_tasks")?;
             return self.task_file(&name, inh, node, title, when, each);
         }
         let selected = args.get(&["tasks_from"]);
@@ -3858,6 +3860,42 @@ impl Play<'_> {
         };
         self.project.close();
         out
+    }
+
+    /// An error if Ansible can take another file of tasks than this conversion,
+    /// where a file of a role names it that does not stand directly in `tasks/`
+    /// or `handlers/`. An include looks there first in the role, and an import
+    /// in `tasks/` of the working directory, which often is that of the
+    /// playbook, or in `handlers/` there. Measured with ansible-core 2.22.1.
+    fn same_file(&self, name: &str, import: bool) -> Result<(), Reason> {
+        let book = self.outer.sources.book.as_ref();
+        let (Some(tasks), Some(book)) = (&self.tasks_dir, book) else {
+            return Ok(());
+        };
+        let file = Path::new(&*self.input.path);
+        let beside = file.parent().unwrap_or(Path::new(""));
+        let handlers = key(&self.dir.join("handlers")) == key(beside);
+        // What the role itself runs has no such order.
+        let main = file.file_stem().is_some_and(|stem| stem == "main")
+            || self.entry.as_ref() == Some(&key(file));
+        if (handlers || key(tasks) == key(beside)) && (main || !import) {
+            return Ok(());
+        }
+        let part = if handlers { "handlers" } else { "tasks" };
+        let (listed, own) = (book.join(part).join(name), book.join(name));
+        let beside = beside.join(name);
+        let places = match import {
+            true => vec![listed, beside, own],
+            false => vec![tasks.join(name), listed, self.dir.join(name), own, beside],
+        };
+        let found = self.find_tasks(name).map(|path| key(&path));
+        match places.into_iter().find(|path| disk::is_file(path)) {
+            Some(first) if found != Some(key(&first)) => Err(format!(
+                "Ansible can take {} for {name} here, depending on the directory in which it is started, and not the file beside this one or in the role: give one of them another name",
+                first.display()
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Whether a task only checks conditions: it is an `assert`, or imports a

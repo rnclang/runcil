@@ -1,0 +1,11 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {nothing: []}
+  tasks:
+    - command: "echo {{ item }}"
+      loop: "{{ nothing }}"
+      register: r
+    - shell: "echo {{ item.item }} >> {{ out }}/log"
+      loop: "{{ r.results }}"
+    - shell: "echo end >> {{ out }}/log"

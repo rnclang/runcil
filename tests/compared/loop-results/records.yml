@@ -1,0 +1,14 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {us: [{n: a, act: true}, {n: b, act: false}]}
+  tasks:
+    - command: "echo {{ item.n }}"
+      loop: "{{ us }}"
+      when: item.act
+      register: r
+    - shell: "echo {{ item.item.n }} {{ item is skipped }} {{ item.stdout | default('none') }} >> {{ out }}/log"
+      loop: "{{ r['results'] }}"
+    - shell: "echo {{ item.item.n }} >> {{ out }}/log"
+      loop: "{{ r.results }}"
+      when: item is not skipped and item.rc == 0

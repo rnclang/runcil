@@ -1,0 +1,15 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {dirs: [a, b, c]}
+  tasks:
+    - file: {path: "{{ out }}/b", state: directory, mode: "0755"}
+    - stat: {path: "{{ out }}/{{ item }}"}
+      loop: "{{ dirs }}"
+      register: st
+    - file: {path: "{{ out }}/{{ item.item }}", state: directory, mode: "0700"}
+      loop: "{{ st.results }}"
+      when: not item.stat.exists
+    - shell: "echo {{ d.item }} {{ d.stat.exists }} >> {{ out }}/log"
+      loop: "{{ st.results | default([]) | list }}"
+      loop_control: {loop_var: d}

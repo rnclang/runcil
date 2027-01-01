@@ -4036,6 +4036,723 @@ e: from-r
         lacks: &[],
     },
     Row {
+        name: "a shared file of tasks reads a variable that the role does not",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [A, C]\n- hosts: all\n  gather_facts: false\n  roles: [C, late]\n",
+            ),
+            (
+                "roles/A/tasks/main.yml",
+                "- debug: {msg: \"{{ k | default('no') }}\"}\n- include_tasks: ../../../shared/t.yml\n",
+            ),
+            (
+                "roles/C/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            ("roles/late/defaults/main.yml", "k: late\n"),
+            ("roles/late/tasks/main.yml", "- debug: {msg: \"{{ k }}\"}\n"),
+            (
+                "shared/t.yml",
+                "- command: \"echo {{ k | default('no') }}\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &[
+            "param k: string = \"no\"\n",
+            "shared/t.yml:1: not converted: k is a default of the role late, which Ansible gives to the whole play",
+        ],
+        lacks: &["param k: string\n"],
+    },
+    Row {
+        name: "a loop over the results of a loop",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars:
+    us: [{n: a, act: true}, {n: b, act: false}]
+  tasks:
+    - command: "echo {{ item.n }}"
+      loop: "{{ us }}"
+      when: item.act
+      register: r
+    - command: "echo {{ item.item.n }} {{ item.stdout }}"
+      loop: "{{ r.results }}"
+      when: item is not skipped and item.rc == 0
+    - stat: {path: "/x/{{ dir.p }}"}
+      loop: [{p: a}, {p: b}]
+      loop_control: {loop_var: dir}
+      register: st
+    - file: {path: "/x/{{ found.dir.p }}", state: directory}
+      with_items: "{{ st['results'] | default([]) | list }}"
+      loop_control: {loop_var: found}
+      when: not found.stat.exists
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"echo $(us[position].n) $((\"\" if run.dryRun and us[position].act else item.text) ?? \"\")\":\n",
+            "    each: position, item in r.iterations\n    maxFailures: len(r.iterations) + 1\n",
+            "    st_items: [\n        {p: \"a\"},\n        {p: \"b\"},\n    ]\n",
+            "    each: dir in st_items\n",
+            "directory \"/x/$(st_items[position].p)\":\n    when: not found.output has value\n    each: position, found in st.iterations\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "two insertions next to each other in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: 'set {{ item }} /usr/bin/{{ item }}{{ v }}'\n      loop: [php, phar]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["exec \"set $item /usr/bin/$item$v\":\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "results of a loop that stay reported",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  tasks:
+    - command: "echo {{ x }}"
+      loop: [a, b]
+      loop_control: {loop_var: x}
+      register: r
+    - debug: {msg: "{{ item.item }}"}
+      loop: "{{ r.results }}"
+    - debug: {msg: "{{ r.results | selectattr('rc', 'equalto', 0) | map(attribute='x') | list }}"}
+    - include_tasks: f.yml
+      loop: "{{ r.results }}"
+"#,
+            ),
+            ("f.yml", "- debug: {msg: \"{{ item.stdout }}\"}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:7: not converted: the field item of the result is not converted",
+            "a.yml:9: not converted: the results of a loop are not converted",
+            "a.yml:10: not converted: a loop over f.yml is not converted: item is the result of a step",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import in a shared file with files in several places",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            (
+                "roles/C/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            ("shared/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "tasks/sub.yml",
+                "- shell: \"echo tasks >> {{ out }}/log\"\n",
+            ),
+            ("sub.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+            (
+                "shared/sub.yml",
+                "- shell: \"echo shared >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take tasks/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
+        name: "an import in a shared file with a file beside it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            (
+                "roles/C/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            ("shared/t.yml", "- import_tasks: sub.yml\n"),
+            ("sub.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+            (
+                "shared/sub.yml",
+                "- shell: \"echo shared >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/C/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo shared "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an include in a shared file with a file in the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            (
+                "roles/C/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            ("shared/t.yml", "- include_tasks: sub.yml\n"),
+            ("sub.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+            (
+                "shared/sub.yml",
+                "- shell: \"echo shared >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/C/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take roles/C/tasks/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
+        name: "an import in a directory of the tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            ("roles/C/tasks/main.yml", "- include_tasks: in/t.yml\n"),
+            ("roles/C/tasks/in/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "roles/C/tasks/in/sub.yml",
+                "- shell: \"echo in >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/C/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo in "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an include in a directory of the tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            ("roles/C/tasks/main.yml", "- include_tasks: in/t.yml\n"),
+            ("roles/C/tasks/in/t.yml", "- include_tasks: sub.yml\n"),
+            (
+                "roles/C/tasks/in/sub.yml",
+                "- shell: \"echo in >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/C/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take roles/C/tasks/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
+        name: "an include in the tasks of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [C]\n",
+            ),
+            ("roles/C/tasks/main.yml", "- include_tasks: sub.yml\n"),
+            (
+                "roles/C/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            ("sub.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+            (
+                "tasks/sub.yml",
+                "- shell: \"echo tasks >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo role "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the default of stat.exists after a task that was skipped",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - stat: {path: /}\n      register: a\n      when: out == \"\"\n    - shell: \"echo one >> {{ out }}/log\"\n      when: not (a.stat.exists | default(true))\n    - shell: \"echo two >> {{ out }}/log\"\n      when: a.stat.exists | default(true)\n    - shell: \"echo three >> {{ out }}/log\"\n      when: a.stat.exists | default(false)\n    - stat: {path: \"{{ item }}\"}\n      loop: [/, /nope]\n      when: item != \"/\"\n      register: b\n    - shell: \"echo {{ item.item }} {{ item.stat.exists | default(true) }} >> {{ out }}/log\"\n      loop: \"{{ b.results }}\"\n",
+        )],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &[
+            "when: a.succeeded and not a.output has value",
+            "when: not a.succeeded or a.output has value",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "accounts under a condition",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {go: true, hash: "$6$a$b"}
+  tasks:
+    - user: {name: a, state: absent, remove: yes}
+      when: go
+    - user: {name: a, password: "{{ hash }}", update_password: on_create}
+      when: go
+    - user: {name: "{{ item }}", state: absent, remove: yes}
+      loop: [a, b]
+      when: item != "b"
+    - user: {name: a, password: "{{ hash }}"}
+      ignore_errors: yes
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    when: go and (account.exitCode ?? 2) == 0\n",
+            "a.yml:6: note: the password is set in a step behind the one that makes the account",
+            "a.yml:11: not converted: a task with required steps cannot override failures",
+        ],
+        lacks: &[
+            "a.yml:4: not converted",
+            "a.yml:6: not converted",
+            "a.yml:8: not converted",
+        ],
+    },
+    Row {
+        name: "an include in the handlers of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: restart.yml\n",
+            ),
+            (
+                "roles/o/handlers/restart.yml",
+                "- shell: \"echo handlers >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/o/tasks/restart.yml",
+                "- shell: \"echo tasks >> {{ out }}/log\"\n",
+            ),
+            ("restart.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo handlers "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an include in a file of tasks of the play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_tasks: shared/t.yml\n",
+            ),
+            ("shared/t.yml", "- include_tasks: sub.yml\n"),
+            (
+                "shared/sub.yml",
+                "- shell: \"echo shared >> {{ out }}/log\"\n",
+            ),
+            ("sub.yml", "- shell: \"echo book >> {{ out }}/log\"\n"),
+            (
+                "tasks/sub.yml",
+                "- shell: \"echo tasks >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo shared "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an include that the directory of the role has too",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            ("roles/o/tasks/main.yml", "- include_tasks: in/t.yml\n"),
+            ("roles/o/tasks/in/t.yml", "- include_tasks: sub.yml\n"),
+            (
+                "roles/o/tasks/in/sub.yml",
+                "- shell: \"echo in >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/o/sub.yml",
+                "- shell: \"echo root >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &[
+            "Ansible can take roles/o/sub.yml for sub.yml here, depending on the directory in which it is started",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import in an included file of a role with a file of the project",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            ("roles/o/tasks/main.yml", "- include_tasks: setup.yml\n"),
+            ("roles/o/tasks/setup.yml", "- import_tasks: install.yml\n"),
+            (
+                "roles/o/tasks/install.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            (
+                "tasks/install.yml",
+                "- shell: \"echo project >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &[
+            "Ansible can take tasks/install.yml for install.yml here, depending on the directory in which it is started",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an include in an included file of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            ("roles/o/tasks/main.yml", "- include_tasks: setup.yml\n"),
+            ("roles/o/tasks/setup.yml", "- include_tasks: install.yml\n"),
+            (
+                "roles/o/tasks/install.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            (
+                "tasks/install.yml",
+                "- shell: \"echo project >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo role "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the default of stat.isdir for a missing path",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - stat: {path: /nope}\n      register: a\n    - shell: \"echo {{ a.stat.isdir | default(true) }} {{ a.stat.isreg | default(false) }} >> {{ out }}/log\"\n    - stat: {path: /etc/passwd}\n      register: b\n    - shell: \"echo {{ b.stat.isdir | default(true) }} {{ b.stat.isreg | default(true) }} >> {{ out }}/log\"\n    - stat: {path: /}\n      register: c\n      when: out == \"\"\n    - shell: \"echo {{ c.stat.isdir | default(true) }} >> {{ out }}/log\"\n      when: c.stat.islnk | default(true)\n",
+        )],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &[
+            "not a.output has value or a.output.kind == \"directory\"",
+            "not c.succeeded or not c.output has value or c.output.kind == \"link\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the default of stat.isdir for a value that is false",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - stat: {path: /etc/passwd}\n      register: a\n    - shell: \"echo {{ a.stat.isdir | default(true, true) }} {{ a.stat.islnk | default(true) }} {{ a.stat.isreg | default(true, true) }} >> {{ out }}/log\"\n    - stat: {path: /nope}\n      register: b\n      when: out != \"\"\n    - shell: \"echo {{ b.stat.exists | default(true, true) }} {{ b.stat.exists | default(true) }} >> {{ out }}/log\"\n",
+        )],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop over results without one that is a directory",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - stat: {path: \"{{ item }}\"}\n      loop: [/, /nope, /etc/passwd]\n      register: r\n    - shell: \"echo {{ item.item }} >> {{ out }}/log\"\n      loop: \"{{ r.results }}\"\n      when: not (item.stat.isdir | default(false))\n    - shell: \"echo reg {{ item.item }} >> {{ out }}/log\"\n      loop: \"{{ r.results }}\"\n      when: item.stat.isreg | default(false)\n    - shell: \"echo none {{ item.item }} >> {{ out }}/log\"\n      loop: \"{{ r.results }}\"\n      when: not item.stat.exists\n",
+        )],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an import in the file that tasks_from names",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: o, tasks_from: t}\n",
+            ),
+            ("roles/o/tasks/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "roles/o/tasks/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            (
+                "tasks/sub.yml",
+                "- shell: \"echo project >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo role "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an import in a file of handlers, and a file of tasks of the project",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: t.yml\n",
+            ),
+            ("roles/o/handlers/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "roles/o/handlers/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            (
+                "tasks/sub.yml",
+                "- shell: \"echo project >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo role "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an import in a file of handlers, and a file of handlers of the project",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: t.yml\n",
+            ),
+            ("roles/o/handlers/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "roles/o/handlers/sub.yml",
+                "- shell: \"echo role >> {{ out }}/log\"\n",
+            ),
+            (
+                "handlers/sub.yml",
+                "- shell: \"echo project >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take handlers/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
+        name: "new accounts on Alpine",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - user: {name: former, state: absent}
+    - user:
+        name: "{{ item }}"
+      loop: [fixturea, fixtureb]
+    - user: {name: third}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["a.yml:4: note: on Alpine, Ansible makes a new account with adduser"],
+        lacks: &["a.yml:3: note: on Alpine", "a.yml:7: note: on Alpine"],
+    },
+    Row {
+        name: "an account that goes with its home directory",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars:
+    users: [{n: a, s: present}, {n: b, s: absent}]
+  tasks:
+    - user: {name: a, state: absent, remove: yes}
+      register: gone
+    - debug: {msg: gone}
+      when: gone is changed
+    - user: {name: a, state: absent, force: yes}
+    - user: {name: a, remove: yes, force: yes}
+    - user: {name: "{{ item.n }}", state: "{{ item.s }}", remove: yes}
+      loop: "{{ users }}"
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec.read [\"getent\", \"passwd\", \"a\"] as account:\n    okCodes: [0, 2]\n",
+            "exec [\"userdel\", \"--remove\", \"--\", \"a\"] as gone:\n    when: (account.exitCode ?? 2) == 0\n",
+            "    when: gone.changed == true\n",
+            "exec [\"userdel\", \"--force\", \"--\", \"a\"]:\n",
+            "\nuser \"a\"\n",
+            "            when: item.s == \"absent\" and (account_3.exitCode ?? 2) == 0\n",
+            "        user item.n:\n            state: item.s\n",
+        ],
+        lacks: &["not converted", "state: \"absent\""],
+    },
+    Row {
+        name: "the password of an account",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars:
+    hash: "$6$salt$abc"
+  tasks:
+    - user: {name: a, password: "$6$x$y"}
+      register: r
+    - debug: {msg: changed}
+      when: r is changed
+    - user: {name: b, password: "{{ hash }}", update_password: on_create}
+    - user: {name: c, password: "{{ given | default(omit) }}"}
+    - user: {name: d, password: gone, state: absent}
+    - user: {name: e, password: plain}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "user \"a\" as r_2\n",
+            "    stdin: '$6$x$y'\n",
+            "exec [\"chpasswd\", \"-e\"] as r:\n    when: (different.text ?? \"\") != \"\"\n    stdin: 'a:$6$x$y'\n",
+            "    when: r_2.changed == true or r.changed == true\n",
+            "    when: (account.exitCode ?? 0) != 0\n    stdin: hash\n",
+            "    stdin: \"b:$hash\"\n",
+            "    when: args.given has value\n",
+            "user \"d\":\n    state: \"absent\"\n",
+            "a.yml:12: note: the password is no hash, so nobody can log in with it",
+        ],
+        lacks: &["not converted", "d:gone"],
+    },
+    Row {
+        name: "a password that stays reported",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars:
+    word: secret
+  tasks:
+    - user: {name: a, password: ""}
+    - user: {name: a, password: "{{ word | password_hash('sha512') }}"}
+    - user: {name: a, password: x, update_password: "{{ word }}"}
+    - user: {name: a, generate_ssh_key: yes, ssh_key_bits: 4096}
+    - user: {name: a, password_lock: yes}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: an empty password",
+            "a.yml:6: not converted: the filter password_hash is not converted",
+            "a.yml:7: not converted: the update_password of user",
+            "a.yml:8: not converted: generate_ssh_key is not converted: run ssh-keygen with creates",
+            "a.yml:9: not converted: the option password_lock of user",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "recurse with a mode, an owner and a loop",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  handlers:
+    - name: h
+      command: h
+  tasks:
+    - file: {path: /srv/a, state: directory, recurse: yes, owner: web, mode: "0750"}
+      register: r
+      notify: h
+    - debug: {msg: changed}
+      when: r is changed
+    - file: {path: "/srv/{{ item.p }}", state: directory, recurse: yes, mode: "{{ item.m }}"}
+      loop: [{p: b, m: "0711"}, {p: c, m: "0701"}]
+    - file: {path: /srv/d, state: directory, recurse: yes, mode: "u=rwX,go-w"}
+    - file: {path: /srv/e, recurse: yes}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "directory \"/srv/a\" as r_2:\n    owner: \"web\"\n    fullMode: 0o750\n",
+            "\"(\", \"!\", \"-user\", \"web\", \"-o\", \"!\", \"-perm\", \"0750\", \")\"] as different\n",
+            "\"-exec\", \"chown\", \"web\", \"{}\", \"+\"]",
+            "\"-exec\", \"chmod\", \"00750\", \"{}\", \"+\"]",
+            "\"-exec\", \"chmod\", \"00$(item.m)\", \"{}\", \"+\"]",
+            "\"-exec\", \"chmod\", \"u=rwX,go-w,u-s\", \"{}\", \"+\"]",
+            "directory \"/srv/e\"\n",
+            "a.yml:6: note: recurse follows symbolic links",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a mode that changes a part of the permissions",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - file: {path: /srv/f, mode: g-w}
+    - file: {path: /srv/f, owner: web, mode: o-rwx}
+    - file: {path: /srv/f, mode: u+s}
+    - file: {path: /srv/f, mode: "+x"}
+    - file: {path: /srv/f, mode: "u=rw,g=r,o=r"}
+    - file: {path: /srv/f, state: file, recurse: yes}
+    - file: {path: /srv/d, state: directory, recurse: yes, mode: "u+x,g=rX"}
+    - file: {path: /srv/d, state: directory, recurse: yes, mode: "{{ m | default(omit) }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "\"-prune\", \"(\", \"(\", \"-perm\", \"-0020\", \")\", \")\"] as different\n",
+            "file \"/srv/f\":\n    owner: \"web\"\n",
+            "a.yml:5: not converted: the mode",
+            "a.yml:6: not converted: the mode",
+            "    mode: 0o644\n",
+            "a.yml:8: not converted: Ansible takes recurse only with state: directory",
+            "a.yml:9: not converted: the mode",
+            "a.yml:10: not converted: mode with default(omit)",
+        ],
+        lacks: &["a.yml:3: not", "a.yml:4: not", "a.yml:7: not"],
+    },
+    Row {
         name: "a fact and a variable of a task with one name",
         files: &[(
             "a.yml",
@@ -4198,7 +4915,7 @@ e: from-r
         name: "a mode other than one complete set of simple assignments",
         files: &[(
             "a.yml",
-            "- hosts: all\n  tasks:\n    - file: {path: /srv/test1, state: file, mode: 'u=rw,g=r'}\n    - file: {path: /srv/test2, state: file, mode: 'u+x'}\n    - file: {path: /srv/test3, state: file, mode: 'a=rwX'}\n    - file: {path: /srv/test4, state: file, mode: 'a=rw,g=u'}\n    - file: {path: /srv/test5, state: file, mode: 'u=rws,g=r,o=r'}\n    - file: {path: /srv/test6, state: file, mode: 'a=rw,'}\n    - file: {path: /srv/test7, state: file, mode: '=rw'}\n    - file: {path: /srv/test8, state: file, mode: 'u=rw,g=r,o=r,u='}\n    - file: {path: /srv/test9, state: file, mode: 'a=r,go=r'}\n    - file: {path: /srv/test10, state: file, mode: 'a=rx?'}\n    - file: {path: /srv/test11, state: file, mode: 'a=rw,g='}\n    - file: {path: /srv/test12, state: file, mode: 'a=rw,='}\n",
+            "- hosts: all\n  tasks:\n    - copy: {dest: /srv/test1, content: x, mode: 'u=rw,g=r'}\n    - copy: {dest: /srv/test2, content: x, mode: 'u+x'}\n    - copy: {dest: /srv/test3, content: x, mode: 'a=rwX'}\n    - file: {path: /srv/test4, state: file, mode: 'a=rw,g=u'}\n    - file: {path: /srv/test5, state: file, mode: 'u=rws,g=r,o=r'}\n    - file: {path: /srv/test6, state: file, mode: 'a=rw,'}\n    - file: {path: /srv/test7, state: file, mode: '=rw'}\n    - file: {path: /srv/test8, state: file, mode: 'u=rw,g=r,o=r,u='}\n    - file: {path: /srv/test9, state: file, mode: 'a=r,go=r'}\n    - file: {path: /srv/test10, state: file, mode: 'a=rx?'}\n    - file: {path: /srv/test11, state: file, mode: 'a=rw,g='}\n    - file: {path: /srv/test12, state: file, mode: 'a=rw,='}\n",
         )],
         paths: &["a.yml"],
         status: 1,
@@ -12725,14 +13442,17 @@ fn user_descriptions_distinguish_omission_from_an_empty_string() {
         ("name: worker, comment: {name: other}", None),
         ("name: worker, comment: [other]", None),
         ("name: worker, comment: false", None),
-        ("name: worker, comment: 'Reports', remove: true", None),
+        (
+            "name: worker, comment: 'Reports', remove: true",
+            Some("description: \"Reports\""),
+        ),
         (
             "name: worker, comment: 'Reports', generate_ssh_key: yes",
             None,
         ),
         (
             "name: worker, comment: 'Reports', password: 'synthetic'",
-            None,
+            Some("description: \"Reports\""),
         ),
     ]
     .iter()

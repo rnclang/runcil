@@ -1523,7 +1523,8 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 11] = [
+pub(crate) const GENERAL: [&str; 13] = [
+    FOLLOWS_LINKS,
     CREATES_NOTHING,
     ONLY_ASCII,
     ONLY_THE_LAST,
@@ -1532,6 +1533,7 @@ pub(crate) const GENERAL: [&str; 11] = [
     ENDS_EARLY,
     SEVERAL_LINES,
     NOTHING_FOUND,
+    MADE_BY_BUSYBOX,
     TRIES_AGAIN,
     WITH_THEIR_BLOCK,
     WRITES_NOTHING,
@@ -1539,6 +1541,9 @@ pub(crate) const GENERAL: [&str; 11] = [
 
 /// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
+
+/// The note about `recurse` and symbolic links.
+pub(crate) const FOLLOWS_LINKS: &str = "recurse follows symbolic links, as in Ansible. A link itself keeps its owner and group, and Ansible changes them too: this holds for every recurse";
 
 /// The note about a download that has nothing to compare the file with.
 pub(crate) const REPLACES_EDITS: &str = "a download without a checksum fetches the file on every run and replaces a file that was edited on the machine. Ansible asks the server only for a newer file, so it can keep the edit: this holds for every get_url. A checksum gives both the same file";
@@ -1564,16 +1569,25 @@ pub(crate) const WRITES_NOTHING: &str = "a string that is only an {% if %} witho
 /// The note about the letters that `lower` and `upper` change.
 pub(crate) const ONLY_ASCII: &str = "lower and upper change only the letters of ASCII, and in Ansible those of every language: this holds for every lower and upper";
 
+/// The note about a new account on Alpine. Measured with the images of
+/// `tests/effects/`.
+pub(crate) const MADE_BY_BUSYBOX: &str = "on Alpine, Ansible makes a new account with adduser of BusyBox, and the step with useradd. Ansible gives the home directory the mode 0o2755, so that new files in it get its group, and the step 0o755. A system account without group gets the group nogroup there, and here one of its own: this holds for every user";
+
 /// The note about the directories above one that a task creates.
 pub(crate) const ONLY_THE_LAST: &str = "mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory";
 
 /// Whether the step gives a directory something that Ansible also gives to
 /// those above it, and one of these can be missing. `/srv` is there on every
 /// system, so `/srv/web` has no such directory.
-fn reaches_up(path: &str, step: &Step) -> bool {
+fn gives_up(path: &str, step: &Step) -> bool {
     let given = step.get("owner").is_some()
         || step.get("group").is_some()
         || step.get("fullMode").is_some_and(|mode| mode != "0o755");
+    reaches_up(path, given)
+}
+
+/// The same for a task that `given` says to give something.
+pub(crate) fn reaches_up(path: &str, given: bool) -> bool {
     let shallow = path.starts_with("\"/") && !path.contains('$') && path.matches('/').count() <= 2;
     given && !shallow
 }
@@ -1907,15 +1921,18 @@ fn touch(p: &mut Play<'_>, args: &mut Args, path: String, line: usize) -> Result
 
 fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let path = required_path(p, args, &["path", "dest", "name"], line)?;
+    let recurse = opt_bool(p, args, &["recurse"], line)? == Some(true);
     let state = match args.get(&["state"]) {
         Some(a) => a
             .literal_text()
             .ok_or("a state that is not literal is not converted")?
             .to_owned(),
+        // Ansible takes what is there, and makes a directory otherwise.
+        None if recurse => "directory".to_owned(),
         None => "file".to_owned(),
     };
-    if opt_bool(p, args, &["recurse"], line)? == Some(true) {
-        return Err("recurse is not converted".into());
+    if recurse && state != "directory" {
+        return Err("Ansible takes recurse only with state: directory".into());
     }
     if opt_bool(p, args, &["force"], line)? == Some(true) {
         return Err("force is not converted".into());
@@ -1923,13 +1940,29 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if opt_bool(p, args, &["follow"], line)? == Some(false) {
         return Err("follow: no is not converted".into());
     }
+    if recurse {
+        return crate::recurse::directory(p, args, &path, line);
+    }
+    if matches!(state.as_str(), "directory" | "file")
+        && args
+            .get(&["mode"])
+            .as_ref()
+            .and_then(crate::recurse::relative)
+            .is_some()
+    {
+        let mut step = Step::new(&state, Some(path.clone()));
+        ownership(p, args, &mut step, line)?;
+        // Without a state, Ansible takes what is there.
+        let file = state == "file" && args.entries.iter().any(|(key, _)| key == "state");
+        return crate::recurse::changed(p, args, step, &path, file, line);
+    }
     let step = match state.as_str() {
         "touch" => return touch(p, args, path, line),
         "directory" => {
             let mut step = Step::new("directory", Some(path.clone()));
             attributes(p, args, &mut step, line)?;
             directory_mode(&mut step)?;
-            if reaches_up(&path, &step) {
+            if gives_up(&path, &step) {
                 p.note(line, ONLY_THE_LAST.to_owned());
             }
             step
@@ -2649,7 +2682,10 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
                 .into(),
         );
     }
-    Ok(vec![Op::host(step)])
+    if !removes(args) {
+        p.note(line, MADE_BY_BUSYBOX.into());
+    }
+    crate::accounts::steps(p, args, step, line)
 }
 
 fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {

@@ -6,6 +6,7 @@ site.yml:15: note: these defaults of the role app are not parameters here: app_p
 roles/common/tasks/main.yml:13: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 roles/common/tasks/main.yml:13: note: the play reads its host: a run with --inventory gives it to the parameter host
 roles/nginx/defaults/main.yml:13: note: no file of the role reads the default nginx_unused: it is left out
+roles/app/tasks/main.yml:1: note: on Alpine, Ansible makes a new account with adduser of BusyBox, and the step with useradd. Ansible gives the home directory the mode 0o2755, so that new files in it get its group, and the step 0o755. A system account without group gets the group nogroup there, and here one of its own: this holds for every user
 roles/app/tasks/main.yml:10: note: a download without a checksum fetches the file on every run and replaces a file that was edited on the machine. Ansible asks the server only for a newer file, so it can keep the edit: this holds for every get_url. A checksum gives both the same file
 roles/nginx/tasks/install.yml:1: note: the variable nginx_package became the parameter nginx_package
 roles/nginx/tasks/install.yml:6: note: the variable nginx_log_dir became the parameter nginx_log_dir

@@ -96,6 +96,18 @@ impl Registered {
         }
     }
 
+    /// The task for one element of its loop, and the kind of its step. `None`
+    /// if more than one step gives the result.
+    pub fn of_one(&self) -> Option<(Registered, typed::Kind)> {
+        let kind = self.item_kind?;
+        let plain = self.others.is_empty() && self.looked.is_none() && !self.gap;
+        let one = Registered {
+            item_kind: None,
+            ..self.clone()
+        };
+        plain.then_some((one, kind))
+    }
+
     /// The step of the task changes nothing, also where it fails, unless the
     /// task `node` says so.
     pub fn never_changes(&mut self, node: &Node) {
