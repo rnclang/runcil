@@ -84,23 +84,49 @@ def change_log(actions):
     return hashlib.sha256("".join(s + "\n" for s in actions).encode()).hexdigest()
 
 
+def review_files(stem):
+    folder = HERE / "forecasts"
+    return folder / (stem + ".json"), folder / (stem + ".yml")
+
+
+def reference(stem):
+    note, test = review_files(stem)
+    require(not note.parent.is_symlink() and all(
+        f.is_file() and not f.is_symlink() and f.stat().st_size for f in (note, test)
+    ), "the Ansible reference needs a review and a test")
+    notes = json.loads(note.read_bytes(), object_pairs_hook=unique)
+    require(isinstance(notes, dict) and notes, "empty Ansible review")
+    return notes
+
+
+def match_actions(entry, **observed):
+    same_keys(entry, ("reason", *observed), "incomplete action review")
+    require(isinstance(entry["reason"], str) and entry["reason"].strip(), "missing review reason")
+    for phase, log in observed.items():
+        require(change_log(entry[phase]) == log,
+                f"the Ansible {phase} differs from the reviewed example")
+
+
 def forecast(item, host, plan, changes):
     """Match the two distinct reference logs to a reviewed, tested forecast."""
     if plan == changes:
         return
-    folder = HERE / "forecasts"
-    note = folder / (item + ".json")
-    test = folder / (item + ".yml")
-    require(not folder.is_symlink() and all(
-        f.is_file() and not f.is_symlink() and f.stat().st_size for f in (note, test)
-    ), "the Ansible forecast needs a review and a test")
-    notes = json.loads(note.read_bytes(), object_pairs_hook=unique)
-    require(isinstance(notes, dict) and host in notes, "unreviewed host forecast")
-    entry = notes[host]
-    same_keys(entry, ("reason", "preview", "apply"), "incomplete forecast review")
-    require(isinstance(entry["reason"], str) and entry["reason"].strip(), "missing forecast reason")
-    require(change_log(entry["preview"]) == plan and change_log(entry["apply"]) == changes,
-            "the Ansible forecast differs from the reviewed example")
+    notes = reference(item)
+    require(host in notes, "unreviewed host forecast")
+    match_actions(notes[host], preview=plan, apply=changes)
+
+
+def repeat_actions(item, runs):
+    """Require a project-specific test for any work reported on a stable repeat."""
+    changed = {host for host, phases in runs.items() if phases["repeat"][2] != EMPTY}
+    stem = item + ".repeat"
+    if not changed and not any(p.exists() or p.is_symlink() for p in review_files(stem)):
+        return
+    notes = reference(stem)
+    same_keys(notes, changed, "the hosts reporting repeat actions differ from the review")
+    for host in sorted(changed):
+        phases = runs[host]
+        match_actions(notes[host], apply=phases["apply"][2], repeat=phases["repeat"][2])
 
 
 def host_run(phases):
@@ -111,9 +137,9 @@ def host_run(phases):
         require(type(observation[3]) is int and observation[3] == 0, "failed command")
     start, preview, _, _ = phases["preview"]
     before, end, changes, _ = phases["apply"]
-    again, final, repeated, _ = phases["repeat"]
+    again, final, _, _ = phases["repeat"]
     require(start == preview == before, "preview wrote to the host or apply started elsewhere")
-    require(end == again == final and repeated == EMPTY, "repeat changed the host")
+    require(end == again == final, "repeat changed the host")
     require((start == end) == (changes == EMPTY), "state and change log disagree")
     return start != end
 
@@ -133,6 +159,7 @@ def workflow(record, project):
         changed = [host_run(record[side][h]) for h in hosts]
         require(any(changed), "nothing was deployed")
         require(record[side] == record["ansible"], "the host observations differ from Ansible")
+    repeat_actions(project["id"], record["ansible"])
     for host, phases in record["ansible"].items():
         forecast(project["id"], host, phases["preview"][2], phases["apply"][2])
 

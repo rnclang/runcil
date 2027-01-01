@@ -102,9 +102,10 @@ its ordered change log and the integer exit code. Use lowercase hexadecimal
 digests and an empty byte string for an empty change log.
 
 Preview must leave state intact. Apply must make a change on at least one
-host. Repeat must leave the result intact with no changes. Every invocation
-must succeed. Compare each Runcil path with Ansible on every host and in
-every phase. A different preview fails even when both applies agree.
+host. Repeat must leave the result intact. It normally reports no changes.
+Every invocation must succeed. Compare each Runcil path with Ansible on
+every host and in every phase. A different preview fails even when both
+applies agree.
 Manual translation, omissions, skipped measurements, missing hosts and
 missing observations block release. A failed ordinary deployment cannot be
 classified as an edge case to reach the threshold.
@@ -125,6 +126,23 @@ Apply finds a residual configuration and also purges it. The expected
 change counts for this initial state are two, three and zero. The
 [reproducer](../tests/deployments/forecasts/p0445.yml) uses temporary files
 to exercise that condition without changing any packages.
+
+Ansible may report work on every run even when the final state stays
+identical. For example, an installer may download a temporary archive,
+remove it and read the installed version again. Keep the final state check
+for every host. To accept reported work on repeat, add a separate review
+in `tests/deployments/forecasts/<id>.repeat.json`. Its keys must be exactly
+the hosts reporting changes on repeat. For each host give a `reason` and
+the complete ordered `apply` and `repeat` lists, including duplicate actions.
+Use the same log encoding as for a forecast. A missing, extra or reordered
+action on any path fails the comparison, even if all files match.
+
+Supply a reproducer in `forecasts/<id>.repeat.yml` and a
+`test_repeat_<id>` in `test_forecasts.py` that runs Ansible twice and
+checks the actions and final state. A forecast review alone cannot approve
+a repeat. The [example](../tests/deployments/forecasts/examples/stable.yml)
+and [its action lists](../tests/deployments/forecasts/examples/stable.json)
+exercise this rule without approving any project.
 
 For a reviewed edge case use status `edge`, the observed `failure`, a stable
 `blocker` name, its tracking `issue` number and `priority`. Repeated causes

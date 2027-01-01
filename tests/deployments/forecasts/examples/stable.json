@@ -1,0 +1,16 @@
+{
+  "server": {
+    "reason": "The installer discards its temporary download and reports a version check on every run.",
+    "apply": [
+      "Install",
+      "Download",
+      "Discard",
+      "Read version"
+    ],
+    "repeat": [
+      "Download",
+      "Discard",
+      "Read version"
+    ]
+  }
+}

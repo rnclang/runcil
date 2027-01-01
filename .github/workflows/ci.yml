@@ -427,7 +427,7 @@ jobs:
         run: |
           if git diff --quiet HEAD^1 HEAD -- crates/rcl-convert \
             tests/compare-ansible.sh tests/compare-inventory.sh tests/compared \
-            tests/deployments/forecasts tests/deployments/test_forecasts.py \
+            tests/deployments/forecasts tests/deployments/test_forecasts.py tests/deployments/check.py \
             tests/check-throttle.py tests/throttle \
             tests/check-local-inputs.py tests/local-inputs .github/workflows/ci.yml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"

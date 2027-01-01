@@ -1,0 +1,20 @@
+- hosts: server
+  gather_facts: false
+  tasks:
+    - name: Install
+      ansible.builtin.copy:
+        content: "release 1"
+        dest: "{{ playbook_dir }}/version"
+        mode: "0600"
+    - name: Download
+      ansible.builtin.copy:
+        content: disposable
+        dest: "{{ playbook_dir }}/archive"
+        mode: "0600"
+    - name: Discard
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/archive"
+        state: absent
+    - name: Read version
+      ansible.builtin.command:
+        argv: [cat, "{{ playbook_dir }}/version"]
