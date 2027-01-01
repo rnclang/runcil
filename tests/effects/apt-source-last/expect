@@ -1,0 +1,5 @@
+1 succeeds
+1 removes /etc/apt/sources.list
+1 writes /srv/apt-requests
+2 succeeds
+2 keeps /srv/apt-requests

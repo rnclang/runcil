@@ -447,13 +447,20 @@ a real update during a preview or just one of the two steps.
 
 **Additional file on the managed machine.** Each conversion that uses
 `apt.refresh` prints a note. An actual update writes a private record at
-`/var/lib/apt/runcil-refresh` before contacting the mirrors and records success
-only after a usable index is available. A failed mirror stops the operation
-even if APT could use a partial result. The next check retries a pending
-update. A successful response without changed lists still satisfies a later
-age check. Preview reads the index and any existing record without writing
-either. The operation requires GNU file and date utilities, `flock`, and
-APT with `--error-on=any` on the managed machine.
+`/var/lib/apt/runcil-refresh` before contacting the mirrors. A failed mirror
+stops the operation even if APT could use a partial result. The next check
+retries a pending update. Preview reads the index and any existing record
+without writing either.
+
+A successful update can leave no lists after the last source is removed.
+A local `file:` archive can leave a symbolic link. Both results count as
+success. A standalone refresh reports a change when a package or source
+list appears, changes or disappears. The record alone never counts as a
+change. With an empty index or any linked list, Runcil asks APT again
+on every call, even with a positive `cache_valid_time`. Only a nonempty
+index of regular lists can satisfy a later age check. This includes a
+successful response with no changes to those lists. The operation requires
+GNU file and date utilities, `flock`, and APT with `--error-on=any`.
 
 For `state: absent` or `removed`, a literal `purge` or `autoremove` option or a
 supported wildcard selects `apt.remove`. The two options are independent and
