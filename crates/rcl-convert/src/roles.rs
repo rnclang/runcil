@@ -1343,11 +1343,14 @@ pub(crate) fn find_role(
         .chain(book.map(Path::to_owned))
         .chain(disk::project_roles().filter(|_| plain && !explicit));
     let found = searched
-        .filter_map(|dir| match (explicit, plain) {
-            (true, _) => disk::named_role(&dir.join(rel)).transpose(),
-            (_, true) => disk::is_dir(dir.join(rel)).then(|| Ok(dir.join(rel))),
-            _ if rel.starts_with("..") => disk::parent_role(&dir, rel).transpose(),
-            _ => None,
+        .filter_map(|dir| {
+            if plain {
+                disk::named_role(&dir.join(rel), explicit).transpose()
+            } else if rel.starts_with("..") {
+                disk::parent_role(&dir, rel).transpose()
+            } else {
+                None
+            }
         })
         .next()
         .transpose()

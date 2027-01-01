@@ -18915,6 +18915,90 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+#[test]
+fn a_file_at_a_role_name_never_selects_later_tasks() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-file-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    for (call, first, later) in [
+        ("play", "plays/roles/leaf", "plays/leaf"),
+        ("include_role", "plays/roles/leaf", "plays/leaf"),
+        ("import_role", "plays/roles/leaf", "plays/leaf"),
+        ("meta", "plays/more/leaf", "plays/leaf"),
+        ("play", "plays/leaf", "roles/leaf"),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        put(first, "occupied\n");
+        put(
+            &format!("{later}/tasks/main.yml"),
+            "- command: unexpected\n",
+        );
+        let role = if call == "play" {
+            "leaf"
+        } else {
+            "more/wrapper"
+        };
+        put(
+            "plays/site.yml",
+            &format!("- hosts: localhost\n  gather_facts: false\n  roles: [{role}]\n"),
+        );
+        if call == "meta" {
+            put("plays/more/wrapper/meta/main.yml", "dependencies: [leaf]\n");
+            put("plays/more/wrapper/tasks/main.yml", "[]\n");
+        } else if call != "play" {
+            put(
+                "plays/more/wrapper/tasks/main.yml",
+                &format!("- {call}: {{name: leaf}}\n"),
+            );
+        }
+        let (code, log) = runcil(
+            &dir,
+            &[
+                "check",
+                "--project-root",
+                ".",
+                "--os",
+                "linux",
+                "plays/site.yml",
+            ],
+        );
+        assert_eq!(code, 3, "{call} {first}: {log}");
+        assert!(
+            log.contains("RCL2110") && log.contains("role leaf") && log.contains(first),
+            "{log}"
+        );
+        let (code, log) = runcil(
+            &dir,
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "plays/site.yml",
+                "-o",
+                "out",
+            ],
+        );
+        assert_eq!(code, 1, "{call} {first}: {log}");
+        assert!(
+            log.contains("role leaf")
+                && log.contains("expected a directory")
+                && log.contains(first),
+            "{log}"
+        );
+        for data in tree(&dir.join("out")).values() {
+            assert!(
+                !String::from_utf8_lossy(data).contains("unexpected"),
+                "{log}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Ansible 2.22 treats an existing file as the first match. It runs
 /// no task from that path or from the directory of a later candidate.
 #[cfg(unix)]
