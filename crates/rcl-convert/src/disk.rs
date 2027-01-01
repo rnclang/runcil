@@ -637,7 +637,8 @@ pub(crate) fn parent_role(dir: &Path, name: &Path) -> io::Result<Option<PathBuf>
         match part {
             Component::CurDir => {}
             Component::ParentDir if !leaf && path == root => {
-                // Ansible would take a role there. Without one it goes on.
+                // Ansible stops even for an ordinary file here. Falling
+                // through could run tasks from a different role.
                 let outside = name.components().skip(i);
                 let there = outside.fold(path, |mut at, part| {
                     match part {

@@ -18770,6 +18770,106 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// Ansible 2.22 treats an existing file as the first match. It runs
+/// no task from that path or from the directory of a later candidate.
+#[cfg(unix)]
+#[test]
+fn an_outside_file_cannot_select_a_later_dependency() {
+    let dir = layout(
+        "file-before-role",
+        &[
+            (
+                "book/site.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [a/b/o]\n",
+            ),
+            ("book/roles/a/b/o/tasks/main.yml", "- command: own\n"),
+            (
+                "book/roles/a/b/o/meta/main.yml",
+                "dependencies: [../../x/r]\n",
+            ),
+            ("book/roles/x/r/tasks/main.yml", "- command: wrong\n"),
+            ("x/r", "ordinary file\n"),
+        ],
+    );
+    let (code, log) = runcil(
+        &dir.join("book"),
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 1, "{log}");
+    assert!(
+        log.contains("expected a relative role inside the project"),
+        "{log}"
+    );
+    for data in tree(&dir.join("book/out")).values() {
+        assert!(!String::from_utf8_lossy(data).contains("exec \"wrong\""));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Only the first play has a conflicting handler. The last must give
+/// the same notification as it does when converted alone, even if the
+/// shared role is an older variant under another playbook directory.
+#[cfg(unix)]
+#[test]
+fn a_role_does_not_keep_a_handler_conflict_from_another_play() {
+    let clean = "- hosts: all\n  gather_facts: false\n  roles: [../shared/u]\n";
+    let conflict = format!("{clean}  handlers:\n    - name: restart\n      command: play\n");
+    for (case, order) in [
+        ("alone", "- import_playbook: a/three.yml\n"),
+        (
+            "last",
+            "- import_playbook: a/one.yml\n- import_playbook: a/three.yml\n",
+        ),
+        (
+            "older",
+            "- import_playbook: a/one.yml\n- import_playbook: b/two.yml\n- import_playbook: a/three.yml\n",
+        ),
+    ] {
+        let dir = layout(
+            &format!("role-conflict-{case}"),
+            &[
+                ("site.yml", order),
+                ("a/one.yml", &conflict),
+                ("b/two.yml", clean),
+                ("a/three.yml", clean),
+                ("a/roles/web/tasks/main.yml", "- command: first\n"),
+                ("b/roles/web/tasks/main.yml", "- command: second\n"),
+                (
+                    "shared/u/tasks/main.yml",
+                    "- include_role: {name: web}\n- command: configure\n  notify: restart\n",
+                ),
+                (
+                    "shared/u/handlers/main.yml",
+                    "- name: restart\n  command: local\n",
+                ),
+            ],
+        );
+        let (code, log) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        );
+        assert_eq!(code, i32::from(case != "alone"), "{case}: {log}");
+        assert_eq!(
+            log.contains("another meaning"),
+            case != "alone",
+            "{case}: {log}"
+        );
+        let out = dir.join("out");
+        let third = fs::read_to_string(out.join("three.rcl")).unwrap();
+        let module = third
+            .lines()
+            .find(|line| line.starts_with("import \"./roles/shared_u/"))
+            .and_then(|line| line.split('"').nth(1))
+            .unwrap_or_else(|| panic!("{case}: {third}"));
+        let text = fs::read_to_string(out.join(module)).unwrap();
+        assert!(
+            text.contains("notify: restart") && !text.contains("fail \""),
+            "{case}: {text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Ansible 2.22 runs the role with the text `want` in each of these layouts.
 #[cfg(unix)]
 #[test]

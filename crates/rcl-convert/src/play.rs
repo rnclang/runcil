@@ -3043,7 +3043,7 @@ impl<'a> Play<'a> {
                 role: self.role.clone(),
                 copied,
                 name,
-                told: reason.is_some(),
+                reported: reason.clone(),
             };
             if !self.calls.contains(&call) {
                 self.calls.push(call);

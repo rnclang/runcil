@@ -3108,6 +3108,21 @@ impl Play<'_> {
         })
     }
 
+    /// An invocation checks every successful notification again. A failed
+    /// one is already a `fail` step in the module. Rebuild it when the
+    /// declaration that caused the failure changes or can now be copied.
+    fn can_reuse(&self, module: &Module) -> bool {
+        self.finds_same(module)
+            && self.has_files_of(module)
+            && module.calls.iter().all(|call| {
+                call.reported.as_ref().is_none_or(|reason| {
+                    drained(&self.outer.listeners, &self.st.previous, &call.name).is_none()
+                        && lost(&self.outer.listeners, call.role.as_deref(), &call.name).as_ref()
+                            == Some(reason)
+                })
+            })
+    }
+
     /// The invocation of the module of a role.
     #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
     fn role_step(
@@ -3136,7 +3151,7 @@ impl Play<'_> {
         let before = self.project.facts();
         let made = self.project.modules(&key, entry.is_some());
         let scope = self.outer.sources.in_role(name, dir);
-        let fits = |p: &Self, m: &Module| scope.accepts(m) && p.finds_same(m) && p.has_files_of(m);
+        let fits = |p: &Self, m: &Module| scope.accepts(m) && p.can_reuse(m);
         let module = match made.first().filter(|m| fits(self, m)) {
             Some(m) => Rc::clone(m),
             None => {
@@ -3698,7 +3713,7 @@ impl Play<'_> {
         // playbook that includes it.
         let fits = |p: &Self, m: &Module| {
             let here = m.dir == crate::roles::key(&p.dir);
-            here && p.outer.sources.accepts(m) && p.finds_same(m) && p.has_files_of(m)
+            here && p.outer.sources.accepts(m) && p.can_reuse(m)
         };
         let module = match made.first().filter(|m| fits(self, m)) {
             Some(m) => Rc::clone(m),
@@ -3973,7 +3988,7 @@ impl Play<'_> {
         if let Some(reason) = module.misplaced(&inh.elevation.within(&self.outer.run)) {
             return Err(reason);
         }
-        for call in module.calls.iter().filter(|c| !c.told) {
+        for call in module.calls.iter().filter(|c| c.reported.is_none()) {
             if let Some(action) = &call.copied {
                 // A cached module may be invoked in a different play. Check
                 // the declaration and the queue again at each invocation.

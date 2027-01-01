@@ -1,2 +1,2 @@
 - include_role: {name: web}
-  vars: {name: again}
+  vars: {name: "{{ repeat_name }}"}

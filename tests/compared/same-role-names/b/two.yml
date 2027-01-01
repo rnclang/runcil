@@ -1,5 +1,5 @@
 - hosts: localhost
   connection: local
   gather_facts: false
-  vars: {name: two}
+  vars: {name: two, repeat_name: again-two}
   roles: [web, ../shared]
