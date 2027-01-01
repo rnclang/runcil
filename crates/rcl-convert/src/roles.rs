@@ -6,6 +6,9 @@
 mod imported;
 pub(crate) mod precedence;
 mod shared;
+mod variables;
+
+use variables::Variables;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -1060,8 +1063,8 @@ pub(crate) struct Role {
     selected: Vec<PathBuf>,
     /// Files included by the default tasks or handlers, with any extension.
     shared: Vec<PathBuf>,
-    defaults: Option<(Input, Node)>,
-    vars: Option<(Input, Node)>,
+    defaults: Variables,
+    vars: Variables,
     pub handlers: Option<(Input, Node)>,
     tasks: Option<(Input, Node)>,
     meta: Option<(Input, Node)>,
@@ -1115,17 +1118,49 @@ fn named_below(book: &Path, src: &str) -> Vec<PathBuf> {
 }
 
 /// Adds the words of a role that can be names of variables.
-fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
+fn words_of_role(role: &Role, caller: &Play<'_>, read: &mut HashSet<String>) {
+    // A caller can override a default even when the role passes it only
+    // to another role. Its name matters as much as the names it reads.
+    let mut definitions = |node: &Node| {
+        for (key, value) in node.entries().unwrap_or_default() {
+            read.extend(key.text().map(str::to_owned));
+            read.extend(crate::play::names_read(&Arg::of(value)));
+        }
+    };
+    for (_, node) in role.value_files() {
+        definitions(node);
+    }
+
     // A template can also come from the directory of the playbook.
+    let book = caller.outer.sources.book.as_deref();
     let mut texts = Vec::new();
-    for path in book.into_iter().flat_map(|_| role.task_files()) {
-        let tasks = disk::words(path).and_then(|text| crate::yaml::parse(&text).ok());
-        for src in tasks.iter().flat_map(template_names) {
+    for path in role.task_files() {
+        let Some(text) = disk::words(&path) else {
+            continue;
+        };
+        let includes = text.contains("include_vars");
+        if book.is_none() && !includes {
+            continue;
+        }
+        let Ok(tasks) = crate::yaml::parse(&text) else {
+            continue;
+        };
+        // An include can select a file outside the main variables.
+        if includes {
+            let input = Input::new(&path.to_string_lossy(), &text);
+            let mut play = Play::new(caller.project, input, &role.dir, &caller.out);
+            play.tasks_dir = Some(role.dir.join("tasks"));
+            for (_, node) in caller.project.aside(|| play.included_vars(&tasks)) {
+                definitions(&node);
+            }
+        }
+        let Some(dir) = book else { continue };
+        for src in template_names(&tasks) {
             if let Some(("playbook_dir", rest)) = crate::sources::anchored(&Arg::string(&src))
-                && let Some(file) = book.and_then(|dir| disk::local_file(dir, Path::new(rest)))
+                && let Some(file) = disk::local_file(dir, Path::new(rest))
             {
                 texts.extend(disk::words(file));
-            } else if let Some(dir) = book {
+            } else {
                 texts.extend(named_below(dir, &src).iter().filter_map(disk::words));
             }
         }
@@ -1135,8 +1170,7 @@ fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
         names_in(&text, &mut words);
         read.extend(words);
     }
-    // The other files of a role do not go through Jinja2.
-    let parts = ["templates", "defaults", "vars", "meta"];
+    let parts = ["templates", "meta"];
     let inputs = parts
         .iter()
         .flat_map(|part| files_below(&role.dir.join(part)));
@@ -1240,7 +1274,7 @@ impl Role {
     /// The variables that `value` reads, also through other values of the role.
     fn reads_of_value(&self, value: &Node) -> Reads {
         let own = |name: &str| {
-            let files = [&self.vars, &self.defaults].into_iter().flatten();
+            let files = self.vars.files().chain(self.defaults.files());
             files.filter_map(|(_, node)| node.get(name)).next()
         };
         let mut out = Reads::new();
@@ -1283,8 +1317,8 @@ impl Role {
         let mut role = Role {
             name: name.to_owned(),
             dir: dir.to_owned(),
-            defaults: main("defaults"),
-            vars: main("vars"),
+            defaults: Variables::load(project, &dir.join("defaults")),
+            vars: Variables::load(project, &dir.join("vars")),
             handlers: main("handlers"),
             selected: Vec::new(),
             shared: Vec::new(),
@@ -1359,16 +1393,16 @@ impl Role {
             .any(|name| disk::is_file(dir.join(name)))
     }
 
+    fn value_files(&self) -> impl Iterator<Item = &(Input, Node)> {
+        self.defaults.files().chain(self.vars.files())
+    }
+
     fn parts(&self) -> impl Iterator<Item = &(Input, Node)> {
-        [
-            &self.tasks,
-            &self.handlers,
-            &self.defaults,
-            &self.vars,
-            &self.meta,
-        ]
-        .into_iter()
-        .flatten()
+        self.tasks
+            .iter()
+            .chain(&self.handlers)
+            .chain(self.value_files())
+            .chain(&self.meta)
     }
 }
 
@@ -1875,18 +1909,14 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.entry = role.selected.first().map(|path| key(path));
     p.role_dirs = dirs_of(&role.dir);
-    let vars = role.vars.iter().filter_map(|(_, node)| node.entries());
-    let vars = vars.flatten().filter_map(|(k, _)| k.text());
-    p.role_vars = vars.map(str::to_owned).collect();
-    let values = [&role.defaults, &role.vars].into_iter().flatten();
-    let values = values.filter_map(|(_, node)| node.entries()).flatten();
-    let reads = values.filter_map(|(name, value)| {
+    p.role_vars = role.vars.names().map(str::to_owned).collect();
+    let values = role.defaults.entries().chain(role.vars.entries());
+    let reads = values.filter_map(|(_, name, value)| {
         let reads = role.reads_of_value(value);
         (!reads.is_empty()).then(|| Some((name.text()?.to_owned(), reads)))?
     });
     p.role_reads = reads.collect();
-    let defaults = role.defaults.iter().filter_map(|(_, node)| node.entries());
-    for name in defaults.flatten().filter_map(|(k, _)| k.text()) {
+    for name in role.defaults.names() {
         if crate::expr::is_fact(name) {
             let reason = format!(
                 "{name} is a default of the role {} and the name of a fact, and a gathered fact wins over a default: give the default another name",
@@ -1895,7 +1925,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
             p.clash.insert(name.to_owned(), reason);
         }
     }
-    for (_, values) in role.defaults.iter().chain(role.vars.iter()) {
+    for (_, values) in role.value_files() {
         p.read_types(Some(values));
     }
     let mut read = HashSet::new();
@@ -1903,8 +1933,8 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let tasks = role
         .task_files()
         .filter_map(|path| project.load_tasks(&path, &task_dirs(&role.dir)));
-    let values = [&role.defaults, &role.vars, &role.meta];
-    for (input, node) in tasks.chain(values.into_iter().flatten().cloned()) {
+    let values = role.value_files().chain(&role.meta);
+    for (input, node) in tasks.chain(values.cloned()) {
         crate::play::names_registered(&node, &mut p.st.result_names);
         let words = p.reading(&input, |p| {
             p.sets(&node, &mut sets);
@@ -1913,7 +1943,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         });
         read.extend(words);
     }
-    let vars = [&role.defaults, &role.vars].into_iter().flatten();
+    let vars = role.value_files();
     let vars: Vec<&Node> = vars.map(|(_, node)| node).collect();
     p.flow_types(&vars);
     for path in files_below(&role.dir.join("templates")) {
@@ -1929,25 +1959,26 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     }
     p.st.task_names.extend(sets.iter().cloned());
     // A role that a task of this one runs sees the defaults of this one.
-    let defaults = role.defaults.iter().filter_map(|(_, node)| node.entries());
-    let defaults = defaults.flatten().filter_map(|(name, _)| name.text());
-    let inner = defaults.filter(|name| p.outer.below.contains(*name));
+    let inner = role
+        .defaults
+        .names()
+        .filter(|name| p.outer.below.contains(*name));
     read.extend(inner.map(str::to_owned));
     let file = p.role(role, &read);
     p.exports = p.exports(role);
-    let defaults = role.defaults.as_ref().map(|(_, node)| node);
     let own = |take: &&mut Take| take.default.is_some() && !take.assumed && take.origin.is_none();
     for take in p.st.takes.iter_mut().filter(own) {
-        let value = defaults.and_then(|node| node.get(&take.name));
+        let value = role
+            .defaults
+            .files()
+            .find_map(|(_, node)| node.get(&take.name));
         take.origin = value.map(|value| DefaultOf {
             dir: key(&role.dir),
             shape: constant_shape(value),
             reads: role.reads_of_value(value),
         });
     }
-    let entries = role.vars.iter().filter_map(|(_, node)| node.entries());
-    let vars = entries.flatten().filter_map(|(k, _)| k.text());
-    let vars: Vec<String> = vars.map(str::to_owned).collect();
+    let vars: Vec<String> = role.vars.names().map(str::to_owned).collect();
     sets.extend(vars.iter().cloned());
     let handlers = role
         .handlers
@@ -2328,9 +2359,7 @@ impl Play<'_> {
             let Some(role) = call.follow(self, &dirs, &mut seen[usize::from(hidden)]) else {
                 continue;
             };
-            let defaults = role.defaults.as_ref().filter(|_| !hidden);
-            let defaults = defaults.and_then(|(_, node)| node.entries());
-            for (name, value) in defaults.unwrap_or_default() {
+            for (_, name, value) in role.defaults.entries().filter(|_| !hidden) {
                 let name = name.text().unwrap_or_default().to_owned();
                 let roles = self.exposed.entry(name).or_default();
                 roles.insert(key(&role.dir), (role.name.clone(), constant_shape(value)));
@@ -2613,7 +2642,7 @@ impl Play<'_> {
         file.doc.push(String::new());
         file.doc
             .push(format!("Converted from the role {}.", role.dir.display()));
-        for part in ["defaults", "vars", "handlers", "tasks", "meta"] {
+        for part in ["handlers", "tasks", "meta"] {
             if part == "tasks" && !role.selected.is_empty() {
                 continue;
             }
@@ -2630,21 +2659,14 @@ impl Play<'_> {
                 ));
             }
         }
-        let keys = |part: &Option<(Input, Node)>| -> Vec<String> {
-            let entries = part.as_ref().and_then(|(_, n)| n.entries());
-            let names = entries.unwrap_or_default().iter();
-            names
-                .filter_map(|(k, _)| k.text().map(str::to_owned))
-                .collect()
-        };
-        let in_vars = keys(&role.vars);
-        let mut own = keys(&role.defaults);
+        let in_vars: Vec<_> = role.vars.names().map(str::to_owned).collect();
+        let mut own: Vec<_> = role.defaults.names().map(str::to_owned).collect();
         own.extend(in_vars.iter().cloned());
         let mut others: Vec<_> = dependencies(role)
             .into_iter()
             .map(RoleCall::needed)
             .collect();
-        let mut files: Vec<(Input, Node)> = role.vars.iter().cloned().collect();
+        let mut files: Vec<(Input, Node)> = role.vars.files().cloned().collect();
         for path in role.task_files() {
             if let Some((i, n)) = self.project.load(&path) {
                 others.extend(imported_roles(&n));
@@ -2666,11 +2688,9 @@ impl Play<'_> {
         // Its dependencies and its tasks.
         let mut own = Vec::new();
         let mut waiting = None;
-        if let Some((input, defaults)) = &role.defaults {
-            let values = self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
-            if !values.is_empty() {
-                steps.push(Item::Values(Vec::new(), values));
-            }
+        let values = self.role_defaults(&role.defaults, read, &in_vars);
+        if !values.is_empty() {
+            steps.push(Item::Values(Vec::new(), values));
         }
         self.st.hidden.clear();
         let shared = shared
@@ -2678,18 +2698,12 @@ impl Play<'_> {
             .filter(|(n, _)| !in_vars.contains(n))
             .collect::<HashMap<_, _>>();
         self.st.hidden.extend(shared);
-        if let Some((input, vars)) = &role.vars {
+        if !role.vars.is_empty() {
             let taken = self.st.takes.len();
-            let values = self.reading(input, |p| p.play_vars(vars));
+            let values = self.convert_vars(role.vars.values());
             // The role sets them itself, whatever its caller has.
-            let own: Vec<&str> = vars
-                .entries()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|(k, _)| k.text())
-                .collect();
             for take in &mut self.st.takes[taken..] {
-                if own.contains(&take.name.as_str()) && take.give == Give::Value {
+                if in_vars.contains(&take.name) && take.give == Give::Value {
                     take.give = Give::Nothing;
                 }
             }
@@ -2738,49 +2752,57 @@ impl Play<'_> {
     /// those that read a secret.
     fn role_defaults(
         &mut self,
-        defaults: &Node,
+        defaults: &Variables,
         read: &HashSet<String>,
         in_vars: &[String],
     ) -> Vec<(String, Value)> {
         let mut wanted = Vec::new();
-        for (k, v) in defaults.entries().unwrap_or_default() {
+        for (input, k, v) in defaults.entries() {
             let name = k.text().unwrap_or_default();
-            if in_vars.iter().any(|n| n == name) {
-                self.note(
-                    k.line,
-                    format!(
-                        "the vars of the role set {name} too, and win: the default is left out"
-                    ),
-                );
-            } else if read.contains(name) && self.project.is_vaulted(name) {
-                self.vaulted(name, k.line);
-            } else if read.contains(name) && self.outer.hints.get(name).is_some_and(|h| h.secret) {
-                let b = self.secret(name, k.line);
-                self.sealed.push(name.to_owned());
-                self.note(
-                    k.line,
-                    format!(
-                        "{name} became the secret {}, because it has the value of one where the role runs: the default is left out",
-                        b.ident
-                    ),
-                );
-            } else if read.contains(name) {
-                wanted.push((k.clone(), v.clone()));
-            } else {
-                self.note(
-                    k.line,
-                    format!("no file of the role reads the default {name}: it is left out"),
-                );
+            let use_default = self.reading(input, |p| {
+                p.use_role_default(k.line, name, read.contains(name), in_vars)
+            });
+            if use_default {
+                wanted.push((input.clone(), k.line, name.to_owned(), Arg::of(v)));
             }
         }
-        let node = Node {
-            kind: Kind::Map(wanted),
-            ..defaults.clone()
-        };
         self.defaults = true;
-        let values = self.play_vars(&node);
+        let values = self.convert_vars(wanted);
         self.defaults = false;
         values
+    }
+
+    /// Decide in the defining file, even when other files use this name.
+    fn use_role_default(
+        &mut self,
+        line: usize,
+        name: &str,
+        read: bool,
+        in_vars: &[String],
+    ) -> bool {
+        if in_vars.iter().any(|n| n == name) {
+            self.note(
+                line,
+                format!("the vars of the role set {name} too, and win: the default is left out"),
+            );
+        } else if !read {
+            self.note(
+                line,
+                format!("no file of the role reads the default {name}: it is left out"),
+            );
+        } else if self.project.is_vaulted(name) {
+            self.vaulted(name, line);
+        } else if self.outer.hints.get(name).is_some_and(|h| h.secret) {
+            let b = self.secret(name, line);
+            self.sealed.push(name.to_owned());
+            self.note(line, format!(
+                "{name} became the secret {}, because it has the value of one where the role runs: the default is left out",
+                b.ident
+            ));
+        } else {
+            return true;
+        }
+        false
     }
 
     /// Runs `f` where `input` is the file that is read.
@@ -2959,7 +2981,7 @@ impl Play<'_> {
         while let Some((call, dirs)) = todo.pop() {
             self.project.ahead(|| {
                 if let Some(role) = call.follow(self, &dirs, &mut seen) {
-                    words_of_role(&role, self.outer.sources.book.as_deref(), read);
+                    words_of_role(&role, self, read);
                     let next = roles_of(self.project, &role);
                     todo.extend(next.into_iter().map(|call| (call, dirs_of(&role.dir))));
                 }
@@ -2977,10 +2999,8 @@ impl Play<'_> {
             self.project.ahead(|| {
                 if let Some(role) = call.follow(self, &dirs, &mut seen) {
                     let mut words = HashSet::new();
-                    words_of_role(&role, self.outer.sources.book.as_deref(), &mut words);
-                    let own = role.defaults.iter().chain(&role.vars);
-                    let own = own.filter_map(|(_, node)| node.entries()).flatten();
-                    for name in own.filter_map(|(name, _)| name.text()) {
+                    words_of_role(&role, self, &mut words);
+                    for name in role.defaults.names().chain(role.vars.names()) {
                         words.remove(name);
                     }
                     out.extend(words);
@@ -3732,7 +3752,7 @@ impl Play<'_> {
             return Err("tasks_from with role argument validation is not converted".into());
         }
         let mut read = HashSet::new();
-        words_of_role(&role, self.outer.sources.book.as_deref(), &mut read);
+        words_of_role(&role, self, &mut read);
         let mut below = HashSet::new();
         let names = roles_of(self.project, &role).into_iter();
         let names: Vec<_> = names.map(|name| (name, dirs_of(dir))).collect();
@@ -5115,11 +5135,9 @@ impl Play<'_> {
                 continue;
             }
             let name = &role.name;
-            let entries = |part: &Option<(Input, Node)>| -> Vec<(String, String)> {
-                let entries = part.as_ref().and_then(|(_, n)| n.entries());
-                let entries = entries.unwrap_or_default().iter();
-                entries
-                    .filter_map(|(k, v)| Some((k.text()?.to_owned(), value_shape(v))))
+            let entries = |part: &Variables| -> Vec<(String, String)> {
+                part.entries()
+                    .filter_map(|(_, k, v)| Some((k.text()?.to_owned(), value_shape(v))))
                     .collect()
             };
             for (var, _) in entries(&role.vars) {

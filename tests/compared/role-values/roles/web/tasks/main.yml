@@ -1,0 +1,9 @@
+- copy:
+    dest: "{{ out }}/{{ instance }}"
+    content: |
+      label={{ label }}
+      chosen={{ chosen }}
+      version={{ version }}
+      setting={{ specification.value }}
+      kept={{ specification.keep | default('replaced') }}
+      deployment={{ deployment }}

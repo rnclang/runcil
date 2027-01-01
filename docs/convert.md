@@ -858,12 +858,26 @@ export that role, the converter processes the role on its own.
 | Part of the role | Runcil |
 |---|---|
 | `tasks/main.yml` | the steps of the module `web.rcl` |
-| `defaults/main.yml` | `param` declarations with defaults. The comment above a line becomes the documentation of the parameter. A default that no file of the role reads is left out, with a note, and so is one that `vars/main.yml` sets too, because that value wins |
-| `vars/main.yml` | a `values` block |
+| `defaults/main.yml` or `defaults/main/` | `param` declarations with defaults. The comment above a line becomes the documentation of the parameter. A default that no file of the role reads is left out, with a note, and so is one that the role sets in `vars` too, because that value wins |
+| `vars/main.yml` or `vars/main/` | a `values` block |
 | `handlers/main.yml` | `handler` declarations of the module |
 | `templates/`, `files/` | templates of the module, and files for `@embed` |
 | `dependencies` of `meta/main.yml` | invocations of these roles before the first step |
 | `description` of `meta/main.yml` | the summary of the module |
+
+In `defaults/` and `vars/` the converter looks for `main.yml`, `main.yaml`,
+`main.json` and `main` in that order. It reads only the first entry it finds.
+For a directory it visits names in sorted order and descends into a
+subdirectory without an extension when it reaches that name. It reads files
+with the extensions above and files with no extension. It skips names that
+start with `.` or end in `~`.
+
+Each directory supplies one set of variables. A later file replaces the
+whole value of a name, including a mapping. A value can refer to a name
+from a later file. For example, `vars/main/10-name.yml` can set
+`label: "{{ region }}-web"` and `vars/main/20-site.yml` can set
+`region: west`. The role then sees `west-web`. Diagnostics and parameter
+comments use the file and line of the definition that wins.
 
 `roles:`, `import_role` and `include_role` with a literal name become an
 invocation. The role is searched in `roles/` next to the playbook and next to
@@ -1174,8 +1188,8 @@ A named entry with role argument validation or an explicit `public`,
 
 `ignore_errors` and `environment` on a role are reported, and so are
 `apply` with anything but the tags of the include, a role with a computed
-name, and a directory such as
-`defaults/main/`. The plugins and the modules of a role are Python and are not
+name, and a directory at `tasks/main/`, `handlers/main/` or `meta/main/`.
+The plugins and the modules of a role are Python and are not
 read.
 
 ## Files of tasks

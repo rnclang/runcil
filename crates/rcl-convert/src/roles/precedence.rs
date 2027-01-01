@@ -296,8 +296,7 @@ impl Play<'_> {
             }
         }
         for (file, vars) in [(&role.defaults, false), (&role.vars, true)] {
-            let own = file.as_ref().and_then(|(_, node)| node.entries());
-            let own = own.unwrap_or_default().iter().map(|(name, value)| {
+            let own = file.entries().map(|(_, name, value)| {
                 let shared = Shared {
                     role: role.name.clone(),
                     vars,
@@ -317,12 +316,7 @@ impl Play<'_> {
         let project = self.project;
         let mut out = Vec::new();
         for role in project.aside(|| self.imported_inside(node)) {
-            let vars = role.vars.as_ref().and_then(|(_, vars)| vars.entries());
-            for name in vars
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|(k, _)| k.text())
-            {
+            for name in role.vars.names() {
                 let reason = format!(
                     "{name} is set in the vars of the role {}, which Ansible gives to the whole play: write it into the vars of the play",
                     role.name

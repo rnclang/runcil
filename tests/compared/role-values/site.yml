@@ -1,0 +1,9 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    channel: from_caller
+  roles:
+    - {role: web, instance: ordinary}
+    - {role: web, instance: caller, label: custom}
+    - single

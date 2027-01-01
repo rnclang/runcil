@@ -1,0 +1,4 @@
+label: replaced
+chosen: default_value
+specification: {keep: earlier, value: old}
+version: old

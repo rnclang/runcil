@@ -1344,7 +1344,21 @@ pub(crate) fn sorted(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 pub(crate) fn variable_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, Error> {
     let endings = std::iter::once("").chain(ENDINGS);
     let mut paths = endings.map(|ending| dir.join(format!("{name}{ending}")));
-    match paths.find(|p| disk::is_dir(p) || disk::is_file(p)) {
+    selected_variables(paths.find(|p| disk::is_dir(p) || disk::is_file(p)))
+}
+
+/// A role tries the usual extensions before the bare name, unlike a host
+/// or group. Once a directory wins, all three use the same traversal.
+pub(crate) fn role_variable_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut paths = ENDINGS
+        .into_iter()
+        .chain([""])
+        .map(|ending| dir.join(format!("main{ending}")));
+    selected_variables(paths.find(|p| disk::exists(p)))
+}
+
+fn selected_variables(path: Option<PathBuf>) -> Result<Vec<PathBuf>, Error> {
+    match path {
         Some(path) if disk::is_dir(&path) => files_below(&path),
         Some(path) => Ok(vec![path]),
         None => Ok(Vec::new()),
