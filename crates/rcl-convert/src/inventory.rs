@@ -134,6 +134,7 @@ const ENDINGS: [&str; 3] = [".yml", ".yaml", ".json"];
 pub(crate) struct Local {
     path: PathBuf,
     host: String,
+    user: Option<String>,
     groups: BTreeSet<String>,
     values: BTreeMap<String, String>,
 }
@@ -189,6 +190,15 @@ impl Local {
     ) -> Result<String, Error> {
         // An argument file must have no unknown keys. A play may also
         // override a variable or give its parameter a different name.
+        if self.user.is_some()
+            && (!project.reads_login.get()
+                || play.is_none_or(|p| !p.takes.iter().any(|(t, _)| t.give == Give::Host)))
+        {
+            return Err(Error::new(
+                "a local login needs a play that reads ansible_user or ansible_ssh_user as data"
+                    .to_owned(),
+            ));
+        }
         let mut values = BTreeMap::new();
         if let Some(play) = play {
             for (take, param) in &play.takes {
@@ -202,7 +212,13 @@ impl Local {
                         .map(|g| quoted(g))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let host = format!("{{name: {}, groups: [{groups}]}}", quoted(&self.host));
+                    let user = self
+                        .user
+                        .as_ref()
+                        .map(|u| format!(", user: {u}"))
+                        .unwrap_or_default();
+                    let host =
+                        format!("{{name: {}{user}, groups: [{groups}]}}", quoted(&self.host));
                     values.insert(take.ident.clone(), host);
                     continue;
                 }
@@ -371,7 +387,7 @@ fn read<'a>(
     let vars = inv.all_vars(&group_files, &host_files);
     let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
     inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
-    let out = inv.write(project, &group_files, &host_files);
+    let out = inv.write(project, &group_files, &host_files)?;
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
     }
@@ -774,7 +790,12 @@ impl Inventory<'_> {
         groups
     }
 
-    fn write(&mut self, project: &Project, group_files: &[Files], host_files: &[Files]) -> Out {
+    fn write(
+        &mut self,
+        project: &Project,
+        group_files: &[Files],
+        host_files: &[Files],
+    ) -> Result<Out, Error> {
         let depths = self.depths();
         // Ansible reads it in the inventory only, and not in group_vars.
         let priority = |vars: &Vars| match vars.get("ansible_group_priority").map(|v| &v.value) {
@@ -845,6 +866,8 @@ impl Inventory<'_> {
                 own.extend(files.get(&host).cloned().unwrap_or_default());
             }
             ansible.extend(own.clone());
+            // Compare effective values, after all group and host overrides.
+            check_login(&host, &ansible)?;
             // What Runcil gives it: the groups by their names, then the host.
             let mut runcil = Vars::new();
             let mut names: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
@@ -885,7 +908,7 @@ impl Inventory<'_> {
                     || !moved.contains(&(name.clone(), var.file.clone(), var.line))
             });
         }
-        self.text(project, &merged, hosts)
+        Ok(self.text(project, &merged, hosts))
     }
 
     /// Use the same precedence and resolved references as normal hosts.
@@ -896,11 +919,11 @@ impl Inventory<'_> {
         groups: &BTreeSet<String>,
         mut vars: Vars,
     ) -> Option<Local> {
-        let connection = vars.remove("ansible_connection")?;
+        let transport = vars.remove("ansible_connection")?;
         let file = Path::new(&self.shown).file_stem()?.to_str()?;
         let path = PathBuf::from(format!("{file}.args.yaml"));
         self.say(
-            &connection,
+            &transport,
             Kind::Note,
             format!(
                 "the host {host} is local. Pass {} with --args-file when running on this machine",
@@ -912,10 +935,16 @@ impl Inventory<'_> {
         }
         if self.sealed || !self.secrets.is_empty() {
             self.say(
-                &connection,
+                &transport,
                 Kind::NotConverted,
                 "a local argument file cannot contain vaulted variables".to_owned(),
             );
+        }
+        // This is a public field of Host. It does not change where a
+        // local play runs or the account of the process that runs it.
+        let user = connection(&vars, &USER).map(|u| inline(&u, true));
+        for key in USER {
+            vars.remove(key);
         }
         let mut values = BTreeMap::new();
         for (name, var) in vars {
@@ -937,6 +966,7 @@ impl Inventory<'_> {
         Some(Local {
             path,
             host: host.to_owned(),
+            user,
             groups: groups.clone(),
             values,
         })
@@ -1221,6 +1251,45 @@ fn for_a_run(given: &Given, name: &str, short: &str, value: &Arg) -> Option<Resu
 const ADDRESS: [&str; 2] = ["ansible_ssh_host", "ansible_host"];
 const PORT: [&str; 2] = ["ansible_ssh_port", "ansible_port"];
 const USER: [&str; 2] = ["ansible_ssh_user", "ansible_user"];
+
+/// Either spelling reads the same optional field of the inventory host.
+pub(crate) fn is_login(name: &str) -> bool {
+    USER.contains(&name)
+}
+
+/// Host has one login field. Do not select one identity for the connection
+/// and silently reuse it for a path that refers to a different identity.
+fn check_login(host: &str, vars: &Vars) -> Result<(), Error> {
+    let mut previous = None;
+    for name in USER {
+        let Some(var) = vars.get(name) else { continue };
+        let login = match var.value.scalar() {
+            Some(Scalar::Str(s)) if !s.trim().is_empty() && !protected(&var.value) => s.clone(),
+            // As for the connection, a numeric account is written as text.
+            Some(Scalar::Int(id)) => id.to_string(),
+            _ => {
+                return Err(Error::at(
+                    &var.file,
+                    var.line,
+                    format!(
+                        "give {name} of host {host} a nonempty literal login or omit the variable"
+                    ),
+                ));
+            }
+        };
+        if previous.is_some_and(|other| other != login) {
+            return Err(Error::at(
+                &var.file,
+                var.line,
+                format!(
+                    "ansible_user and ansible_ssh_user disagree for host {host}: give one login"
+                ),
+            ));
+        }
+        previous = Some(login);
+    }
+    Ok(())
+}
 
 /// The value of the first of `names`, if it is data.
 fn connection(vars: &Vars, names: &[&str]) -> Option<Arg> {

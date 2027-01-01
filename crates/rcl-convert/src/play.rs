@@ -4282,7 +4282,20 @@ impl<'a> Play<'a> {
             return true;
         }
         let before = self.st.clone();
-        match self.value(name, arg, line) {
+        let value = self.value(name, arg, line).or_else(|reason| {
+            // A play variable may read the host login long before the
+            // consuming task supplies its fallback or checks for absence.
+            if self.defaults
+                || !crate::undefined::missing_name(&reason).is_some_and(crate::inventory::is_login)
+            {
+                return Err(reason);
+            }
+            self.st = before.clone();
+            let t = self.plain_or_null(name, arg, line)?;
+            let t = self.closed(t, name)?;
+            Ok((t.to_value(), t))
+        });
+        match value {
             Ok((value, t)) if self.defaults => {
                 self.st.pending.remove(name);
                 let read = |ident: &Option<String>| {
@@ -4347,6 +4360,7 @@ impl<'a> Play<'a> {
         self.remember(&ident, arg, false);
         let binding = Binding {
             yaml_type: arg.yaml_type(),
+            absent: t.absent,
             known: t.known,
             given: t.given,
             secret: t.secret,

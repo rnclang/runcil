@@ -20,7 +20,7 @@ pub(crate) const HINT: &str =
 const LATER: [&str; 5] = ["name", "vars", "changed_when", "failed_when", "until"];
 
 /// The variable that the reason of a missing value names.
-fn undefined(reason: &str) -> Option<&str> {
+pub(crate) fn missing_name(reason: &str) -> Option<&str> {
     let (before, _) = reason.split_once(HINT)?;
     before
         .rsplit(' ')
@@ -192,7 +192,7 @@ impl Play<'_> {
             Err(reason) => reason,
         };
         let mut names: Vec<String> = Vec::new();
-        while let Some(name) = undefined(&reason).map(str::to_owned) {
+        while let Some(name) = missing_name(&reason).map(str::to_owned) {
             if names.contains(&name) || !can_fail(node, inh) {
                 break;
             }
@@ -212,6 +212,26 @@ impl Play<'_> {
             }
         }
         Err(reason)
+    }
+
+    /// The name, its absence test and its presence test. A host field
+    /// can be missing, whereas an ordinary binding can be null.
+    fn optional_input(&mut self, name: &str, line: usize) -> Option<(String, String, String)> {
+        match self.lookup(name) {
+            Some(Found::Bound(b)) => {
+                let id = b.ident;
+                Some((id.clone(), format!("{id} is null"), format!("{id} != null")))
+            }
+            None if crate::inventory::is_login(name) => {
+                let field = self.login_field(line);
+                Some((
+                    field.clone(),
+                    format!("{field} is missing"),
+                    format!("{field} is present"),
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// The steps that fail where one of the variables has no value.
@@ -236,9 +256,7 @@ impl Play<'_> {
         }
         let mut out: Vec<(usize, Item)> = Vec::new();
         for name in names {
-            let Some(Found::Bound(b)) = self.lookup(name) else {
-                return None;
-            };
+            let (_, absent, present) = self.optional_input(name, node.line)?;
             // Ansible stops at the first part of the condition that is false.
             let variable = Expr::Name(name.clone());
             let at = conditions
@@ -261,12 +279,7 @@ impl Play<'_> {
                 self.st.known.extend_from_slice(&test.yes);
                 when.push(test);
             }
-            when.push(Typed::test(
-                format!("{} is null", b.ident),
-                level::TEST,
-                format!("{} != null", b.ident),
-                level::TEST,
-            ));
+            when.push(Typed::test(absent, level::TEST, present, level::TEST));
             let text = source::string(&format!("The variable {name} has no value"));
             let mut step = Step::new("fail", Some(text));
             if !inh.hook {
@@ -294,8 +307,8 @@ impl Play<'_> {
             Err(reason) => reason,
         };
         let mut names: Vec<String> = Vec::new();
-        let mut tests: Vec<String> = Vec::new();
-        while let Some(missing) = undefined(&reason).map(str::to_owned) {
+        let mut tests: Vec<(String, String)> = Vec::new();
+        while let Some(missing) = missing_name(&reason).map(str::to_owned) {
             let raw = match arg {
                 Arg::Scalar { raw, .. } => always(raw),
                 _ => true,
@@ -306,17 +319,19 @@ impl Play<'_> {
                 self.expr(&Expr::Name(missing.clone()), None, line)?;
                 before = self.st.clone();
             }
-            let ident = match self.lookup(&missing) {
-                Some(Found::Bound(b)) if raw && !names.contains(&missing) => b.ident,
-                _ => break,
+            if !raw || names.contains(&missing) {
+                break;
+            }
+            let Some((ident, _, present)) = self.optional_input(&missing, line) else {
+                break;
             };
             names.push(missing);
-            tests.push(ident);
-            self.st.known.extend_from_slice(&tests);
+            tests.push((ident, present));
+            self.st.known.extend(tests.iter().map(|(id, _)| id.clone()));
             match self.plain_value(name, arg, line) {
                 Ok(t) => {
                     self.st.known = before.known;
-                    let test: Vec<String> = tests.iter().map(|i| format!("{i} != null")).collect();
+                    let test: Vec<_> = tests.iter().map(|(_, t)| t.as_str()).collect();
                     let code = format!("{} if {} else null", t.at(level::ELSE), test.join(" and "));
                     return Ok(Typed {
                         absent: Absent::Undefined(name.to_owned()),
@@ -355,12 +370,15 @@ mod tests {
     #[test]
     fn the_reason_names_the_variable() {
         let reason = Typed::nothing("port").present().expect_err("no value");
-        assert_eq!(undefined(&reason), Some("port"));
+        assert_eq!(missing_name(&reason), Some("port"));
         let inside =
             format!("the value of a is not converted (in b.yml: {reason}, in {{{{ port }}}})");
-        assert_eq!(undefined(&inside), Some("port"));
-        assert_eq!(undefined(&format!("the key a.b{HINT}")), None);
-        assert_eq!(undefined("the module git is not in the basic subset"), None);
+        assert_eq!(missing_name(&inside), Some("port"));
+        assert_eq!(missing_name(&format!("the key a.b{HINT}")), None);
+        assert_eq!(
+            missing_name("the module git is not in the basic subset"),
+            None
+        );
     }
 
     #[test]

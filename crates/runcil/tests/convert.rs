@@ -19301,6 +19301,210 @@ fn converted_inventory(name: &str, text: &str) -> (i32, String, String) {
     (status, output, report)
 }
 
+#[cfg(unix)]
+#[test]
+fn inventory_login_keeps_the_selected_hosts_value() {
+    let play = r#"- hosts: web
+  gather_facts: false
+  roles: [profile]
+  tasks:
+    - debug: {msg: "{{ ansible_ssh_user | default('unset') }}"}
+    - debug: {msg: "{{ ansible_user }}"}
+      when: ansible_user is defined
+"#;
+    let task = r#"- copy:
+    dest: "/home/{{ ansible_user }}/.profile"
+    content: profile
+  become: true
+"#;
+    let hosts = r#"web:
+  vars: {ansible_user: deploy}
+  hosts:
+    first:
+    second: {ansible_user: builder}
+    third: {ansible_ssh_user: deploy}
+"#;
+    let dir = layout(
+        "login-host",
+        &[
+            ("site.yml", play),
+            ("roles/profile/tasks/main.yml", task),
+            ("hosts.yml", hosts),
+        ],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let out = dir.join("out");
+    let inv = fs::read_to_string(out.join("hosts.yaml")).unwrap();
+    assert!(
+        inv.contains("first: {user: deploy")
+            && inv.contains("second: {user: builder")
+            && inv.contains("third: {user: deploy"),
+        "{inv}"
+    );
+    let source = fs::read_to_string(out.join("site.rcl")).unwrap();
+    assert!(
+        source.contains(".user ?? \"unset\"") && source.contains(".user is present"),
+        "{source}"
+    );
+    let role = fs::read_to_string(out.join("roles/profile/profile.rcl")).unwrap();
+    assert!(
+        role.contains(".user is missing") && role.contains("/home/") && role.contains("/.profile"),
+        "{role}"
+    );
+    for code in [&source, &role] {
+        assert!(
+            !code.contains("param ansible_") && !code.contains("localUser"),
+            "{code}"
+        );
+    }
+    for (root, path) in [(&dir, "site.yml"), (&out, "site.rcl")] {
+        let (code, log) = runcil(root, &["check", "--os", "linux", path]);
+        assert_eq!(code, 0, "{path}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_login_rejects_conflicting_effective_aliases_before_export() {
+    let hosts = "web:\n  vars: {ansible_ssh_user: old_login}\n  hosts: {server: {}}\n";
+    for (slot, files) in [
+        (
+            "ini",
+            vec![(
+                "hosts",
+                "[web]\nserver ansible_ssh_user=old_login ansible_user=new_login\n",
+            )],
+        ),
+        (
+            "group",
+            vec![
+                ("hosts", hosts),
+                ("host_vars/server.yml", "ansible_user: new_login\n"),
+            ],
+        ),
+        (
+            "local",
+            vec![
+                ("hosts", hosts),
+                (
+                    "host_vars/server.yml",
+                    "ansible_connection: local\nansible_user: new_login\n",
+                ),
+            ],
+        ),
+    ] {
+        let dir = layout(&format!("login-conflict-{slot}"), &files);
+        let (code, log) = runcil(&dir, &["convert", "hosts", "-o", "out"]);
+        assert_ne!(code, 0, "{slot}: {log}");
+        assert!(
+            log.contains("ansible_user")
+                && log.contains("ansible_ssh_user")
+                && log.contains("server"),
+            "{slot}: {log}"
+        );
+        assert!(
+            !log.contains("old_login") && !log.contains("new_login"),
+            "{log}"
+        );
+        assert!(
+            !dir.join("out/hosts.yaml").exists() && !dir.join("out/hosts.args.yaml").exists(),
+            "{slot}: {log}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_login_rejects_unusable_values_without_printing_them() {
+    for (i, value) in [
+        "null",
+        "true",
+        "''",
+        "'  '",
+        "[bad_login]",
+        "'{{ bad_login }}'",
+        "'ENC[AES256_GCM,data:bad_login]'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hosts = format!("all:\n  hosts:\n    server:\n      ansible_user: {value}\n");
+        let dir = layout(&format!("login-invalid-{i}"), &[("hosts.yml", &hosts)]);
+        let (code, log) = runcil(&dir, &["convert", "hosts.yml", "-o", "out"]);
+        assert_ne!(code, 0, "{value}: {log}");
+        assert!(
+            log.contains("ansible_user") && !log.contains("bad_login"),
+            "{log}"
+        );
+        assert!(!dir.join("out/hosts.yaml").exists(), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_login_compares_the_winning_values_and_keeps_a_common_default() {
+    let hosts = r#"web:
+  vars: {ansible_user: deploy, ansible_ssh_user: deploy}
+  hosts:
+    first: {ansible_user: old_login}
+    second:
+"#;
+    let dir = layout(
+        "login-common",
+        &[
+            ("hosts.yml", hosts),
+            ("host_vars/first.yml", "ansible_user: deploy\n"),
+        ],
+    );
+    let (code, log) = runcil(&dir, &["convert", "hosts.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let inv = fs::read_to_string(dir.join("out/hosts.yaml")).unwrap();
+    assert!(
+        inv.contains("defaults:")
+            && inv.matches("user: deploy").count() == 1
+            && !inv.contains("old_login"),
+        "{inv}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_login_supplies_only_a_declared_local_user() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: \"{{ ansible_user | default('unset') }}\"}\n";
+    for (i, (field, login)) in [
+        ("", None),
+        ("\n      ansible_ssh_user: app", Some("app")),
+        ("\n      ansible_user: builder", Some("builder")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hosts =
+            format!("all:\n  hosts:\n    localbox:\n      ansible_connection: local{field}\n");
+        let dir = layout(
+            &format!("login-local-{i}"),
+            &[("hosts.yml", &hosts), ("site.yml", play)],
+        );
+        let (code, log) = runcil(&dir, &["convert", "hosts.yml", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{log}");
+        let args = fs::read_to_string(dir.join("out/hosts.args.yaml")).unwrap();
+        assert!(
+            args.contains("localbox") && !args.contains("ansible_"),
+            "{args}"
+        );
+        assert_eq!(args.contains("user:"), login.is_some(), "{args}");
+        if let Some(value) = login {
+            assert!(args.contains(value), "{args}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[test]
 fn inventory_references_use_each_hosts_final_values() {
     let (status, output, report) = converted_inventory(

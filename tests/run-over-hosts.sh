@@ -203,7 +203,7 @@ cat >"$work/ansible/site.yml" <<'EOF'
       register: login
       changed_when: false
     - copy:
-        content: "{{ login.stdout }} {{ rack }}\n"
+        content: "{{ login.stdout }} {{ ansible_user }} {{ rack }}\n"
         dest: /etc/runcil-login
       become: true
 EOF
@@ -251,9 +251,16 @@ content web1 'from the group'
 content web2 'from the group'
 for host in 'web1 a1' 'web2 b2'; do
     got=$($docker exec "$prefix-${host% *}" cat /etc/runcil-login)
-    [ "$got" = "rcl ${host#* }" ] || fail "the task without become gives '$got'"
+    [ "$got" = "rcl rcl ${host#* }" ] || fail "the login and the inventory give '$got'"
 done
 if grep -q web3 "$work/err"; then fail "web3 is not excluded"; fi
+
+case="--user changes the SSH login and keeps the inventory value"
+servers 'rack=b2 ansible_user=deploy'
+play 0 --limit web2 --user rcl
+got=$($docker exec "$prefix-web2" cat /etc/runcil-login)
+[ "$got" = "rcl deploy b2" ] || fail "the two logins give '$got'"
+servers rack=b2
 
 case="--limit selects from the hosts of the play"
 echo 'text: again' >"$work/ansible/group_vars/web.yml"

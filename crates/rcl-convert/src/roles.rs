@@ -7,7 +7,7 @@ mod imported;
 pub(crate) mod precedence;
 mod shared;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -31,6 +31,8 @@ use crate::{Conversion, Error, Line, Origin};
 #[derive(Default)]
 pub struct Project {
     shared: RefCell<Shared>,
+    /// Only a play that reads the inventory login can take it as local data.
+    pub(crate) reads_login: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
     pub(crate) names: RefCell<crate::published::Exchange>,
 }
