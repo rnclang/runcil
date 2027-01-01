@@ -13254,6 +13254,13 @@ fn apt_permissions_and_selections_remain_separate() {
 fn an_unsupported_schedule_stops_the_play_before_tagged_work() {
     for (key, value, reason) in [
         ("strategy", "free", "advance to the next task"),
+        ("strategy", "linear", "advance to the next task"),
+        (
+            "strategy",
+            "ansible.builtin.linear",
+            "advance to the next task",
+        ),
+        ("strategy", "'{{ selection }}'", "advance to the next task"),
         ("serial", "2", "finish each batch"),
         ("order", "shuffle", "order of the selected hosts"),
         ("any_errors_fatal", "true", "failures stop the batch"),

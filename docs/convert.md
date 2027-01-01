@@ -139,6 +139,13 @@ step before the first task, including any pre-tasks. This step carries
 skipping `always` also skips this stop. Review every reported gap before
 running an export.
 
+The stop also applies to an explicit `strategy: linear` or
+`strategy: ansible.builtin.linear`. This is Ansible's default, but an
+ordinary run over a Runcil inventory can advance one host to the next
+task while another host is still on the previous task. Remove the
+strategy line only after checking that the hosts can advance independently.
+If the next task needs a result from every host, keep those stages separate.
+
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
 A variable in a role's `vars` can read a result registered by a task in the
