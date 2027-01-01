@@ -13229,6 +13229,49 @@ fn parent_role_paths_stay_in_the_selected_project() {
 }
 
 #[test]
+fn the_role_directory_hint_must_add_a_place_to_the_search() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-hint-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for parent in ["roles/top", "plays/roles/local"] {
+        let home = dir.join(parent);
+        fs::create_dir_all(home.join("tasks")).unwrap();
+        fs::create_dir(home.join("meta")).unwrap();
+        fs::write(home.join("tasks/main.yml"), "- debug: {msg: ok}\n").unwrap();
+        fs::write(home.join("meta/main.yml"), "dependencies: [web]\n").unwrap();
+    }
+    for (i, (file, role, suggest)) in [
+        ("site.yml", "web", false),
+        ("roles/site.yml", "web", false),
+        ("roles/nested/site.yml", "web", true),
+        ("plays/site.yml", "web", true),
+        ("plays/dependency.yml", "../roles/top", false),
+        ("plays/local.yml", "local", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("- hosts: localhost\n  gather_facts: false\n  roles: [{role}]\n"),
+        )
+        .unwrap();
+        let check = ["check", "--os", "linux", "--project-root", ".", file];
+        let out = format!("out-{i}");
+        let convert = ["convert", "-o", &out, "--project-root", ".", file];
+        for (command, want) in [(check, 3), (convert, 1)] {
+            let (code, log) = runcil(&dir, &command);
+            assert_eq!(code, want, "{file}: {log}");
+            assert!(log.contains("role web"), "{file}: {log}");
+            assert_eq!(log.contains("--role-dir roles"), suggest, "{file}: {log}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn nested_playbooks_find_roles_in_the_selected_project_only() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nested-roles-{}", std::process::id()));

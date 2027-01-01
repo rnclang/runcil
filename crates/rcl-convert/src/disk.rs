@@ -521,15 +521,21 @@ pub(crate) fn named_role(candidate: &Path, explicit: bool) -> io::Result<Option<
 }
 
 /// Whether `--role-dir roles` can add a location to this playbook's search.
-/// The hint needs no probe of the directory or any of its roles.
-pub(crate) fn can_add_project_roles(book: &Path) -> bool {
+/// The playbook directory and, for dependencies, a role's own directory
+/// of siblings may already be the project directory for roles.
+pub(crate) fn can_add_project_roles(book: &Path, beside: &[PathBuf]) -> bool {
     let Ok(dir) = canonicalize(book) else {
         return false;
     };
     ROOT.with_borrow(|root| {
         root.as_ref().is_some_and(|root| {
             let top = root.dir.join("roles");
-            dir != root.dir && !root.roles.dirs.iter().any(|d| root.dir.join(d) == top)
+            dir != root.dir
+                && dir != top
+                && !root.roles.dirs.iter().any(|d| root.dir.join(d) == top)
+                && !beside
+                    .iter()
+                    .any(|d| canonicalize(d).is_ok_and(|p| p == top))
         })
     })
 }

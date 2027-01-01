@@ -1357,15 +1357,18 @@ pub(crate) fn find_role(
         Some(dir) => vec![dir],
         None => searched(dirs).to_vec(),
     };
-    let around = around.into_iter();
     let first = match book {
         Some(dir) => Some(dir.join("roles")),
         // A role on its own stands in the directory for roles.
-        None => around.clone().next(),
+        None => around.first().cloned(),
     };
-    let beside = (needed || book.is_none()).then_some(around);
+    let beside = if needed || book.is_none() {
+        &around[..]
+    } else {
+        &[]
+    };
     let searched = (first.into_iter().chain(configured))
-        .chain(beside.into_iter().flatten())
+        .chain(beside.iter().cloned())
         .chain(book.map(Path::to_owned))
         .chain(disk::project_roles().filter(|_| book.is_none() && plain && !explicit));
     let found = searched
@@ -1382,7 +1385,7 @@ pub(crate) fn find_role(
         .transpose()
         .map_err(|error| format!("the role {name}: {error}"))?;
     let found = found.ok_or_else(|| {
-        if plain && book.is_some_and(disk::can_add_project_roles) {
+        if plain && book.is_some_and(|book| disk::can_add_project_roles(book, beside)) {
             format!("the role {name} is missing from the playbook's search path: if it is in the project's top-level roles/ directory, use --role-dir roles")
         } else if explicit {
             format!("the role {name} is missing from the role search directories: add its directory with --role-dir")
