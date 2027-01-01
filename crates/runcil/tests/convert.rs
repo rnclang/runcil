@@ -3320,10 +3320,11 @@ other: "{{ {} | combine({true: 'a'}) }}"
         status: 1,
         has: &[
             "a.yml:3: note: Ansible makes the home directory of a system account",
+            "a.yml:6: note: these account operations use shadow on Alpine",
             "a.yml:10: not converted: create_home: no",
             "groups: []",
         ],
-        lacks: &["a.yml:6: note"],
+        lacks: &["a.yml:6: note: Ansible makes the home directory"],
     },
     Row {
         name: "the environment of a block",
@@ -8829,7 +8830,7 @@ other: "{{ {} | combine({true: 'a'}) }}"
         has: &[
             "param r_user: string? = null\n",
             "r_user_3: r_user ?? r_user_2\n",
-            "user r_user_3\n",
+            "ensureAccount r_user_3\n",
             "site.yml:5: not converted: r_user is given to r and also set by a task",
             "owner: s_user\n",
             "s:\n    s_user: \"www\"\n",
@@ -11546,6 +11547,95 @@ fn a_parameter_has_no_option_of_the_tool() {
 }
 
 #[test]
+fn a_plain_account_uses_the_targets_tools() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  become: yes
+  tasks:
+    - ansible.builtin.user:
+        name: "{{ item }}"
+      loop: [alice, bob]
+    - user: {name: carol, state: present, system: false, create_home: true}
+      register: edit
+    - debug: {msg: created}
+      when: edit.changed
+    - user: {name: dan, uid: 1500}
+    - user: {name: eve, state: absent}
+    - group: {name: devs}
+"#;
+    let (dir, status, scenario, report) = convert_text("account-tools", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(
+        scenario
+            .matches("import \"./generated/account.rcl\"")
+            .count(),
+        1,
+        "{scenario}"
+    );
+    for expected in [
+        "sudo.ensureAccount item:",
+        "each: item in",
+        "sudo.ensureAccount \"carol\" as edit",
+        "when: edit.changed",
+        "sudo.user \"dan\":",
+        "uid: 1500",
+        "sudo.user \"eve\":",
+        "state: \"absent\"",
+        "sudo.user.group \"devs\"",
+    ] {
+        assert!(scenario.contains(expected), "{expected}\n{scenario}");
+    }
+    assert_eq!(report.matches("BusyBox may change").count(), 2, "{report}");
+    assert_eq!(
+        report.matches("use shadow on Alpine").count(),
+        3,
+        "{report}"
+    );
+    for args in [
+        &["check", "--os", "linux", "a.yml"][..],
+        &["check", "--os", "linux", "out/a.rcl"],
+        &["fmt", "--check", "out/generated/account.rcl"],
+    ] {
+        let (code, log) = runcil(&dir, args);
+        assert_eq!(code, 0, "{args:?}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn account_imports_preserve_loop_names_and_reject_unknown_options() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - user: {name: "{{ ensureAccount }}"}
+      loop: [alice, bob]
+      loop_control: {loop_var: ensureAccount}
+"#;
+    let (dir, status, scenario, report) = convert_text("account-name", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert!(
+        scenario.contains("ensureAccount_2 ensureAccount:"),
+        "{scenario}"
+    );
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+
+    for (i, option) in ["create_home: false", "unhandled: true"].iter().enumerate() {
+        let play = format!("- hosts: all\n  tasks:\n    - user: {{name: worker, {option}}}\n");
+        let (dir, status, scenario, report) = convert_text(&format!("account-stop-{i}"), &play);
+        assert_ne!(status, 0, "{report}\n{scenario}");
+        assert!(
+            report.contains(option.split_once(':').unwrap().0),
+            "{report}"
+        );
+        assert!(!scenario.contains("ensureAccount"), "{scenario}");
+        assert!(!dir.join("out/generated/account.rcl").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn user_descriptions_distinguish_omission_from_an_empty_string() {
     for (i, (options, expected)) in [
         (
@@ -11595,10 +11685,11 @@ fn user_descriptions_distinguish_omission_from_an_empty_string() {
         if let Some(text) = expected {
             assert_eq!(code, 0, "{options}: {report}");
             assert_eq!(direct, 0, "{options}: {output}");
-            assert!(scenario.contains("user \"worker\""), "{scenario}");
             if text.is_empty() {
+                assert!(scenario.contains("ensureAccount \"worker\""), "{scenario}");
                 assert!(!scenario.contains("description:"), "{scenario}");
             } else {
+                assert!(scenario.contains("user \"worker\""), "{scenario}");
                 assert!(scenario.contains(text), "{scenario}");
             }
             let (generated, output) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
@@ -11608,6 +11699,7 @@ fn user_descriptions_distinguish_omission_from_an_empty_string() {
             assert_eq!(direct, 3, "{options}: {output}");
             assert!(report.contains("not converted:"), "{report}");
             assert!(!scenario.contains("user \"worker\""), "{scenario}");
+            assert!(!scenario.contains("ensureAccount"), "{scenario}");
         }
         fs::remove_dir_all(dir).expect("remove the test project");
     }

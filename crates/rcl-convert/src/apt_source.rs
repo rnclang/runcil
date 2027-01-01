@@ -1,7 +1,5 @@
 //! Translate a single source line into a private file-editing module. The
 //! public apt.repository operation owns an entire deb822 file.
-use std::path::PathBuf;
-
 use crate::args::{Arg, Args};
 use crate::jinja::{self, Piece};
 use crate::modules::{Op, found, opt_bool, words_of};
@@ -135,26 +133,6 @@ fn fits(field: &Arg, t: &Typed, open: &Open, valid: &dyn Fn(&str) -> bool) -> bo
     !refused
 }
 
-// Use the same name for repeated imports in a play. Exports of different
-// roles each get their own relative import.
-fn editor(p: &mut Play<'_>) -> Result<String, Reason> {
-    let path = "./generated/apt-source.rcl";
-    if let Some((_, name)) = p.st.file.imports.iter().find(|(file, _)| file == path) {
-        return Ok(name.clone());
-    }
-    let out = PathBuf::from(&path[2..]);
-    if !p.project.claim(&p.out.join(&out), EDITOR, None) {
-        return Err("another task already uses generated/apt-source.rcl".into());
-    }
-    let mut name = p.free_ident("listedSource");
-    while p.st.loops.contains(&name) {
-        name = p.free_ident("listedSource");
-    }
-    p.st.embedded.push((out, EDITOR.to_owned()));
-    p.st.file.imports.push((path.to_owned(), name.clone()));
-    Ok(name)
-}
-
 pub(crate) fn repository(
     p: &mut Play<'_>,
     args: &mut Args,
@@ -267,7 +245,7 @@ pub(crate) fn repository(
     } else {
         None
     };
-    let alias = editor(p)?;
+    let alias = p.generated("apt-source.rcl", "listedSource", EDITOR)?;
     let mut step = Step::new(&alias, Some(address.code));
     step.prop("suite", release.code);
     let parts: Vec<_> = parts.into_iter().map(|part| part.code).collect();

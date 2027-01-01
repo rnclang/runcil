@@ -2642,6 +2642,19 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if home == Some(false) && system != "true" {
         return Err("create_home: no is not converted for an account without system: yes".into());
     }
+    if step.props.is_empty() && args.finish().is_ok() {
+        step.head = p.generated(
+            "account.rcl",
+            "ensureAccount",
+            include_bytes!("account.rcl"),
+        )?;
+        p.note(
+            line,
+            "on Alpine, BusyBox may change an existing home: the step stops for a preexisting path without an account or a missing home of an existing account".into(),
+        );
+    } else {
+        account_note(p, line);
+    }
     if home != Some(false) && system != "false" && step.get("state").is_none() {
         p.note(
             line,
@@ -2650,6 +2663,13 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         );
     }
     Ok(vec![Op::host(step)])
+}
+
+fn account_note(p: &mut Play<'_>, line: usize) {
+    p.note(
+        line,
+        "these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox".into(),
+    );
 }
 
 fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
@@ -2662,6 +2682,7 @@ fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     optional_bool(p, args, &["system"], "system", &mut step, line)?;
     let words = [("present", "present"), ("absent", "absent")];
     state(p, args, "present", &words, &mut step, line)?;
+    account_note(p, line);
     Ok(vec![Op::host(step)])
 }
 

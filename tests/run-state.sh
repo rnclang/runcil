@@ -64,6 +64,9 @@ trap cleanup EXIT
 for name in package upgrade users service machine postgres mysql; do
     "$runcil" build --target "$target" -o "$work/$name" "$sources/$name.rcl"
 done
+"$runcil" build --target "$target" -o "$work/account-direct" "$sources/account.yml"
+"$runcil" convert "$sources/account.yml" -o "$work/export"
+"$runcil" build --target "$target" -o "$work/account-converted" "$work/export/account.rcl"
 
 # The functions below run in a subshell for each system, with these set:
 # box, the container, or nothing for this machine; programs, the directory of
@@ -262,6 +265,60 @@ JSON
     want "a user and its groups" "$(step users)" "$expected"
 }
 
+# Run only in the disposable containers that have the account tools.
+converted_accounts() {
+    local backend reference name home mode message program option
+    if [ "$tool" = apk ]; then
+        inside /bin/busybox adduser -D rcl-reference
+        inside mkdir -m 0711 /home/rcl-taken
+        inside ln -s /home/missing /home/rcl-link
+        inside /bin/busybox adduser -D -H rcl-missing
+    else
+        inside useradd --create-home rcl-reference
+    fi
+    reference=$(inside stat -c %a /home/rcl-reference)
+    for backend in direct converted; do
+        name=rcl-$backend
+        home=/home/$name
+        program=$programs/account-$backend
+        $docker cp --quiet "$work/account-$backend" "$box:$program"
+        inside "$program" --no-history --login "$name" --dry-run >"$dir/out" 2>&1
+        grep -Fxq 'Created account' "$dir/out" || fail "creation was not predicted"
+        inside getent passwd "$name" >/dev/null && fail "the preview created $name"
+        inside test ! -e "$home" || fail "the preview made $home"
+
+        inside "$program" --no-history --login "$name" >"$dir/out" 2>&1
+        grep -Fxq 'Created account' "$dir/out" || fail "creation was not reported"
+        mode=$(inside stat -c '%a %U %G' "$home")
+        want "the new home of $name" "$mode" "$reference $name $name"
+        inside chmod 0710 "$home"
+        inside "$program" --no-history --login "$name" >"$dir/out" 2>&1
+        grep -Fq '0 changed,' "$dir/out" || fail "$name changed again"
+        grep -Fxq 'Created account' "$dir/out" && fail "the repeat reported creation"
+        want "the existing home of $name" "$(inside stat -c %a "$home")" 710
+
+        [ "$tool" = apk ] || continue
+        for name in rcl-taken rcl-link rcl-missing '../outside' '-help'; do
+            case $name in
+                rcl-taken | rcl-link) message="already exists" ;;
+                rcl-missing) message="home is missing" ;;
+                *) message="ordinary Alpine login name" ;;
+            esac
+            for option in --dry-run ''; do
+                if inside "$program" --no-history "--login=$name" $option >"$dir/out" 2>&1; then
+                    fail "expected a refusal for $name"
+                fi
+                grep -Fq "$message" "$dir/out" || fail "missing diagnostic for $name"
+            done
+        done
+        inside getent passwd rcl-taken >/dev/null && fail "took over a directory"
+        inside getent passwd rcl-link >/dev/null && fail "took over a link"
+        inside test -L /home/rcl-link || fail "replaced a link"
+        inside test ! -e /home/rcl-missing || fail "recreated a missing home"
+        want "untouched directory" "$(inside stat -c '%a %u %g' /home/rcl-taken)" '711 0 0'
+    done
+}
+
 # What service.rcl gives, and what its service writes.
 service_output='{"actions":[["enable","start"],[],["disable","stop"],[],["stop"]],"changed":[true,false,true,true,true,false,true,true]}'
 service_log="start stop start reload stop start stop"
@@ -351,6 +408,9 @@ system() {
         amazonlinux:2) repositories amzn2-core-debuginfo tree-debuginfo ;;
     esac
     users "$shadow"
+    case $image in
+        alpine:* | debian:13) converted_accounts ;;
+    esac
     if [ "$tool" = apk ]; then
         inside apk add --quiet openrc
         # OpenRC makes these at boot, and a container does not boot.

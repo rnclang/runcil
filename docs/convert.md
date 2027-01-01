@@ -319,7 +319,7 @@ case where the converter first makes a separate task for each file.
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
-| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
+| `user` | `user` or the [account module](#account-creation-on-alpine) | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
@@ -365,10 +365,32 @@ A new file in a directory with a default ACL gets that ACL, as from every
 program that creates a file there. Ansible moves the file there from another
 directory, so it has none.
 
-On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
-Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
-fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
-directory that BusyBox creates has the mode `2755`.
+### Account creation on Alpine
+
+A plain `user` task to ensure an account exists becomes a call to
+`./generated/account.rcl`. The module travels with the export. An explicit
+`state: present`, `system: false` or `create_home: true` has the same effect
+as leaving it out. The module checks the system in the session of the task.
+Outside Alpine it calls the native `user` operation.
+
+On Alpine the module checks `getent passwd` and calls
+`/bin/busybox adduser -D` only for a new account whose home path
+`/home/NAME` does not exist. BusyBox creates both the group entry and
+the home directory with the target's defaults (for example, mode `02755`).
+The name must start with an ASCII letter or underscore, followed by ASCII
+letters, digits, underscores, dots or hyphens and an optional final `$`.
+
+Review the conversion note before running the result. BusyBox can take
+ownership of an existing directory and change its mode. If an account is
+missing but its home path exists, even as a dangling link, the module stops
+before calling BusyBox. It also stops if an existing account needs a missing
+home created. The placeholders `/nonexistent`, `/dev/null` and `/var/empty`
+are exempt. No operation changes the mode of an existing account's home.
+Keep the parent directory under administrative control during creation.
+
+Other `user` tasks and `group` tasks use the native operations, which use
+shadow on Alpine. The converter notes that account fields and home permissions
+can differ from the BusyBox result. Check those tasks before using the export.
 
 ### APT source entries with a keyring
 
