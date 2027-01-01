@@ -1,0 +1,1 @@
+- shell: 'echo "{{ role_name }}|{{ ansible_role_name }}" >> "{{ out }}/calls"'

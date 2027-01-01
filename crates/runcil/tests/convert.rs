@@ -19285,6 +19285,117 @@ fn a_call_takes_an_earlier_module_only_for_the_same_values() {
 }
 
 #[test]
+fn each_declared_role_name_keeps_its_own_calls_and_values() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("declared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put("roles/x/meta/main.yml", "dependencies: [u]\n");
+    put("roles/x/tasks/main.yml", "- debug: {msg: owner}\n");
+    put(
+        "roles/u/tasks/main.yml",
+        "- debug: {msg: 'read {{ role_name }} {{ ansible_role_name }}'}\n",
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("u", dir.join("roles/link")).unwrap();
+    for (calls, expected) in [
+        ("x, ../roles/u", &["u", "../roles/u"][..]),
+        ("../roles/u, x", &["../roles/u", "u"]),
+        (
+            "u, ./u, u, {role: u}, roles/u, u/",
+            &["u", "./u", "roles/u", "u/"],
+        ),
+        ("../roles/u, ../roles/u", &["../roles/u"]),
+        #[cfg(unix)]
+        ("u, link, link", &["u", "link"]),
+    ] {
+        put(
+            "site.yml",
+            &format!("- hosts: localhost\n  gather_facts: false\n  roles: [{calls}]\n"),
+        );
+        let (code, log) = runcil(
+            &dir,
+            &["check", "--project-root", ".", "--os", "linux", "site.yml"],
+        );
+        assert_eq!(code, 0, "{calls}: {log}");
+        let (code, log) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        );
+        assert_eq!(code, 0, "{calls}: {log}");
+        let files = tree(&dir.join("out"));
+        let text = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".rcl"))
+            .map(|(_, bytes)| std::str::from_utf8(bytes).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for name in expected {
+            let message = format!("message \"read {name} {name}\"");
+            assert!(text.contains(&message), "{calls}: {text}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+        assert_eq!(code, 0, "{calls}: {log}");
+        fs::remove_dir_all(dir.join("out")).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_role_argument_cannot_replace_the_declared_role_name() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-magic-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/u");
+    fs::create_dir_all(role.join("tasks")).unwrap();
+    for name in ["u", "other"] {
+        fs::create_dir_all(role.join("files").join(name)).unwrap();
+        fs::write(role.join("files").join(name).join("f"), name).unwrap();
+    }
+    for (call, name, task) in [
+        (
+            "{role: u, vars: {role_name: other}}",
+            "role_name",
+            "copy: {src: '{{ role_name }}/f', dest: /srv/f}",
+        ),
+        (
+            "{role: u, role_name: other}",
+            "role_name",
+            "debug: {msg: '{{ role_name }}'}",
+        ),
+        (
+            "{role: u, vars: {ansible_role_name: other}}",
+            "ansible_role_name",
+            "debug: {msg: '{{ ansible_role_name }}'}",
+        ),
+    ] {
+        fs::write(
+            dir.join("site.yml"),
+            format!("- hosts: localhost\n  gather_facts: false\n  roles: [{call}]\n"),
+        )
+        .unwrap();
+        fs::write(role.join("tasks/main.yml"), format!("- {task}\n")).unwrap();
+        for (command, code) in [
+            (&["convert", "site.yml", "-o", "out"][..], 1),
+            (&["check", "--os", "linux", "site.yml"], 3),
+        ] {
+            let (got, log) = runcil(&dir, command);
+            assert_eq!(got, code, "{call}: {log}");
+            assert!(
+                log.contains(&format!("Ansible supplies {name}")),
+                "{call}: {log}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir.join("out"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn roles_with_one_name_keep_their_files_apart() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("same-names-{}", std::process::id()));

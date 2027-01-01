@@ -210,7 +210,7 @@ pub struct State {
     /// Type requirements of nested modules for names this file does not set.
     pub(crate) inherited_type_checks: Vec<(String, &'static str)>,
     /// The roles that the file invokes, with their variables.
-    pub(crate) ran: Vec<(PathBuf, String)>,
+    pub(crate) ran: Vec<crate::roles::RoleInvocation>,
     /// The module that the last call of each role and each file of tasks took,
     /// also inside of the modules.
     pub(crate) took: HashMap<PathBuf, Rc<crate::roles::Module>>,

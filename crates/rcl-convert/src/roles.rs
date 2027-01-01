@@ -769,6 +769,15 @@ pub struct Take {
     pub doc: Vec<String>,
 }
 
+/// A role declaration that Ansible can skip on a later call. A path and
+/// a short name can refer to the same directory and still run separately.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RoleInvocation {
+    dir: PathBuf,
+    name: String,
+    arguments: String,
+}
+
 /// A module that the converter wrote.
 pub struct Module {
     sources: Option<SourceScope>,
@@ -806,8 +815,8 @@ pub struct Module {
     pub role: bool,
     /// The names of its handlers, each with the text of the handler.
     pub handlers: Vec<(String, String)>,
-    /// The roles that it runs, itself included, each with its variables.
-    pub ran: Vec<(PathBuf, String)>,
+    /// The roles that it runs, itself included.
+    pub(crate) ran: Vec<RoleInvocation>,
     /// The role or the file that it comes from.
     key: PathBuf,
     /// The directory of the role or of the playbook.
@@ -1462,16 +1471,19 @@ pub(crate) fn name_in_collection(called: &str, dir: &Path) -> Option<(String, St
 
 impl Play<'_> {
     /// `role_name`, or `ansible_role_name` if `full`, in the role of this file.
-    pub(crate) fn role_name(&self, full: bool) -> String {
-        let role = self.outer.sources.role.as_ref();
-        let role = role.and_then(|(called, dir)| name_in_collection(called, dir));
-        if let Some((collection, name)) = role {
-            return match full {
-                true => format!("{collection}.{name}"),
-                false => name,
-            };
+    pub(crate) fn role_name(&mut self, full: bool) -> String {
+        // A module that embeds this value belongs to the calling name.
+        self.scoped_source = true;
+        let Some((called, dir)) = &self.outer.sources.role else {
+            return name_of(self.project, &self.dir, full);
+        };
+        match name_in_collection(called, dir) {
+            Some((collection, name)) if full => format!("{collection}.{name}"),
+            Some((_, name)) => name,
+            // A short name can also live in a project with a galaxy.yml.
+            None if full && !called.contains('/') => name_of(self.project, dir, true),
+            None => called.clone(),
         }
-        name_of(self.project, &self.dir, full)
     }
 
     /// An error if a module of the collection around this file has the short
@@ -2919,8 +2931,8 @@ impl Play<'_> {
                 Ok(items) => {
                     if plain
                         && !items.is_empty()
-                        && let Some((path, _)) = self.st.ran.last()
-                        && let Some(module) = self.st.took.get(path)
+                        && let Some(call) = self.st.ran.last()
+                        && let Some(module) = self.st.took.get(&call.dir)
                     {
                         previous = Rc::clone(&module.offers);
                     }
@@ -3001,12 +3013,11 @@ impl Play<'_> {
         };
         let when = self.include_keywords(node, &mut inh)?;
         let role = self.role_dir(&name, dependency)?;
-        let mut shape = shape(node);
-        // Ansible tells the roles of a collection apart by their names.
-        if let Some((_, name)) = name_in_collection(&name, &role) {
-            shape = format!("{name}:{shape}");
-        }
-        let given = (key(&role), shape);
+        let given = RoleInvocation {
+            dir: key(&role),
+            name: name_in_collection(&name, &role).map_or_else(|| name.clone(), |(_, short)| short),
+            arguments: shape(node),
+        };
         if self.st.ran.contains(&given) && !duplicates(self.project, &role) {
             self.note(
                 node.line,
@@ -3140,6 +3151,14 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
+        if let Some(arg) = names
+            .iter()
+            .find(|n| matches!(n.as_str(), "role_name" | "ansible_role_name"))
+        {
+            return Err(format!(
+                "Ansible supplies {arg} for the role {name} and ignores this argument: use another variable name"
+            ));
+        }
         if !inh.env.is_empty() {
             return Err(format!(
                 "the environment does not reach the steps of the module {name}: write it into the role"
@@ -3241,7 +3260,7 @@ impl Play<'_> {
                 ),
             );
         }
-        self.first_runs(module.ran.iter().map(|(dir, _)| dir), module, earlier);
+        self.first_runs(module.ran.iter().map(|r| &r.dir), module, earlier);
         for role in &module.ran {
             if !self.st.ran.contains(role) {
                 self.st.ran.push(role.clone());
@@ -3255,7 +3274,7 @@ impl Play<'_> {
     fn again<'m>(&'m self, module: &'m Module, looped: bool) -> impl Iterator<Item = &'m PathBuf> {
         let ran = module.ran.iter();
         let ran = ran.filter(move |r| looped || self.st.ran.contains(r));
-        ran.map(|(dir, _)| dir)
+        ran.map(|r| &r.dir)
             .filter(|dir| !duplicates(self.project, dir))
     }
 
