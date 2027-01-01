@@ -832,7 +832,7 @@ impl<'a> Checker<'a> {
         };
         let mut policies = Vec::new();
         for fields in policy_fields {
-            // A module invocation has only `timeout` and `allowFail`
+            // A module invocation has neither `changedWhen` nor `failedWhen`
             // (language.md, section 13.12).
             // An operation of the prelude takes the policies of an
             // operation (language.md, section 13.16).
@@ -1019,6 +1019,7 @@ impl<'a> Checker<'a> {
             each,
             concurrency: limits.concurrency,
             max_failures: limits.max_failures,
+            shared_limit: limits.shared,
             guard,
             title,
             policies,

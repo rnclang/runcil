@@ -140,8 +140,9 @@ jobs:
           # one under Rosetta.
           - os: ubuntu-latest
             host: x86_64-unknown-linux-gnu
-            # A cold pack build can take seven minutes before the offline tests.
-            timeout: 50
+            # The packs of a new runtime are not in the cache. Their build takes
+            # eight minutes, and the rest of the job more than forty.
+            timeout: 70
             targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu
             build: linux/amd64 linux/arm64
             run: linux/amd64 linux/arm64
@@ -156,7 +157,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: f2e598a0b0d561ffd3c0bdbc4ca26c2e75b4e0ef
+      RUNTIME_REVISION: 61f1050986a7a95934cc8a40049bc69643710995
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}

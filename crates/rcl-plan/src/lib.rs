@@ -543,6 +543,7 @@ fn step_exprs<'a>(step: &'a mut Step, out: &mut Vec<&'a mut Expr>) {
             out.extend(op.each.as_mut().map(|e| &mut e.source));
             out.extend(op.concurrency.as_mut().map(|l| &mut l.value));
             out.extend(op.max_failures.as_mut().map(|l| &mut l.value));
+            out.extend(op.shared_limit.as_mut().map(|l| &mut l.value));
             out.extend(op.guard.as_mut());
             out.extend(op.title.as_mut());
             out.extend(op.policies.iter_mut().map(|p| &mut p.value));
@@ -555,6 +556,7 @@ fn step_exprs<'a>(step: &'a mut Step, out: &mut Vec<&'a mut Expr>) {
             out.extend(group.each.as_mut().map(|e| &mut e.source));
             out.extend(group.concurrency.as_mut().map(|l| &mut l.value));
             out.extend(group.max_failures.as_mut().map(|l| &mut l.value));
+            out.extend(group.shared_limit.as_mut().map(|l| &mut l.value));
             out.extend(group.guard.as_mut());
             out.push(&mut group.title);
             out.extend(group.policies.iter_mut().map(|p| &mut p.value));
@@ -639,7 +641,7 @@ pub struct Notify {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     /// `timeout`, `attempts`, `delay`, `allowFail`, `changedWhen` or
-    /// `failedWhen`. A group has only `timeout` and `allowFail`.
+    /// `failedWhen`. A group has neither of the last two.
     pub name: String,
     /// The first character of the value. A value outside the limits of the
     /// policy fails here with `RCL4005`.
@@ -650,8 +652,8 @@ pub struct Policy {
     pub value: Expr,
 }
 
-/// `concurrency` or `maxFailures` of a repeated step or of a group: an
-/// `int` of at least 1.
+/// `concurrency`, `maxFailures` or `sharedLimit` of a step: an `int` of at
+/// least 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limit {
@@ -791,12 +793,16 @@ pub struct Group {
     /// or step of the batch starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<Limit>,
+    /// How many executions of this step run at the same time in the whole
+    /// run (`execution.md`, section 5.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_limit: Option<Limit>,
     /// The guard, of the type `bool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Expr>,
     /// The title, of the type `string`.
     pub title: Expr,
-    /// The policies `timeout` and `allowFail`, in the order of the source.
+    /// The policies, in the order of the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<Policy>,
     /// The target of the group. Without it, the group has the target of the
@@ -1027,6 +1033,10 @@ pub struct Operation {
     /// further iteration starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<Limit>,
+    /// How many executions of this step run at the same time in the whole
+    /// run (`execution.md`, section 5.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_limit: Option<Limit>,
     /// The guard, of the type `bool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Expr>,
@@ -2319,6 +2329,7 @@ impl<'a> Validator<'a> {
                     op.each.is_some(),
                     op.concurrency.as_ref(),
                     op.max_failures.as_ref(),
+                    op.shared_limit.as_ref(),
                     &op.at,
                     scope,
                 )?;
@@ -2388,6 +2399,7 @@ impl<'a> Validator<'a> {
                     true,
                     group.concurrency.as_ref(),
                     group.max_failures.as_ref(),
+                    group.shared_limit.as_ref(),
                     &group.at,
                     scope,
                 )?;
@@ -2507,18 +2519,22 @@ impl<'a> Validator<'a> {
         }
     }
 
-    /// `concurrency` and `maxFailures`, evaluated in the scope around the
+    /// `concurrency`, `maxFailures` and `sharedLimit`, evaluated in the scope around the
     /// step.
     fn limits(
         &self,
         allowed: bool,
         concurrency: Option<&Limit>,
         max_failures: Option<&Limit>,
+        shared: Option<&Limit>,
         at: &Pos,
         scope: &[VarId],
     ) -> Result<(), Error> {
-        for limit in [concurrency, max_failures].into_iter().flatten() {
-            if !allowed || limit.value.ty != Type::Int {
+        if !allowed && (concurrency.is_some() || max_failures.is_some()) {
+            fail!("{at} has an invalid limit");
+        }
+        for limit in [concurrency, max_failures, shared].into_iter().flatten() {
+            if limit.value.ty != Type::Int {
                 fail!("{at} has an invalid limit");
             }
             self.pos(&limit.at)?;
@@ -2529,10 +2545,9 @@ impl<'a> Validator<'a> {
 
     fn policy(&self, policy: &Policy, group: bool, scope: &[VarId]) -> Result<(), Error> {
         let ty = match policy.name.as_str() {
-            "timeout" => Type::Duration,
+            "timeout" | "delay" => Type::Duration,
             "allowFail" => Type::Bool,
-            "attempts" if !group => Type::Int,
-            "delay" if !group => Type::Duration,
+            "attempts" => Type::Int,
             "changedWhen" | "failedWhen" if !group => Type::Bool,
             _ => fail!("{} has the policy {:?}", policy.at, policy.name),
         };

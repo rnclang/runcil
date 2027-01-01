@@ -126,6 +126,7 @@ impl Step {
                 out.extend(op.each.iter().map(|e| &e.source));
                 out.extend(op.concurrency.iter().map(|l| &l.value));
                 out.extend(op.max_failures.iter().map(|l| &l.value));
+                out.extend(op.shared_limit.iter().map(|l| &l.value));
                 out.extend(&op.guard);
                 out.extend(&op.title);
                 out.extend(op.policies.iter().map(|p| &p.value));
@@ -137,6 +138,7 @@ impl Step {
                 out.extend(group.each.iter().map(|e| &e.source));
                 out.extend(group.concurrency.iter().map(|l| &l.value));
                 out.extend(group.max_failures.iter().map(|l| &l.value));
+                out.extend(group.shared_limit.iter().map(|l| &l.value));
                 out.extend(&group.guard);
                 out.push(&group.title);
                 out.extend(group.policies.iter().map(|p| &p.value));

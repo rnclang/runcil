@@ -643,24 +643,30 @@ fn integer(source: &Source, span: Span) -> Option<i64> {
 /// `RCL7011`: `attempts` above 1 without `delay`.
 pub(crate) fn attempts_without_delay(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     tree.walk(&mut |node, scope| {
-        let Node::Invoke(invoke) = node else { return };
-        let Some(Expr::Int(span)) = value(properties(invoke), "policy.attempts") else {
+        // The defaults of a scope are for operations, and not for groups.
+        let (written, step, defaulted) = match node {
+            Node::Invoke(invoke) => (
+                properties(invoke).cloned().collect(),
+                invoke.head[0].span.start,
+                tree.defaulted(invoke, scope, "policy.delay").is_some(),
+            ),
+            Node::Group(group) => (group.properties(), group.header.start, false),
+            _ => return,
+        };
+        let Some(Expr::Int(span)) = value(&written, "policy.attempts") else {
             return;
         };
-        if integer(tree.source, *span).is_none_or(|n| n <= 1)
-            || value(properties(invoke), "policy.delay").is_some()
-        {
+        let once = integer(tree.source, *span).is_none_or(|n| n <= 1);
+        if once || defaulted || value(&written, "policy.delay").is_some() {
             return;
         }
-        if tree.defaulted(invoke, scope, "policy.delay").is_none() {
-            out.push(tree.finding(
-                Code::TriesWithoutDelay,
-                span.start,
-                "attempts is above 1, and the operation has no delay between its tries".into(),
-                Some(invoke.head[0].span.start),
-                Some("policy.attempts"),
-            ));
-        }
+        out.push(tree.finding(
+            Code::TriesWithoutDelay,
+            span.start,
+            "attempts is above 1, and the step has no delay between its tries".into(),
+            Some(step),
+            Some("policy.attempts"),
+        ));
     });
 }
 

@@ -42,7 +42,8 @@ impl Parser<'_> {
                 Property::Sensitive { key, .. } => ("sensitive", *key),
                 Property::Fields { name, .. } => (name.name.as_str(), name.span),
                 Property::Limit { name, value } => {
-                    if !limits_allowed {
+                    // `sharedLimit` counts executions and no iterations.
+                    if !limits_allowed && name.name != "sharedLimit" {
                         self.issue(
                             Code::MissingPart,
                             value.span(),
@@ -126,8 +127,8 @@ impl Parser<'_> {
     }
 
     /// The value of the property `token` after its colon: `each`,
-    /// `notify`, `deferHandlers`, `sensitive`, `concurrency` or
-    /// `maxFailures`.
+    /// `notify`, `deferHandlers`, `sensitive`, `concurrency`, `maxFailures`
+    /// or `sharedLimit`.
     pub(super) fn control_value(&mut self, token: &Token) -> R<Property> {
         let key = token.span;
         Ok(match self.text(key) {

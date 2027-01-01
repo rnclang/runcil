@@ -150,7 +150,10 @@ impl<'a> Levels<'a> {
             Step::Operation(op) => self.operation(op),
             Step::Group(group) => {
                 let each = group.each.as_ref();
-                self.repetition(each, [&group.concurrency, &group.max_failures])?;
+                self.repetition(
+                    each,
+                    [&group.concurrency, &group.max_failures, &group.shared_limit],
+                )?;
                 self.optional(group.guard.as_ref())?;
                 self.expr(&group.title)?;
                 self.policies(&group.policies)?;
@@ -173,7 +176,7 @@ impl<'a> Levels<'a> {
 
     fn operation(&mut self, op: &'a Operation) -> Result<(), Error> {
         let each = op.each.as_ref();
-        self.repetition(each, [&op.concurrency, &op.max_failures])?;
+        self.repetition(each, [&op.concurrency, &op.max_failures, &op.shared_limit])?;
         for expr in [&op.guard, &op.title].into_iter().flatten() {
             self.expr(expr)?;
         }
@@ -229,7 +232,7 @@ impl<'a> Levels<'a> {
     fn repetition(
         &mut self,
         each: Option<&'a Each>,
-        limits: [&'a Option<Limit>; 2],
+        limits: [&'a Option<Limit>; 3],
     ) -> Result<(), Error> {
         if let Some(each) = each {
             self.expr(&each.source)?;
