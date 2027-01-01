@@ -192,6 +192,58 @@ candidate `p0445.json`. Keep it with the original logs for review. The
 command leaves the release report untouched. CI runs only the synthetic
 tests of the reader.
 
+### Reproduce the pinned SSH deployment
+
+The [SSH capture](../tests/deployments/capture_ssh.py) runs p0070 on
+Alpine 3.25.1 amd64. Use the same CLI and toolchain requirements as for
+the upgrade. Prepare the five files below at the paths shown, as regular
+nonexecutable files in an otherwise empty directory. Use revision
+`07a04d08ed6fb5ea6b51796f809581b58a82e48a` of `FOSSRIT/infrastructure`.
+
+- `playbooks/discourse.yml`
+- `roles/sshd/tasks/main.yml`
+- `roles/sshd/handlers/main.yml`
+- `roles/sshd/templates/authorized_keys`
+- `roles/sshd/templates/sshd_config`
+
+**Data substitution.** Leave out `roles/sshd/vars/main.yml`. Its sole
+replacement is [synthetic.yml](../tests/deployments/ssh/synthetic.yml).
+The two records keep the same structure, a home under `/home` and a public
+key for each user. The allow list contains the two new names in order.
+These keys were generated for the test. No corresponding private key is
+needed or shipped. The collector records the original data blob identifier,
+the replacement digest and the five unmodified Git blobs in `run.json`.
+It rejects extra files, links and changes to the logic before conversion.
+
+Use the Alpine image digest in the capture script. Prepare the 55 Alpine
+packages and three wheels in [files.sha256](../tests/deployments/ssh/files.sha256)
+from the Alpine 3.25 x86_64 repositories and PyPI. The target installs
+these files offline. As with the upgrade, supply a new output directory.
+
+```sh
+python3 -B tests/deployments/capture_ssh.py \
+    --context "$context" --cli "$cli" --project "$extract" \
+    --packages "$packages" --out "$results"
+```
+
+Each path has one fresh target, `test_server` in the `discourse` group.
+The SSH service runs inside it with no external network, port mapping or
+host mount. All tasks run locally in the target. No one logs in with the
+test keys. The parent directories are new and the destinations are regular
+files. The three conversion notes about existing homes, intermediate
+directories and symbolic links must stay accounted for.
+
+Check the raw recap and events alongside `p0070.json`. The Ansible recap
+counts a loop once. Runcil reports the enclosing calls as well. The review
+checks both sets of counts and the nested commands, then compares each
+task item in order. Preview and application each have eight changes, two
+accounts, two directories, two key files, one configuration and one restart.
+Previewing the missing accounts can produce lookup warnings in Ansible.
+Only the first application may replace the running process. Every snapshot
+checks the account and group records, owners, modes, file contents, server
+configuration and service status. Repeating the deployment makes no changes.
+A trace from this command still needs review with the full selection.
+
 ## Verification
 
 Stage all source, fixtures and observations before computing `--inputs`.
