@@ -8,6 +8,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rcl-check.workspace = true
+rcl-contract.workspace = true
+rcl-diag.workspace = true
 rcl-fmt.workspace = true
 rcl-syntax.workspace = true
 rcl-value.workspace = true

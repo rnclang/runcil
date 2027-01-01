@@ -13584,6 +13584,125 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn invalid_constant_arithmetic_stops_at_the_task() {
+    let large = ["1000000000000000.0"; 21].join(" * ");
+    for (i, (expr, reason)) in [
+        ("2 * -9223372036854775807", "outside the range of int"),
+        ("9223372036854775807 + 1", "outside the range of int"),
+        ("-9223372036854775808 - 1", "outside the range of int"),
+        ("-(1 - 9223372036854775807 - 2)", "outside the range of int"),
+        ("9223372036854775806 + (3 - 1)", "outside the range of int"),
+        (
+            "[0, 9223372036854775807][1] + 1",
+            "outside the range of int",
+        ),
+        ("(9223372036854775807 + 1) - 1", "outside the range of int"),
+        (
+            "amount * (9223372036854775807 + 1)",
+            "outside the range of int",
+        ),
+        (
+            "([1, 2] | length) + 9223372036854775807",
+            "outside the range of int",
+        ),
+        (
+            "1 if enabled else 9223372036854775807 + 1",
+            "outside the range of int",
+        ),
+        ("(0 or 9223372036854775807) + 1", "outside the range of int"),
+        ("(42 / 0) if enabled else 0.0", "division by zero"),
+        (
+            "('9223372036854775807' | int) + 1",
+            "outside the range of int",
+        ),
+        (
+            "'%d' | format(2 * -9223372036854775807)",
+            "outside the range of int",
+        ),
+        (
+            "(-9223372036854775808 / -1) | int",
+            "outside the range of int",
+        ),
+        ("42 / (2 - 2)", "division by zero"),
+        ("(42 / 0) | int", "division by zero"),
+        ("(42 / 2) / 0.0", "division by zero"),
+        (&large, "outside the range of float"),
+        (
+            "'9223372036854775808' | int",
+            "cannot be parsed or converted",
+        ),
+        ("9223372036854775807 / -1", "cannot be parsed or converted"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - debug: {{msg: before}}\n    - debug:\n        msg: \"{{{{ {expr} }}}}\"\n    - debug: {{msg: after}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("arithmetic-{i}"), &source);
+        assert_eq!(status, 1, "{expr}: {report}\n{scenario}");
+        assert_eq!(report.matches(": not converted: ").count(), 1, "{report}");
+        assert!(!report.contains("9223372036854775"), "{report}");
+        assert!(
+            report.contains("a.yml:5: not converted: ") && report.contains(reason),
+            "{report}"
+        );
+        let (before, after) = scenario
+            .split_once("fail \"Not converted:")
+            .expect("a stop");
+        assert!(
+            before.contains("message \"before\"") && after.contains("message \"after\""),
+            "{scenario}"
+        );
+        for (input, want) in [("a.yml", 3), ("out/a.rcl", 0)] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+            assert_eq!(code, want, "{expr}: {log}\n{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn valid_arithmetic_keeps_its_order_and_bounds() {
+    let source = r#"- hosts: localhost
+  gather_facts: false
+  tasks:
+    - debug: {msg: "{{ 2 * -4611686018427387904 }}"}
+    - debug: {msg: "{{ 9223372036854775806 + (2 - 1) }}"}
+    - debug: {msg: "{{ 1 - (2 - (3 - 4)) }}"}
+    - debug: {msg: "{{ (24 / 2) | int }}"}
+    - debug: {msg: "{{ 1.0 / 2.0 }}"}
+    - debug: {msg: "{{ 1 if true else 9223372036854775807 + 1 }}"}
+    - debug: {msg: "{{ 1 if 1 == 1 else 9223372036854775807 + 1 }}"}
+    - debug: {msg: "{{ 1 if 'x' == 'x' else 9223372036854775807 + 1 }}"}
+    - debug: {msg: "{{ false and (9223372036854775807 + 1 == 0) }}"}
+    - debug: {msg: "{{ true or (1 / 0 == 0.0) }}"}
+    - debug: {msg: "{{ false and (9223372036854775807 + 1) or 42 }}"}
+    - debug: {msg: kept}
+      when: true or (1 / 0 == 0.0)
+    - debug: {msg: skipped}
+      when: false and (9223372036854775807 + 1 == 0)
+    - debug: {msg: "{{ 1 / 0 if 2 < 1 else 0.0 }}"}
+    - debug: {msg: "{{ 1 / 9223372036854775807 }}"}
+    - debug: {msg: "{{ amount * 2 }}"}
+"#;
+    let (dir, status, scenario, report) = convert_text("arithmetic-valid", source);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    for text in [
+        "2 * -4611686018427387904",
+        "1 - (2 - (3 - 4))",
+        "amount * 2",
+    ] {
+        assert!(scenario.contains(text), "{text}: {scenario}");
+    }
+    for input in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", input]);
+        assert_eq!(code, 0, "{log}\n{scenario}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_request_needs_an_address_of_http() {
     for (i, (address, scheme)) in [
         ("http://example.com/a", None),

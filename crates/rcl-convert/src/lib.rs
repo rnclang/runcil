@@ -10,6 +10,7 @@
 
 mod apt_source;
 mod args;
+mod arithmetic;
 mod become_user;
 mod by_system;
 mod comment;
