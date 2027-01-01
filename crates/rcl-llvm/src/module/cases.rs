@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use rcl_plan::{Plan, ResourceStore};
 
-use super::{Error, Pack, finish, generator, positions};
+use super::{Error, Pack, finish, generator, positions, takes_inventory};
 
 /// A case of a program: a checked scenario.
 pub struct Case<'a> {
@@ -49,6 +49,28 @@ pub fn generate_cases(cases: &[Case<'_>], pack: &Pack) -> Result<String, Error> 
         "@programs = private unnamed_addr constant [{count} x ptr] [{}]",
         names.join(", ")
     );
-    let main = g.main("rcl_run_case", &["%argc", "%argv", "@programs", &count])?;
+    // The pinned 0.1.2 pack binds inventories unconditionally. Newer packs
+    // take the same optional reader as libraries. An entry can be selected
+    // at run time, so inspect every plan, including the first and the last.
+    let run = "rcl_run_case";
+    let entry = pack
+        .function(run)
+        .ok_or_else(|| g.unknown("the function rcl_run_case"))?;
+    let signature: Vec<_> = entry.params.iter().map(String::as_str).collect();
+    let main = match (entry.result.as_str(), signature.as_slice()) {
+        ("i32", ["i32", "ptr", "ptr", "i64"]) => {
+            g.main(run, &["%argc", "%argv", "@programs", &count])?
+        }
+        ("i32", ["i32", "ptr", "ptr", "i64", "ptr"]) => {
+            let hosts = g.host_reader(cases.iter().any(|case| takes_inventory(case.plan)))?;
+            g.main(run, &["%argc", "%argv", "@programs", &count, &hosts])?
+        }
+        _ => {
+            return Err(Error(format!(
+                "the pack {} has an unsupported signature for {run}",
+                pack.name
+            )));
+        }
+    };
     Ok(finish(g, &main))
 }

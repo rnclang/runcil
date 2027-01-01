@@ -23,6 +23,17 @@
 - Backward compatibility is not required. Any change to existing defaults or observable
   behavior requires explicit justification and regression tests.
 
+## Compiled programs
+
+- A compiled program must omit every runtime component that it provably cannot use.
+  Apply this rule to all subsystems, including the code and data they bring in.
+- Consider every supported way to use the artifact. Keep a dependency if any reachable
+  step, entry point or launch option can need it. Preserve behavior when the choice
+  depends on input that becomes known only at run time.
+- For each new optional component, test a program that needs it and one that cannot
+  use it. Check what survived the final link and run both programs in each supported
+  link mode. A size limit alone cannot prove that a component is absent.
+
 ## Compatibility and conversion
 
 - Compatibility layers are responsible for translating external concepts into idiomatic

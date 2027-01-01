@@ -1050,6 +1050,11 @@ session than the module has (`become: false` under `become`, or another
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
 
+For `include_tasks`, `include_role`, `import_tasks` and `import_role`, the short
+name and the `ansible.builtin.` and `ansible.legacy.` names follow the same
+rules for tags, conditions and the scope of the tasks. A module in another
+collection with the same last name does not count as an include or import.
+
 Ansible evaluates the condition of `include_tasks` and `include_role` once, so a
 task of the file can set a variable that the condition reads. The condition of
 `import_tasks` stands on every task, and such a task is reported. The old
