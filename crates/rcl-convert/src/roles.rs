@@ -3888,9 +3888,10 @@ impl Play<'_> {
         let (listed, own) = (book.join(part).join(name), book.join(name));
         let beside = beside.join(name);
         let places = match import {
-            true => vec![listed, beside, own],
+            true => vec![listed, beside, own, self.dir.join(part).join(name)],
             false => vec![
                 self.dir.join(part).join(name),
+                tasks.join(name),
                 listed,
                 self.dir.join(name),
                 own,

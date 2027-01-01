@@ -4720,6 +4720,93 @@ e: from-r
         lacks: &[],
     },
     Row {
+        name: "an include in a subdirectory of handlers, and a file of tasks of the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: in/t.yml\n",
+            ),
+            ("roles/o/handlers/in/t.yml", "- include_tasks: sub.yml\n"),
+            (
+                "roles/o/handlers/in/sub.yml",
+                "- shell: \"echo roles_o_handlers_in_sub.yml >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/o/tasks/sub.yml",
+                "- shell: \"echo roles_o_tasks_sub.yml >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take roles/o/tasks/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
+        name: "an include in a subdirectory of handlers that only tasks and the project have",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: in/t.yml\n",
+            ),
+            ("roles/o/handlers/in/t.yml", "- include_tasks: sub.yml\n"),
+            (
+                "roles/o/tasks/sub.yml",
+                "- shell: \"echo roles_o_tasks_sub.yml >> {{ out }}/log\"\n",
+            ),
+            ("sub.yml", "- shell: \"echo sub.yml >> {{ out }}/log\"\n"),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["echo roles_o_tasks_sub.yml"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an import in a subdirectory of handlers that handlers and tasks have",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o]\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- shell: \"echo t >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/o/handlers/main.yml",
+                "- name: h\n  include_tasks: in/t.yml\n",
+            ),
+            ("roles/o/handlers/in/t.yml", "- import_tasks: sub.yml\n"),
+            (
+                "roles/o/handlers/sub.yml",
+                "- shell: \"echo roles_o_handlers_sub.yml >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/o/tasks/sub.yml",
+                "- shell: \"echo roles_o_tasks_sub.yml >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 1,
+        has: &["Ansible can take roles/o/handlers/sub.yml for sub.yml here"],
+        lacks: &[],
+    },
+    Row {
         name: "an account that goes with its home directory",
         files: &[(
             "a.yml",
