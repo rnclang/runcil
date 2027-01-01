@@ -210,6 +210,40 @@ runcil lint .
 In a CI job, `runcil fmt --check .` prints the files that are not in their
 canonical layout and ends with 1.
 
+`lint` leaves your files alone unless you pass `--fix`. Choose the files to
+edit, a directory and its subdirectories, or the current directory.
+
+```sh
+runcil lint --fix deploy.rcl cleanup.rcl
+runcil lint --fix services/
+runcil lint --fix
+```
+
+The first command fixes just the two named files. Importing another file
+does not select it for edits. An excluded file, a converted playbook or a
+file that fails the check stays unchanged. If a fix would write through a
+symbolic link or change a file with several hard links, the command reports
+an error. Each changed file is checked again. `--deny` and rules at level
+`error` apply to the remaining findings.
+
+The rule `octal-file-mode` (`RCL7024`) gives advice by default. It recognizes
+permission arguments such as `file`'s `mode` and `directory`'s `fullMode`.
+For example, `--fix` changes `mode: 493` to `mode: 0o755`, preserving the
+value. Decimal `755` means `0o1363`. It includes a special bit, so the rule
+asks you to check the permissions and leaves the number unchanged. A
+calculation, variable or unrelated argument named `mode` gets no advice.
+
+To require octal notation in CI, set the level in `runcil.yaml`.
+
+```yaml
+lint:
+  octal-file-mode: error
+```
+
+Use `off` to disable the rule. A finding suppressed by
+`@nolint(octal-file-mode)[mode]: "The protocol gives decimal values"`
+on an invocation gets no fix either.
+
 When replacing a source file, `fmt` keeps its owner, group, permissions
 and access control list. It copies user extended attributes on Linux
 and uses the system copy operation for extended attributes on macOS.

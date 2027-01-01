@@ -173,3 +173,207 @@ fn suspicious_read_only_at_every_level() {
     assert_eq!(status, 0, "{err}");
     assert!(heads(&err).is_empty(), "{err}");
 }
+
+const MODE_PROJECT: &str = "language: 1\nlint:\n  missing-title: off\n";
+
+#[test]
+fn fix_writes_only_the_named_sources() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let first =
+        "import \"./lib.rcl\"\r\n\r\nlib\r\nfile \"/café\", mode: 493  # 493 stays here\r\n";
+    let second = "directory \"/data\", args.fullMode: 0\nfile \"/other\", mode: 511\n";
+    let other = "file \"/keep\", mode: 420\n";
+    let dir = Temp::new(
+        "selected",
+        &[
+            ("runcil.yaml", MODE_PROJECT),
+            ("a.rcl", first),
+            ("b.rcl", second),
+            ("lib.rcl", other),
+            ("sibling.rcl", other),
+            ("sub/c.rcl", other),
+        ],
+    );
+    let a = dir.0.join("a.rcl");
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o640)).unwrap();
+    let (status, err) = runcil(&dir.0, &["lint", "--deny", "a.rcl"]);
+    assert_eq!(status, 1, "{err}");
+    assert!(err.contains("RCL7024") && err.contains("0o755"), "{err}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), first);
+
+    let args = ["lint", "--fix", "--deny", "a.rcl", "b.rcl"];
+    let (status, err) = runcil(&dir.0, &args);
+    assert_eq!(status, 0, "{err}");
+    assert!(heads(&err).is_empty(), "{err}");
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        first.replacen("493", "0o755", 1)
+    );
+    assert_eq!(
+        fs::metadata(&a).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("b.rcl")).unwrap(),
+        second
+            .replace("fullMode: 0", "fullMode: 0o000")
+            .replace("511", "0o777")
+    );
+    assert_eq!(runcil(&dir.0, &args), (0, String::new()));
+    for name in ["sibling.rcl", "lib.rcl", "sub/c.rcl"] {
+        assert_eq!(fs::read_to_string(dir.0.join(name)).unwrap(), other);
+    }
+}
+
+#[test]
+fn fix_takes_directories_and_defaults_to_the_current_one() {
+    let source = "file \"/a\", mode: 420\n";
+    let changed = "file \"/a\", mode: 0o644\n";
+    let dir = Temp::new(
+        "directories",
+        &[
+            ("runcil.yaml", MODE_PROJECT),
+            ("main.rcl", source),
+            ("src/a.rcl", source),
+            ("src/sub/b.rcl", source),
+            ("src/other.txt", source),
+            (".runcil/dependency.rcl", source),
+        ],
+    );
+    let read = |p: &str| fs::read_to_string(dir.0.join(p)).unwrap();
+    for (args, expected) in [
+        (vec!["lint", "--fix", "src"], source),
+        (vec!["lint", "--fix"], changed),
+    ] {
+        let (status, err) = runcil(&dir.0, &args);
+        assert_eq!(status, 0, "{err}");
+        assert_eq!(read("src/a.rcl"), changed);
+        assert_eq!(read("src/sub/b.rcl"), changed);
+        assert_eq!(read("main.rcl"), expected);
+        assert_eq!(read("src/other.txt"), source);
+        assert_eq!(read(".runcil/dependency.rcl"), source);
+    }
+}
+
+#[test]
+fn fix_respects_levels_suppression_and_special_bits() {
+    let source = "file \"/a\", mode: 384\n@nolint(octal-file-mode)[mode]: \"Protocol value\"\nfile \"/b\", mode: 256\nfile \"/c\", mode: 755\ndirectory \"/d\", fullMode: 644\n";
+    let dir = Temp::new(
+        "special",
+        &[
+            (
+                "runcil.yaml",
+                &format!("{MODE_PROJECT}  octal-file-mode: off\n"),
+            ),
+            ("a.rcl", source),
+        ],
+    );
+    let file = dir.0.join("a.rcl");
+    let args = ["lint", "--fix", "a.rcl"];
+    assert_eq!(runcil(&dir.0, &args), (0, String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    fs::write(
+        dir.0.join("runcil.yaml"),
+        format!("{MODE_PROJECT}  octal-file-mode: error\n"),
+    )
+    .unwrap();
+    let (status, err) = runcil(&dir.0, &args);
+    assert_eq!(status, 1, "{err}");
+    assert_eq!(
+        heads(&err),
+        ["a.rcl:4:18: error RCL7024", "a.rcl:5:27: error RCL7024"]
+    );
+    assert!(
+        err.contains("0o1363") && err.contains("0o1204") && err.contains("special"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        source.replace("384", "0o600")
+    );
+}
+
+#[test]
+fn fix_preserves_every_permission_value_and_leaves_special_bits_for_review() {
+    use std::fmt::Write as _;
+
+    let mut source = String::new();
+    let mut expected = String::new();
+    for mode in 0..=0o7777 {
+        writeln!(source, "file \"/dir/{mode}\", mode: {mode}  # {mode}").unwrap();
+        let literal = if mode <= 0o777 {
+            format!("0o{mode:03o}")
+        } else {
+            mode.to_string()
+        };
+        writeln!(expected, "file \"/dir/{mode}\", mode: {literal}  # {mode}").unwrap();
+    }
+    let dir = Temp::new(
+        "all-modes",
+        &[("main.rcl", &source), ("runcil.yaml", MODE_PROJECT)],
+    );
+    let (status, err) = runcil(&dir.0, &["lint", "--fix", "--deny", "main.rcl"]);
+    assert_eq!(status, 1);
+    assert_eq!(err.matches("advice RCL7024").count(), 0o7000);
+    let actual = fs::read_to_string(dir.0.join("main.rcl")).unwrap();
+    assert_eq!(actual.lines().count(), expected.lines().count());
+    for (line, wanted) in actual.lines().zip(expected.lines()) {
+        assert_eq!(line, wanted);
+    }
+}
+
+#[test]
+fn fix_leaves_unchecked_and_converted_inputs_alone() {
+    let invalid = "file \"/tmp/a\", mode: 420\nmessage missing\n";
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - file: {path: /tmp/a, mode: 384, state: touch}\n";
+    let dir = Temp::new("untouched", &[("bad.rcl", invalid), ("site.yml", play)]);
+    let (status, err) = runcil(&dir.0, &["lint", "--fix", "bad.rcl"]);
+    assert_eq!(status, 3, "{err}");
+    assert_eq!(fs::read_to_string(dir.0.join("bad.rcl")).unwrap(), invalid);
+    let (status, err) = runcil(&dir.0, &["lint", "--fix", "--os", "linux", "site.yml"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(fs::read_to_string(dir.0.join("site.yml")).unwrap(), play);
+}
+
+#[test]
+fn fix_never_changes_an_unselected_file_through_a_link() {
+    let source = "file \"/a\", mode: 420\n";
+    let dir = Temp::new(
+        "links",
+        &[("other.rcl", source), ("runcil.yaml", MODE_PROJECT)],
+    );
+    let other = dir.0.join("other.rcl");
+    std::os::unix::fs::symlink(&other, dir.0.join("link.rcl")).unwrap();
+    fs::hard_link(&other, dir.0.join("hard.rcl")).unwrap();
+    for file in ["link.rcl", "hard.rcl"] {
+        let (status, err) = runcil(&dir.0, &["lint", "--fix", file]);
+        assert_eq!(status, 2, "{err}");
+        assert!(err.contains("regular file without links"), "{err}");
+        assert_eq!(fs::read_to_string(&other).unwrap(), source);
+    }
+}
+
+#[test]
+fn fix_preserves_parentheses_and_ignores_excluded_source() {
+    let source = "@build(os): \"darwin\"\nfile \"/mac\", mode: 420\nfile \"/dir\", args: {mode: ((493))}\nfile \"/computed\", mode: (493 + 1)\n";
+    let skipped = "@unit.build(os): \"darwin\"\n\nfile \"/mac\", mode: 420\n";
+    let dir = Temp::new(
+        "target",
+        &[
+            ("main.rcl", source),
+            ("skipped.rcl", skipped),
+            ("runcil.yaml", MODE_PROJECT),
+        ],
+    );
+    let (status, err) = runcil(&dir.0, &["lint", "--fix", "--target", "linux/amd64", "."]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("main.rcl")).unwrap(),
+        source.replace("((493))", "((0o755))")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("skipped.rcl")).unwrap(),
+        skipped
+    );
+}

@@ -8,7 +8,7 @@ use rcl_diag::Code;
 
 use crate::tree::{self, Tree};
 use crate::{Finding, UNUSED};
-use crate::{check, prelude, read_only, type_reference};
+use crate::{check, file_mode, prelude, read_only, type_reference};
 
 /// What a rule needs. A rule that needs the check runs only when the check
 /// passes.
@@ -207,6 +207,11 @@ pub static RULES: &[Rule] = &[
         code: Code::NotifyOrder,
         needs: Needs::Check,
         find: check::notify_order,
+    },
+    Rule {
+        code: Code::OctalFileMode,
+        needs: Needs::Check,
+        find: file_mode::octal_file_mode,
     },
 ];
 
