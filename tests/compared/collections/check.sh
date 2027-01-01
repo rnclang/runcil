@@ -27,7 +27,7 @@ book=playbooks/site.yml
 if "$runcil" check --project-root . "$book" >"$work/log" 2>&1; then
     exit 1
 fi
-grep -Fq 'the role fresh.site.paint is not in roles/' "$work/log"
+grep -Fq 'the role fresh.site.paint is missing' "$work/log"
 set -- --project-root . --collection . --collection vendor/base
 "$runcil" check "$@" "$book"
 "$runcil" convert "$@" "$book" -o "$work/export"

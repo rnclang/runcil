@@ -819,13 +819,16 @@ requested name at an earlier location, the search stops with a report.
 For example, a file `roles/web` beside the playbook prevents a call to a
 later role `web`. Rename the file or choose an unambiguous role name.
 
-If the project keeps its playbooks in a subdirectory, specify the root.
-Runcil then also looks in `roles/` under that root after checking the
-directories above. It reads no `ansible.cfg` or Ansible environment settings.
+If the project keeps its playbooks in a subdirectory, specify the root to
+bound the files Runcil can read. To use `roles/` under that root, give
+`--role-dir roles`. Neither the project root nor the working directory
+adds a location to the playbook's search. A playbook at the top level
+still finds its own `roles/`. Runcil reads no `ansible.cfg` or Ansible
+environment settings.
 
 ```sh
-runcil check --project-root . --os linux playbooks/site.yml
-runcil convert --project-root . playbooks/site.yml -o converted
+runcil check --project-root . --role-dir roles --os linux playbooks/site.yml
+runcil convert --project-root . --role-dir roles playbooks/site.yml -o converted
 ```
 
 Projects can keep several directories of roles. Give one `--role-dir` per

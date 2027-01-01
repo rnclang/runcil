@@ -12039,7 +12039,15 @@ fn a_missing_source_in_one_play_does_not_replace_a_later_valid_module() {
         let out = format!("out-{i}");
         let (code, log) = runcil(
             &dir,
-            &["convert", "--project-root", ".", "entry.yml", "-o", &out],
+            &[
+                "convert",
+                "--project-root",
+                ".",
+                "--role-dir=roles",
+                "entry.yml",
+                "-o",
+                &out,
+            ],
         );
         assert_eq!(code, 1, "{log}");
         assert!(log.contains("the source under playbook_dir"), "{log}");
@@ -12457,7 +12465,15 @@ fn fixed_sources_follow_the_calling_playbook_and_role() {
     put("blue/banner.j2", b"first {{ tier }}\n");
     put("green/banner.j2", b"second {{ tier }}\n");
     put("share/raw.bin", b"\0\xff\n");
-    let check = ["check", "--project-root", ".", "--os", "linux", "entry.yml"];
+    let check = [
+        "check",
+        "--project-root",
+        ".",
+        "--role-dir=roles",
+        "--os",
+        "linux",
+        "entry.yml",
+    ];
     let (code, log) = runcil(&root, &check);
     assert_eq!(code, 0, "{log}");
     let out = dir.join("export");
@@ -12467,6 +12483,7 @@ fn fixed_sources_follow_the_calling_playbook_and_role() {
             "convert",
             "--project-root",
             ".",
+            "--role-dir=roles",
             "entry.yml",
             "-o",
             "../export",
@@ -12900,9 +12917,27 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
     };
     let entry = "project/plays/app/site.yml";
     let check = ["check", "--os", "linux", "--project-root", "project", entry];
+    let explicit = [
+        "check",
+        "--os",
+        "linux",
+        "--project-root",
+        "project",
+        "--role-dir",
+        "roles",
+        entry,
+    ];
     let convert = |output: &str| {
         let text = run(
-            &["convert", "--project-root", "project", entry, "-o", output],
+            &[
+                "convert",
+                "--project-root",
+                "project",
+                "--role-dir=roles",
+                entry,
+                "-o",
+                output,
+            ],
             0,
         );
         assert!(!text.contains("not converted:"), "{text}");
@@ -12926,6 +12961,16 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
         "- debug: {msg: from-elsewhere}\n",
     );
     assert!(run(&check, 3).contains("RCL2110"));
+    fs::create_dir(dir.join("project/roles")).unwrap();
+    for location in ["roles", "./roles"] {
+        let mut configured = explicit;
+        configured[6] = location;
+        let message = run(&configured, 3);
+        assert!(
+            message.contains("RCL2110") && !message.contains("--role-dir roles"),
+            "{message}"
+        );
+    }
     put(
         "project/roles/frontend/tasks/main.yml",
         "- debug: {msg: project-role}\n",
@@ -12938,13 +12983,45 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
         "project/roles/base/tasks/main.yml",
         "- debug: {msg: project-dependency}\n",
     );
-    run(&check, 0);
+    put("frontend/tasks/main.yml", "- debug: {msg: at-cwd}\n");
+    put(
+        "project/frontend/tasks/main.yml",
+        "- debug: {msg: at-root}\n",
+    );
+    let hint = "--role-dir roles";
+    let message = run(&check, 3);
+    assert!(
+        message.contains("RCL2110") && message.contains(hint),
+        "{message}"
+    );
+    let report = run(
+        &[
+            "convert",
+            "--project-root",
+            "project",
+            entry,
+            "-o",
+            "missing",
+        ],
+        1,
+    );
+    assert!(report.contains(hint), "{report}");
+    for data in tree(&dir.join("missing")).values() {
+        let text = String::from_utf8_lossy(data);
+        assert!(
+            !text.contains("project-role") && !text.contains("at-cwd") && !text.contains("at-root"),
+            "{text}"
+        );
+    }
+    run(&explicit, 0);
     let text = convert("out");
     assert!(
         text.contains("project-role") && text.contains("project-dependency"),
         "{text}"
     );
-    assert!(!text.contains("from-elsewhere"));
+    assert!(
+        !text.contains("from-elsewhere") && !text.contains("at-cwd") && !text.contains("at-root")
+    );
     assert!(run(&["check", "--os", "linux", entry], 3).contains("RCL2110"));
     let unrooted = run(&["convert", entry, "-o", "local-only"], 1);
     assert!(unrooted.contains("not converted:"), "{unrooted}");
@@ -12957,7 +13034,12 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
         "project/plays/app/roles/frontend/meta/main.yml",
         "dependencies: [base]\n",
     );
-    run(&check, 0);
+    let message = run(&check, 3);
+    assert!(
+        message.contains("base") && message.contains(hint),
+        "{message}"
+    );
+    run(&explicit, 0);
     let nearer = convert("near");
     assert!(
         nearer.contains("nearest") && nearer.contains("project-dependency"),
@@ -12968,6 +13050,7 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
         "project/plays/app/roles/base/tasks/main.yml",
         "- debug: {msg: sibling}\n",
     );
+    run(&check, 0);
     let sibling = convert("sibling");
     assert!(
         sibling.contains("sibling") && !sibling.contains("project-dependency"),
@@ -12994,7 +13077,7 @@ fn nested_playbooks_find_roles_in_the_selected_project_only() {
     bad("project/read.yml");
     std::os::unix::fs::symlink(
         dir.join("foreign/frontend"),
-        dir.join("project/roles/linked"),
+        dir.join("project/plays/app/roles/linked"),
     )
     .expect("symlink");
     put(
@@ -19110,7 +19193,7 @@ fn a_path_with_parents_and_a_link_find_the_role_of_ansible() {
     let needs = |role: &str| format!("dependencies: [{role}]\n");
     // The name, the playbook, the options and the files.
     type Layout<'a> = (&'a str, &'a str, &'a [&'a str], Vec<(&'a str, String)>);
-    let cases: [Layout<'_>; 8] = [
+    let cases: [Layout<'_>; 9] = [
         (
             "linked roles",
             "playbooks/site.yml",
@@ -19183,12 +19266,23 @@ fn a_path_with_parents_and_a_link_find_the_role_of_ansible() {
             ],
         ),
         (
-            "top level",
+            "implicit top level",
             "playbooks/site.yml",
             &[],
             vec![
                 ("playbooks/site.yml", play("web")),
+                ("roles/web/tasks/main.yml", OTHER.into()),
+                ("web/tasks/main.yml", OTHER.into()),
+            ],
+        ),
+        (
+            "explicit top level",
+            "playbooks/site.yml",
+            &["--role-dir", "roles"],
+            vec![
+                ("playbooks/site.yml", play("web")),
                 ("roles/web/tasks/main.yml", WANT.into()),
+                ("web/tasks/main.yml", OTHER.into()),
             ],
         ),
         // Ansible finds no role there.

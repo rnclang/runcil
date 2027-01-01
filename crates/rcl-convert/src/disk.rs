@@ -520,7 +520,21 @@ pub(crate) fn named_role(candidate: &Path, explicit: bool) -> io::Result<Option<
     Ok(found.then(|| candidate.to_owned()))
 }
 
-/// Search the project's roles last, only when there is a project root.
+/// Whether `--role-dir roles` can add a location to this playbook's search.
+/// The hint needs no probe of the directory or any of its roles.
+pub(crate) fn can_add_project_roles(book: &Path) -> bool {
+    let Ok(dir) = canonicalize(book) else {
+        return false;
+    };
+    ROOT.with_borrow(|root| {
+        root.as_ref().is_some_and(|root| {
+            let top = root.dir.join("roles");
+            dir != root.dir && !root.roles.dirs.iter().any(|d| root.dir.join(d) == top)
+        })
+    })
+}
+
+/// The last location for an entry without a playbook in a project.
 pub(crate) fn project_roles() -> Option<PathBuf> {
     ROOT.with_borrow(|root| {
         let root = root.as_ref()?;

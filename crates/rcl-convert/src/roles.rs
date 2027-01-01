@@ -1307,7 +1307,8 @@ pub(crate) fn key(path: &Path) -> PathBuf {
 /// that another one needs (`needed`) the directory around the caller, and then
 /// the directory of the playbook. A sibling of the caller is a place for a
 /// dependency, not an implicit search path for a task in the playbook.
-/// `roles` of the project can follow. `place` describes a missing role.
+/// Only an entry without a playbook can search the project's `roles` last.
+/// `place` describes a missing role.
 pub(crate) fn find_role(
     name: &str,
     dirs: &[PathBuf],
@@ -1341,7 +1342,7 @@ pub(crate) fn find_role(
     let searched = (first.into_iter().chain(configured))
         .chain(beside.into_iter().flatten())
         .chain(book.map(Path::to_owned))
-        .chain(disk::project_roles().filter(|_| plain && !explicit));
+        .chain(disk::project_roles().filter(|_| book.is_none() && plain && !explicit));
     let found = searched
         .filter_map(|dir| {
             if plain {
@@ -1355,9 +1356,14 @@ pub(crate) fn find_role(
         .next()
         .transpose()
         .map_err(|error| format!("the role {name}: {error}"))?;
-    let found = found.ok_or_else(|| match explicit {
-        true => format!("the role {name} is missing from the role search directories: add its directory with --role-dir"),
-        false => format!("the role {name} is not {place}"),
+    let found = found.ok_or_else(|| {
+        if plain && book.is_some_and(disk::can_add_project_roles) {
+            format!("the role {name} is missing from the playbook's search path: if it is in the project's top-level roles/ directory, use --role-dir roles")
+        } else if explicit {
+            format!("the role {name} is missing from the role search directories: add its directory with --role-dir")
+        } else {
+            format!("the role {name} is not {place}")
+        }
     })?;
     // Ansible runs it as a role without a collection, which finds other roles
     // and has another name.
