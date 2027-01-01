@@ -1,0 +1,19 @@
+## Update all matches in an existing UTF-8 file.
+
+primary param path: string
+param pattern: string
+param replacement: string
+
+fs.read path as original:
+    sensitive: true
+
+# Reading the file as text folds CRLF and CR to LF. Leave the original
+# bytes alone if the substitution does not change the normalized text.
+values:
+    text: replace(replace(original.output, "\r\n", "\n"), "\r", "\n")
+    updated: regex.replace(text, pattern, replacement)
+
+file path:
+    when: updated != text
+    content: updated
+    sensitive: true
