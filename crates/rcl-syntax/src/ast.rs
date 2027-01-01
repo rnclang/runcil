@@ -551,7 +551,7 @@ pub enum Property {
     },
     /// One iteration for each item in a collection.
     Each(Each),
-    /// A concurrency or failure limit on a repeated step.
+    /// A limit on the executions of a step or on its failures.
     Limit {
         /// `concurrency`, `maxFailures` or `sharedLimit`.
         name: Ident,

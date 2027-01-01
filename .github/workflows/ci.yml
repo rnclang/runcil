@@ -148,7 +148,8 @@ jobs:
             run: linux/amd64 linux/arm64
           - os: macos-15
             host: aarch64-apple-darwin
-            timeout: 40
+            # Without packs in the cache, this job takes almost 40 minutes.
+            timeout: 55
             targets: aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
             build: darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
             run: darwin/arm64 darwin/amd64
