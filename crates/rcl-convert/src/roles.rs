@@ -880,6 +880,8 @@ pub struct Module {
     pub(crate) finds: Vec<Find>,
     /// It has a source file that another calling role could replace.
     by_caller: bool,
+    /// The caller determines which file modes are available.
+    caller_modes: BTreeSet<String>,
     /// The variables that choose one of its source files.
     pub(crate) chosen: Vec<Chosen>,
     /// The names that it reads as facts, with the modules that it invokes.
@@ -2131,6 +2133,7 @@ fn close(
             finds
         },
         by_caller: p.by_caller,
+        caller_modes: std::mem::take(&mut p.caller_modes),
         chosen: std::mem::take(&mut p.chosen),
         observed: std::mem::take(&mut p.observed),
         sealed: std::mem::take(&mut p.sealed),
@@ -3428,7 +3431,7 @@ impl Play<'_> {
         let scope = self.outer.sources.in_role(name, dir);
         let fits =
             |p: &Self, m: &Module| scope.accepts(m) && p.can_reuse(m) && p.has_values_for(m, names);
-        let module = match made.first().filter(|m| fits(self, m)) {
+        let module = match made.first().filter(|m| self.same_modes(m) && fits(self, m)) {
             Some(m) => Rc::clone(m),
             None if made.len() >= MODULES => return Err(too_many(name)),
             None => {
@@ -3703,15 +3706,41 @@ impl Play<'_> {
         self.st.took.insert(module.key.clone(), Rc::clone(module));
     }
 
-    /// A module that was made before the last one, for a caller that knew the
-    /// same. The modules after it were for another meaning of a name.
+    /// The common case is a play that supplies one record of permissions
+    /// and calls the role with many different paths. Only the record has
+    /// to match. For a nested call, compare the complete context instead.
+    fn same_modes(&self, module: &Module) -> bool {
+        if module.caller_modes.is_empty() {
+            return true;
+        }
+        if module.inner.values().any(|m| !m.caller_modes.is_empty()) {
+            return false;
+        }
+        module.caller_modes.iter().all(|name| {
+            let Some(Found::Bound(b)) = self.lookup(name) else {
+                return false;
+            };
+            if b.secret || !b.given.all {
+                return false;
+            }
+            let record = b.given.open();
+            module
+                .takes
+                .iter()
+                .any(|t| t.name == *name && t.given == record)
+        })
+    }
+
+    /// A module made for a caller with the same inputs.
     fn older(
         &self,
         made: &[Rc<Module>],
         known: impl FnOnce() -> String,
         fits: Fits<'_, Self>,
     ) -> Option<Rc<Module>> {
-        let older = made.get(1..).filter(|older| !older.is_empty())?;
+        // The most recent module may have skipped the fast path.
+        let skip = usize::from(made.first()?.caller_modes.is_empty());
+        let older = made.get(skip..).filter(|older| !older.is_empty())?;
         let known = known();
         let module = older.iter().find(|m| m.known == known && fits(self, m))?;
         // A new module would have taken the ones inside it again.
@@ -4150,7 +4179,7 @@ impl Play<'_> {
                 && p.can_reuse(m)
                 && p.has_values_for(m, &own_names(node))
         };
-        let module = match made.first().filter(|m| fits(self, m)) {
+        let module = match made.first().filter(|m| self.same_modes(m) && fits(self, m)) {
             Some(m) => Rc::clone(m),
             None if made.len() >= MODULES => return Err(too_many(&files[0].0.path)),
             None => {
@@ -4286,6 +4315,8 @@ impl Play<'_> {
     fn takes_changes(&mut self, module: &Module, needed: bool) {
         self.scoped_source |= module.sources.is_some();
         self.by_caller |= module.by_caller;
+        self.caller_modes
+            .extend(module.caller_modes.iter().cloned());
         for find in &module.finds {
             self.finds_role(find.clone());
         }

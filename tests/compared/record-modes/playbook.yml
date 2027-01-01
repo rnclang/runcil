@@ -1,0 +1,18 @@
+- hosts: all
+  gather_facts: false
+  connection: local
+  vars:
+    rights: {file: "0640", directory: "0750"}
+  roles:
+    - {role: install, folder: blue}
+    - role: install
+      folder: purple
+      rights: {file: "0600", directory: "0700"}
+    - {role: install, folder: green}
+  tasks:
+    - name: Record the rights used by the play
+      copy:
+        content: "{{ rights.file }}"
+        dest: "{{ out }}/play"
+      args:
+        mode: "{{ rights.file }}"

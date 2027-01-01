@@ -293,6 +293,19 @@ bits, including set-user-ID, set-group-ID and the sticky bit. For example,
 leaves those bits alone. For a symbolic link, the directory branch uses
 `fullMode` and the regular file branch uses `mode`.
 
+For `file`, `copy` and `template`, a mode such as `"{{ rights.file }}"`
+can read a fixed string field of a record. With
+`rights: {file: "0640", directory: "0750"}`, a file gets `0o640` and
+other arguments still read `"0640"`. A recursive directory change can
+use `rights.directory`. Each field must give one exact permission in
+octal or as a complete symbolic assignment. Only a directory can take
+special bits. A copy or template must leave the owner read access.
+
+The converter checks the value at each call of a role or file of tasks.
+If the caller supplies the record, the exported module stops before the
+affected step when a different value reaches that field. An open input
+or an incomplete record needs manual work.
+
 For `file`, `copy` and `template`, `mode: "{{ item.mode }}"` can read a
 string field of every record in a literal loop. The option can also
 stand under `args`. For example, a loop over

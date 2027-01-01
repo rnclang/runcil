@@ -16481,6 +16481,111 @@ fn a_download_says_what_happens_to_an_edited_file() {
 }
 
 #[test]
+fn record_modes_read_the_original_text_and_validate_the_permissions() {
+    let book = r#"- hosts: all
+  vars:
+    rights: {file: "0640", directory: "02750", owner: "u=rw,g=,o="}
+  tasks:
+    - file: {state: directory, path: /srv/app, mode: "{{ rights.directory }}"}
+    - copy: {dest: /srv/app/info, content: "{{ rights.file }}", mode: "{{ rights.file }}"}
+    - copy: {dest: /srv/app/other, content: fixed}
+      args: {mode: "{{ rights.owner }}"}
+"#;
+    let (dir, status, scenario, report) = convert_text("record-modes", book);
+    assert_eq!(status, 0, "{report}");
+    for expected in [
+        "fullMode: ",
+        "0o2750",
+        "0o640",
+        "0o600",
+        "content: rights.file",
+        "file: \"0640\"",
+    ] {
+        assert!(scenario.contains(expected), "{expected}\n{scenario}");
+    }
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_modes_follow_each_call_of_the_same_role() {
+    let book = r#"- hosts: all
+  vars:
+    rights: {file: '0640'}
+  roles:
+    - {role: install, folder: blue}
+    - {role: install, folder: green, rights: {file: '0600'}}
+"#;
+    let tasks = r#"- copy:
+    dest: "/srv/{{ folder }}"
+    content: "{{ rights.file }}"
+    mode: "{{ rights.file }}"
+"#;
+    let dir = layout(
+        "record-mode-calls",
+        &[("site.yml", book), ("roles/install/tasks/main.yml", tasks)],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "exported"]);
+    assert_eq!(code, 0, "{log}");
+    for file in ["site.yml", "exported/site.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_modes_share_a_module_when_only_the_path_changes() {
+    let mut book = String::from("- hosts: all\n  vars:\n    rights: {file: '0640'}\n  roles:\n");
+    for i in 0..66 {
+        book.push_str(&format!("    - {{role: install, folder: f{i}}}\n"));
+    }
+    let tasks = r#"- copy:
+    dest: "/srv/{{ folder }}"
+    content: "{{ rights.file }}"
+    mode: "{{ rights.file }}"
+"#;
+    let dir = layout(
+        "record-mode-reuse",
+        &[("site.yml", &book), ("roles/install/tasks/main.yml", tasks)],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "exported"]);
+    assert_eq!(code, 0, "{log}");
+    let entry = fs::read_to_string(dir.join("exported/site.rcl")).unwrap();
+    assert_eq!(entry.matches("import ").count(), 1, "{entry}");
+    assert_eq!(entry.matches("folder: ").count(), 66, "{entry}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_modes_refuse_an_unknown_or_unusable_permission() {
+    for (i, value) in [
+        "u+x",
+        "0987",
+        "1777",
+        "0300",
+        "{{ setting }}",
+        "{{ setting | default('0600') }}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n  vars:\n    rights: {{file: \"{value}\"}}\n  tasks:\n    - copy: {{content: data, dest: /srv/data, mode: '{{{{ rights.file }}}}'}}\n"
+        );
+        let (dir, status, scenario, report) =
+            convert_text(&format!("record-mode-error-{i}"), &book);
+        assert_eq!(status, 1, "{value}\n{scenario}\n{report}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(!scenario.contains("\nfile "), "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn numeric_modes_keep_the_yaml_integer_and_report_its_octal_value() {
     for (i, (source, octal, warn)) in [
         ("384", "600", true),
