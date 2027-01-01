@@ -132,6 +132,12 @@ including through other variables. A use before the first registration can
 still require a parameter. Reading the variable after a second registration
 uses the second result.
 
+The converter follows literal `include_tasks` and `import_tasks` paths from a
+role into shared project files. A read such as `{{ channel | default('stable') }}`
+there can supply the parameter default just as it does inside the role. If a
+different role gives the variable to the whole play and the converter cannot
+preserve that choice, it reports the conflict.
+
 ### Indexing a list in a loop
 
 A loop over `{{ range(0, servers | length) | list }}` can use both the position

@@ -19550,6 +19550,135 @@ fn a_role_does_not_find_a_role_inside_itself() {
 }
 
 #[test]
+fn a_role_reads_defaults_in_shared_task_files() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("shared-task-default-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    for (name, task) in [
+        ("included", "- include_tasks: ../../../shared/t.yml\n"),
+        (
+            "imported",
+            "- import_tasks: {file: ../../../shared/t.yml}\n",
+        ),
+        (
+            "nested",
+            "- ansible.builtin.include_tasks: ../../../shared/sub/more.yml\n",
+        ),
+        (
+            "block",
+            "- block:\n    - ansible.legacy.import_tasks: ../../../shared/t.yml\n",
+        ),
+        ("local", "- include_tasks: t.yml\n"),
+        ("required", "- include_tasks: ../../../shared/t.yml\n"),
+        ("named", "- include_tasks: ../../../shared/extra.inc\n"),
+        (
+            "twice",
+            "- import_tasks: ../../../shared/t.yml\n- include_tasks: ../../../shared/sub/../t.yml\n",
+        ),
+        ("other-role", "- include_tasks: ../../../shared/t.yml\n"),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        put(
+            "site.yml",
+            "- hosts: localhost\n  gather_facts: false\n  roles: [C]\n",
+        );
+        put("roles/C/tasks/main.yml", task);
+        put("shared/sub/more.yml", "- import_tasks: ../t.yml\n");
+        let local = "- command: \"echo {{ k | default('local') }}\"\n";
+        let shared = "- command: \"echo {{ k | default('no') }}\"\n";
+        put("shared/extra.inc", shared);
+        if name == "local" {
+            put("roles/C/tasks/t.yml", local);
+        }
+        let required = name == "required";
+        let value = if required {
+            "- command: 'echo {{ k }}'\n"
+        } else {
+            shared
+        };
+        put("shared/t.yml", value);
+        put("shared/other.yml", local);
+        if name == "other-role" {
+            // Ansible uses what the later role gives the whole play.
+            put(
+                "site.yml",
+                "- hosts: localhost\n  gather_facts: false\n  roles: [C, provider]\n",
+            );
+            put("roles/provider/defaults/main.yml", "k: provider\n");
+            for (args, expected) in [
+                (vec!["check", "--os", "linux", "site.yml"], 3),
+                (vec!["convert", "site.yml", "-o", "out"], 1),
+            ] {
+                let (code, log) = runcil(&dir, &args);
+                assert_eq!(code, expected, "{log}");
+                assert!(log.contains("k is a default of the role provider"), "{log}");
+            }
+            continue;
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 0, "{name}: {log}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {log}");
+        assert_eq!(log.contains("no default for k"), required, "{name}: {log}");
+        let role = fs::read_to_string(dir.join("out/roles/C/C.rcl")).unwrap();
+        let expected = match name {
+            "required" => "param k: string",
+            "local" => "param k: string = \"local\"",
+            _ => "param k: string = \"no\"",
+        };
+        assert!(role.lines().any(|line| line == expected), "{name}: {role}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+        assert_eq!(code, 0, "{name}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_source_contributes_its_setters_once_regardless_of_extension() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("one-setter-{}", std::process::id()));
+    let tasks = dir.join("roles/C/tasks");
+    let main = tasks.join("main.yml");
+    for (name, source) in [
+        ("extra.inc", "extra.inc"),
+        ("extra.yml", "extra.yml"),
+        ("extra.inc", "sub/../extra.inc"),
+        ("extra.yml", "sub/../extra.yml"),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(tasks.join("sub")).unwrap();
+        fs::write(
+            dir.join("site.yml"),
+            "- hosts: localhost\n  gather_facts: false\n  roles: [{role: C, k: keep}]\n",
+        )
+        .unwrap();
+        fs::write(
+            &main,
+            format!("- include_tasks: {source}\n- command: 'echo {{{{ k }}}}'\n"),
+        )
+        .unwrap();
+        fs::write(
+            tasks.join(name),
+            "- set_fact: {k: ignored}\n  when: false\n",
+        )
+        .unwrap();
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 0, "{source}: {log}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{source}: {log}");
+        let play = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(play.contains("\"keep\""), "{source}: {play}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+        assert_eq!(code, 0, "{source}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_role_behind_a_file_of_tasks_has_its_own_default() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("role-defaults-{}", std::process::id()));

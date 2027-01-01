@@ -1006,6 +1006,8 @@ pub(crate) struct Role {
     pub dir: PathBuf,
     /// The named entry and the files it includes, or empty for the default entry.
     selected: Vec<PathBuf>,
+    /// Files included by the default tasks or handlers, with any extension.
+    shared: Vec<PathBuf>,
     defaults: Option<(Input, Node)>,
     vars: Option<(Input, Node)>,
     pub handlers: Option<(Input, Node)>,
@@ -1086,7 +1088,7 @@ fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
     let inputs = parts
         .iter()
         .flat_map(|part| files_below(&role.dir.join(part)));
-    for path in role.task_sources().chain(inputs) {
+    for path in role.task_sources(|_| true).chain(inputs) {
         if let Some(text) = disk::words(path) {
             let mut words = Vec::new();
             names_in(&text, &mut words);
@@ -1210,6 +1212,7 @@ impl Role {
             vars: main("vars"),
             handlers: main("handlers"),
             selected: Vec::new(),
+            shared: Vec::new(),
             tasks: match entry {
                 Some(path) => Some(project.load_tasks(path, &task_dirs(dir))?),
                 None => main_file(dir, "tasks")
@@ -1217,17 +1220,25 @@ impl Role {
             },
             meta: main("meta"),
         };
-        if entry.is_some()
-            && let Some((input, node)) = &role.tasks
-        {
+        let files = |(input, node): &(Input, Node)| {
             let mut play = Play::new(project, input.clone(), dir, Path::new(""));
             play.tasks_dir = Some(dir.join("tasks"));
-            role.selected = play
-                .with_includes(input, node)
+            play.with_includes(input, node)
                 .into_iter()
                 .map(|(i, _)| PathBuf::from(&*i.path))
-                .collect();
+        };
+        if entry.is_some() {
+            role.selected = role.tasks.iter().flat_map(files).collect();
         }
+        // The caller that decides which defaults the role can see also
+        // needs the files that tasks and handlers include.
+        role.shared = project.ahead(|| {
+            let tasks = role.tasks.iter().filter(|_| entry.is_none());
+            tasks
+                .chain(&role.handlers)
+                .flat_map(|part| files(part).skip(1))
+                .collect()
+        });
         let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
         parts
             .iter()
@@ -1235,20 +1246,25 @@ impl Role {
             .then_some(role)
     }
 
-    fn task_sources(&self) -> impl Iterator<Item = PathBuf> {
+    fn task_sources(&self, scan: impl Fn(&Path) -> bool) -> impl Iterator<Item = PathBuf> {
         let tasks = if !self.selected.is_empty() {
             self.selected.clone()
         } else {
             files_below(&self.dir.join("tasks"))
         };
+        // Each pass chooses which files to scan. An explicit include always
+        // counts, but a second spelling must not count the same setter twice.
+        let mut seen = HashSet::new();
         tasks
             .into_iter()
             .chain(files_below(&self.dir.join("handlers")))
+            .filter(move |path| scan(path))
+            .chain(self.shared.iter().cloned())
+            .filter(move |path| self.shared.is_empty() || seen.insert(key(path)))
     }
 
     fn task_files(&self) -> impl Iterator<Item = PathBuf> {
-        self.task_sources()
-            .filter(|path| is_yaml(path) || self.selected.contains(path))
+        self.task_sources(|path| is_yaml(path) || self.selected.iter().any(|p| p == path))
     }
 
     fn validates_arguments(&self) -> bool {
@@ -3532,6 +3548,7 @@ impl Play<'_> {
     /// A file of tasks and the files that it includes.
     pub(crate) fn with_includes(&mut self, input: &Input, list: &Node) -> Vec<(Input, Node)> {
         let mut out = vec![(input.clone(), list.clone())];
+        let mut seen = HashSet::from([key(Path::new(&*input.path))]);
         let mut at = 0;
         while at < out.len() {
             let (input, node) = out[at].clone();
@@ -3540,7 +3557,7 @@ impl Play<'_> {
                 let Some(path) = self.reading(&input, |p| p.find_tasks(&name)) else {
                     continue;
                 };
-                if out.iter().any(|(i, _)| Path::new(&*i.path) == path) {
+                if !seen.insert(key(&path)) {
                     continue;
                 }
                 out.extend(self.load_tasks(&path));
