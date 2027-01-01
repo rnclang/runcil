@@ -7,10 +7,19 @@ local installer, `network` adds `http.get` and `net.download`, `sessions`
 adds `ssh` and `sudo`, and `full` has all of them.
 
 `bash tests/sample-programs.sh runcil` builds them for `linux/amd64` in both
-link modes without the build cache, and measures each run of `lld`. It fails
-if a program is above its limit. CI does this for `installer` on every pull
-request, and the workflow `Nightly` for all of them. The summary of that job
-has the current numbers.
+link modes without the build cache. Each run of `lld` writes a map of the
+stripped program. The link time includes writing that map. CI checks all
+five programs on pull requests and at night. The job summary has the
+current numbers.
+
+The check fails if a program exceeds its limit or if its set of operations
+and session types changes. It compares the `rcl_op_*` and `rcl_session_*`
+symbols in the map with the expected set for that sample. For example,
+`sessions` needs the SSH transport and `network` does not. This checks
+references from composed operations as well. If a sample changes, review
+the new dependencies before updating `components` in the script. The map
+check covers these two kinds of symbols. It cannot prove the absence of
+every internal path in the engine.
 
 These are from 2026-12-23, on a runner of GitHub with Ubuntu 26.04 and x86-64
 (`ubuntu-latest`), with the runtime 819c7f2:

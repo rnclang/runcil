@@ -362,13 +362,12 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           python3 -B tests/check-replacements.py "$PWD/target/debug/runcil"
 
-      # The other sample programs are measured at night (nightly.yml).
-      - name: The local sample program stays below its limit
+      - name: Check sizes, operations and session types of all five programs
         if: runner.os == 'Linux'
         shell: bash
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
-          bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
+          bash tests/sample-programs.sh target/debug/runcil | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check failure messages with lists in both forms of a playbook
         run: |
