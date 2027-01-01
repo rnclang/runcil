@@ -481,9 +481,24 @@ pub(crate) fn configured_roles() -> Vec<PathBuf> {
     })
 }
 
-/// The directory `candidate`, if it is a role of a project with directories
-/// for roles. Inspect every component below the project.
-pub(crate) fn named_role(candidate: &Path) -> io::Result<Option<PathBuf>> {
+/// The first existing candidate occupies the name, even when it is a file.
+/// With explicit role directories, inspect every component below the project.
+pub(crate) fn named_role(candidate: &Path, explicit: bool) -> io::Result<Option<PathBuf>> {
+    if !explicit {
+        return match full(candidate).metadata() {
+            Ok(meta) if meta.is_dir() => Ok(Some(candidate.to_owned())),
+            Ok(_) => Err(io::Error::other("expected a directory at the role path")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        };
+    }
     let (root, base) = ROOT.with_borrow(|root| {
         let root = root
             .as_ref()

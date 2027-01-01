@@ -807,8 +807,11 @@ do not add the calling role's parent directory to the search. If
 `more/wrapper` calls `leaf` and the only copy is `more/leaf`, give
 `--role-dir more`. Without it the call is reported. A dependency on `leaf`
 in `more/wrapper/meta/main.yml` can still find `more/leaf`.
-A directory `roles/` inside a role is not searched. A role that is not there,
-such as one of Ansible Galaxy, is reported.
+A directory `roles/` inside a role is not searched. The converter reports a
+missing role, such as a role from Ansible Galaxy. If a file occupies the
+requested name at an earlier location, the search stops with a report.
+For example, a file `roles/web` beside the playbook prevents a call to a
+later role `web`. Rename the file or choose an unambiguous role name.
 
 If the project keeps its playbooks in a subdirectory, specify the root.
 Runcil then also looks in `roles/` under that root after checking the
