@@ -1,0 +1,5 @@
+# The role stands only beside the playbook.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [last]

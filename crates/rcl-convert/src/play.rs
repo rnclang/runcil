@@ -211,6 +211,9 @@ pub struct State {
     pub(crate) inherited_type_checks: Vec<(String, &'static str)>,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
+    /// The module that the last call of each role and each file of tasks took,
+    /// also inside of the modules.
+    pub(crate) took: HashMap<PathBuf, Rc<crate::roles::Module>>,
     /// The parts of the values of the play that are texts with insertions, by
     /// the name of the scenario.
     pub(crate) parts: HashMap<String, Vec<Part>>,
@@ -908,6 +911,8 @@ pub struct Play<'a> {
     /// The defaults of the role, or of a role in it, that became secrets
     /// because the caller has one.
     pub(crate) sealed: Vec<String>,
+    /// For a module, what its caller knows: see [`crate::roles::Outer`].
+    pub(crate) known: String,
 }
 
 impl<'a> Play<'a> {
@@ -962,6 +967,7 @@ impl<'a> Play<'a> {
             kept: Vec::new(),
             results: HashSet::new(),
             sealed: Vec::new(),
+            known: String::new(),
             chosen: Vec::new(),
             by_caller: false,
             observed: BTreeSet::new(),
@@ -3037,7 +3043,7 @@ impl<'a> Play<'a> {
                 role: self.role.clone(),
                 copied,
                 name,
-                told: reason.is_some(),
+                reported: reason.clone(),
             };
             if !self.calls.contains(&call) {
                 self.calls.push(call);

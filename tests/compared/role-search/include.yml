@@ -1,0 +1,5 @@
+# A role of an include stands beside the playbook and beside the caller.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [more/include]

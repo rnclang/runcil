@@ -464,55 +464,39 @@ fn plain_dir(base: &Path, path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn explicit_roles() -> bool {
-    ROOT.with_borrow(|root| root.as_ref().is_some_and(|r| !r.roles.dirs.is_empty()))
-}
-
 /// Whether the same name can mean different roles for different callers.
 pub(crate) fn roles_by_caller() -> bool {
-    explicit_roles() || collections().is_some()
+    !configured_roles().is_empty() || collections().is_some()
 }
 
-/// With explicit directories, a nested role keeps the search path of its
-/// playbook. The caller's sibling directory follows the configured list.
-pub(crate) fn named_role(
-    name: &Path,
-    nearby: &[PathBuf],
-    book: Option<&Path>,
-) -> io::Result<Option<PathBuf>> {
-    let (root, base, roles) = ROOT.with_borrow(|root| {
+/// The directories of `--role-dir`, in their order.
+pub(crate) fn configured_roles() -> Vec<PathBuf> {
+    ROOT.with_borrow(|root| {
+        let Some(root) = root.as_ref() else {
+            return Vec::new();
+        };
+        let dirs = root.roles.dirs.iter().cloned();
+        dirs.map(|dir| shown_below(root.command_root.as_deref(), dir))
+            .collect()
+    })
+}
+
+/// The directory `candidate`, if it is a role of a project with directories
+/// for roles. Inspect every component below the project.
+pub(crate) fn named_role(candidate: &Path) -> io::Result<Option<PathBuf>> {
+    let (root, base) = ROOT.with_borrow(|root| {
         let root = root
             .as_ref()
             .expect("explicit role directories have a project");
-        (
-            root.dir.clone(),
-            root.command_root.clone(),
-            root.roles.clone(),
-        )
+        (root.dir.clone(), root.command_root.clone())
     });
     let logical = std::path::absolute(base.as_deref().unwrap_or(&root))?;
-    let local = book
-        .map(|dir| dir.join("roles"))
-        .or_else(|| nearby.first().cloned());
-    let configured = roles.dirs.into_iter();
-    let configured = configured.map(|dir| shown_below(base.as_deref(), dir));
-    for dir in local
-        .into_iter()
-        .chain(configured)
-        .chain(nearby.last().cloned())
-        .chain(book.map(Path::to_owned))
-    {
-        let candidate = dir.join(name);
-        let full = std::path::absolute(full(&candidate))?;
-        let relative = full
-            .strip_prefix(&logical)
-            .or_else(|_| full.strip_prefix(&root))
-            .map_err(|_| io::Error::other("role outside the project"))?;
-        if plain_dir(&root, relative)? {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
+    let full = std::path::absolute(full(candidate))?;
+    let relative = full
+        .strip_prefix(&logical)
+        .or_else(|_| full.strip_prefix(&root))
+        .map_err(|_| io::Error::other("role outside the project"))?;
+    Ok(plain_dir(&root, relative)?.then(|| candidate.to_owned()))
 }
 
 /// Search the project's roles last, only when there is a project root.
@@ -637,9 +621,9 @@ pub(crate) fn parent_role(dir: &Path, name: &Path) -> io::Result<Option<PathBuf>
     let invalid =
         || io::Error::other("expected a relative role inside the project without symbolic links");
     // The implicit roles/ beside a playbook may be absent. Its parent
-    // still names the directory of the playbook.
+    // still names the directory of the playbook. It can also be a link to
+    // another directory of the project, which counts then.
     let mut path = match full(dir).symlink_metadata() {
-        Ok(entry) if entry.is_symlink() => return Err(invalid()),
         Err(e) if e.kind() == io::ErrorKind::NotFound && dir.ends_with("roles") => {
             canonicalize(&dir.parent().ok_or_else(invalid)?.join("."))?.join("roles")
         }
@@ -649,9 +633,26 @@ pub(crate) fn parent_role(dir: &Path, name: &Path) -> io::Result<Option<PathBuf>
         return Err(invalid());
     }
     let mut leaf = false;
-    for part in name.components() {
+    for (i, part) in name.components().enumerate() {
         match part {
             Component::CurDir => {}
+            Component::ParentDir if !leaf && path == root => {
+                // Ansible stops even for an ordinary file here. Falling
+                // through could run tasks from a different role.
+                let outside = name.components().skip(i);
+                let there = outside.fold(path, |mut at, part| {
+                    match part {
+                        Component::ParentDir => drop(at.pop()),
+                        part => at.push(part),
+                    }
+                    at
+                });
+                let missing = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+                return match there.symlink_metadata() {
+                    Err(e) if missing.contains(&e.kind()) => Ok(None),
+                    _ => Err(invalid()),
+                };
+            }
             Component::ParentDir if !leaf && path != root => {
                 path.pop();
             }

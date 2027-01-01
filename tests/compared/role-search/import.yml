@@ -1,0 +1,5 @@
+# Check import_role separately so it cannot overwrite the include_role result.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [more/import]

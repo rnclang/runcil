@@ -514,8 +514,10 @@ that root. Input and output paths start at the working directory.
 Give --role-dir for each directory of named roles, relative to the project
 root or absolute inside it. The root defaults to the first input's project.
 After roles/ beside the playbook, convert tries these directories in order,
-then the calling role's siblings and the playbook directory. Include
---role-dir roles to search the top-level roles/. Links and .. are invalid.
+then the playbook directory. Only dependencies in meta also look beside
+the calling role before the playbook directory. For include_role and
+import_role, name that directory with --role-dir. Include --role-dir roles
+to search the top-level roles/. Links and .. are invalid.
 Runcil does not read ansible.cfg.
 
 Give --collection for each directory of the project that holds a collection,

@@ -65,6 +65,7 @@ impl Play<'_> {
                 name,
                 &self.role_dirs,
                 self.outer.sources.book.as_deref(),
+                false,
                 "",
             )
             .ok()?;

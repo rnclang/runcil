@@ -2332,6 +2332,232 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["sharedLimit"],
     },
     Row {
+        name: "the fourth of alternating playbooks with a default of a later role",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: a/p1.yml\n- import_playbook: b/p2.yml\n- import_playbook: a/p3.yml\n- import_playbook: b/p4.yml\n",
+            ),
+            (
+                "a/p1.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p2.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "a/p3.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p4.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [../r/u, ../r/y]\n",
+            ),
+            (
+                "r/u/tasks/main.yml",
+                "- include_role: {name: web}\n- debug: {msg: \"{{ k | default('no') }}\"}\n",
+            ),
+            ("a/roles/web/tasks/main.yml", "- command: a\n"),
+            ("b/roles/web/tasks/main.yml", "- command: b\n"),
+            ("r/y/defaults/main.yml", "k: t\n"),
+            ("r/y/tasks/main.yml", "- command: y\n"),
+        ],
+        paths: &["--project-root", ".", "site.yml"],
+        status: 1,
+        has: &["k is a default of the role ../r/y, which Ansible gives to the whole play"],
+        lacks: &[],
+    },
+    Row {
+        name: "the fourth of alternating playbooks with another type",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: a/p1.yml\n- import_playbook: b/p2.yml\n- import_playbook: a/p3.yml\n- import_playbook: b/p4.yml\n",
+            ),
+            (
+                "a/p1.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p2.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "a/p3.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p4.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: s}\n  roles: [../r/u]\n",
+            ),
+            (
+                "r/u/tasks/main.yml",
+                "- include_role: {name: web}\n- debug: {msg: \"{{ k | default('no') }}\"}\n",
+            ),
+            ("a/roles/web/tasks/main.yml", "- command: a\n"),
+            ("b/roles/web/tasks/main.yml", "- command: b\n"),
+            ("r/y/defaults/main.yml", "k: t\n"),
+            ("r/y/tasks/main.yml", "- command: y\n"),
+        ],
+        paths: &["--project-root", ".", "site.yml"],
+        status: 0,
+        has: &["param k: string"],
+        lacks: &[],
+    },
+    Row {
+        name: "the fourth of alternating playbooks without the value",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: a/p1.yml\n- import_playbook: b/p2.yml\n- import_playbook: a/p3.yml\n- import_playbook: b/p4.yml\n",
+            ),
+            (
+                "a/p1.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p2.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "a/p3.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/p4.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "r/u/tasks/main.yml",
+                "- include_role: {name: web}\n- debug: {msg: \"{{ k | default('no') }}\"}\n",
+            ),
+            ("a/roles/web/tasks/main.yml", "- command: a\n"),
+            ("b/roles/web/tasks/main.yml", "- command: b\n"),
+            ("r/y/defaults/main.yml", "k: t\n"),
+            ("r/y/tasks/main.yml", "- command: y\n"),
+        ],
+        paths: &["--project-root", ".", "site.yml"],
+        status: 0,
+        has: &["param k: string = \"no\""],
+        lacks: &[],
+    },
+    Row {
+        name: "an entry of a role does not stand for its main tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [x, y]\n",
+            ),
+            ("roles/x/meta/main.yml", "dependencies: [u]\n"),
+            ("roles/x/tasks/main.yml", "- command: x\n"),
+            ("roles/y/meta/main.yml", "dependencies: [x2, u]\n"),
+            (
+                "roles/y/tasks/main.yml",
+                "- include_role: {name: u, tasks_from: other}\n- debug: {msg: \"{{ v }}\"}\n",
+            ),
+            ("roles/x2/tasks/main.yml", "- set_fact: {v: changed}\n"),
+            ("roles/u/tasks/main.yml", "- set_fact: {v: from-u}\n"),
+            ("roles/u/tasks/other.yml", "- command: other\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: y runs u again, which sets v again"],
+        lacks: &[],
+    },
+    Row {
+        name: "a module for this machine does not serve another host",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: a/one.yml\n- import_playbook: b/two.yml\n- import_playbook: a/three.yml\n",
+            ),
+            (
+                "a/one.yml",
+                "- hosts: localhost\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "b/two.yml",
+                "- hosts: localhost\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "a/three.yml",
+                "- hosts: web\n  gather_facts: false\n  roles: [../r/u]\n",
+            ),
+            (
+                "r/u/tasks/main.yml",
+                "- include_role: {name: web}\n- command: u\n  vars: {ansible_user: bob}\n",
+            ),
+            ("a/roles/web/tasks/main.yml", "- command: a\n"),
+            ("b/roles/web/tasks/main.yml", "- command: b\n"),
+        ],
+        paths: &["--project-root", ".", "site.yml"],
+        status: 1,
+        has: &["ansible_user is not converted"],
+        lacks: &[],
+    },
+    Row {
+        name: "the modules inside an earlier one are taken with it",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: a/p1.yml\n- import_playbook: b/p2.yml\n- import_playbook: a/p3.yml\n- import_playbook: b/p4.yml\n",
+            ),
+            (
+                "a/p1.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/x]\n",
+            ),
+            (
+                "b/p2.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/x]\n",
+            ),
+            (
+                "a/p3.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: 1}\n  roles: [../r/x]\n",
+            ),
+            (
+                "b/p4.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {k: s}\n  roles: [../r/u]\n",
+            ),
+            ("r/x/meta/main.yml", "dependencies: [u]\n"),
+            ("r/x/tasks/main.yml", "- command: x\n"),
+            (
+                "r/u/tasks/main.yml",
+                "- include_role: {name: web}\n- debug: {msg: \"{{ k | default('no') }}\"}\n",
+            ),
+            ("a/roles/web/tasks/main.yml", "- command: a\n"),
+            ("b/roles/web/tasks/main.yml", "- command: b\n"),
+        ],
+        paths: &["--project-root", ".", "site.yml"],
+        status: 0,
+        has: &["param k: string\n", "param k: int\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "a file of tasks takes the files of the role that includes it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [A, C]\n",
+            ),
+            (
+                "roles/A/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            (
+                "roles/C/tasks/main.yml",
+                "- include_tasks: ../../../shared/t.yml\n",
+            ),
+            ("roles/A/files/f.txt", "file of A"),
+            ("roles/C/files/f.txt", "file of C"),
+            ("shared/t.yml", "- copy: {src: f.txt, dest: /srv/f}\n"),
+        ],
+        paths: &["--project-root", ".", "a.yml"],
+        status: 0,
+        has: &["file of A", "file of C"],
+        lacks: &[],
+    },
+    Row {
         name: "a fact and a variable of a task with one name",
         files: &[(
             "a.yml",
@@ -18527,6 +18753,520 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Writes `files` below a new directory. A text that starts with `-> ` is the
+/// target of a link.
+#[cfg(unix)]
+fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        match text.strip_prefix("-> ") {
+            Some(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+            None => fs::write(path, text).unwrap(),
+        }
+    }
+    dir
+}
+
+/// Ansible 2.22 treats an existing file as the first match. It runs
+/// no task from that path or from the directory of a later candidate.
+#[cfg(unix)]
+#[test]
+fn an_outside_file_cannot_select_a_later_dependency() {
+    let dir = layout(
+        "file-before-role",
+        &[
+            (
+                "book/site.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [a/b/o]\n",
+            ),
+            ("book/roles/a/b/o/tasks/main.yml", "- command: own\n"),
+            (
+                "book/roles/a/b/o/meta/main.yml",
+                "dependencies: [../../x/r]\n",
+            ),
+            ("book/roles/x/r/tasks/main.yml", "- command: wrong\n"),
+            ("x/r", "ordinary file\n"),
+        ],
+    );
+    let (code, log) = runcil(
+        &dir.join("book"),
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 1, "{log}");
+    assert!(
+        log.contains("expected a relative role inside the project"),
+        "{log}"
+    );
+    for data in tree(&dir.join("book/out")).values() {
+        assert!(!String::from_utf8_lossy(data).contains("exec \"wrong\""));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Only the first play has a conflicting handler. The last must give
+/// the same notification as it does when converted alone, even if the
+/// shared role is an older variant under another playbook directory.
+#[cfg(unix)]
+#[test]
+fn a_role_does_not_keep_a_handler_conflict_from_another_play() {
+    let clean = "- hosts: all\n  gather_facts: false\n  roles: [../shared/u]\n";
+    let conflict = format!("{clean}  handlers:\n    - name: restart\n      command: play\n");
+    for (case, order) in [
+        ("alone", "- import_playbook: a/three.yml\n"),
+        (
+            "last",
+            "- import_playbook: a/one.yml\n- import_playbook: a/three.yml\n",
+        ),
+        (
+            "older",
+            "- import_playbook: a/one.yml\n- import_playbook: b/two.yml\n- import_playbook: a/three.yml\n",
+        ),
+    ] {
+        let dir = layout(
+            &format!("role-conflict-{case}"),
+            &[
+                ("site.yml", order),
+                ("a/one.yml", &conflict),
+                ("b/two.yml", clean),
+                ("a/three.yml", clean),
+                ("a/roles/web/tasks/main.yml", "- command: first\n"),
+                ("b/roles/web/tasks/main.yml", "- command: second\n"),
+                (
+                    "shared/u/tasks/main.yml",
+                    "- include_role: {name: web}\n- command: configure\n  notify: restart\n",
+                ),
+                (
+                    "shared/u/handlers/main.yml",
+                    "- name: restart\n  command: local\n",
+                ),
+            ],
+        );
+        let (code, log) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        );
+        assert_eq!(code, i32::from(case != "alone"), "{case}: {log}");
+        assert_eq!(
+            log.contains("another meaning"),
+            case != "alone",
+            "{case}: {log}"
+        );
+        let out = dir.join("out");
+        let third = fs::read_to_string(out.join("three.rcl")).unwrap();
+        let module = third
+            .lines()
+            .find(|line| line.starts_with("import \"./roles/shared_u/"))
+            .and_then(|line| line.split('"').nth(1))
+            .unwrap_or_else(|| panic!("{case}: {third}"));
+        let text = fs::read_to_string(out.join(module)).unwrap();
+        assert!(
+            text.contains("notify: restart") && !text.contains("fail \""),
+            "{case}: {text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Ansible 2.22 runs the role with the text `want` in each of these layouts.
+#[cfg(unix)]
+#[test]
+fn a_path_with_parents_and_a_link_find_the_role_of_ansible() {
+    const OWN: &str = "- command: own\n";
+    const WANT: &str = "- command: want\n";
+    const OTHER: &str = "- command: other\n";
+    let play = |role: &str| format!("- hosts: all\n  gather_facts: false\n  roles: [{role}]\n");
+    let needs = |role: &str| format!("dependencies: [{role}]\n");
+    // The name, the playbook, the options and the files.
+    type Layout<'a> = (&'a str, &'a str, &'a [&'a str], Vec<(&'a str, String)>);
+    let cases: [Layout<'_>; 8] = [
+        (
+            "linked roles",
+            "playbooks/site.yml",
+            &[],
+            vec![
+                ("playbooks/site.yml", play("g/o")),
+                ("playbooks/roles", "-> ../roles".into()),
+                ("roles/g/o/tasks/main.yml", OWN.into()),
+                ("roles/g/o/meta/main.yml", needs("../r")),
+                ("roles/r/tasks/main.yml", WANT.into()),
+            ],
+        ),
+        (
+            "linked roles, further up",
+            "playbooks/site.yml",
+            &[],
+            vec![
+                ("playbooks/site.yml", play("app/web")),
+                ("playbooks/roles", "-> ../roles".into()),
+                ("roles/app/web/tasks/main.yml", OWN.into()),
+                ("roles/app/web/meta/main.yml", needs("../../common/base")),
+                ("common/base/tasks/main.yml", WANT.into()),
+            ],
+        ),
+        (
+            "configured",
+            "playbooks/sub/site.yml",
+            &["--role-dir", "roles"],
+            vec![
+                ("playbooks/sub/site.yml", play("../../shared/r")),
+                ("shared/r/tasks/main.yml", WANT.into()),
+                ("roles/o/tasks/main.yml", OWN.into()),
+            ],
+        ),
+        (
+            "above the root first",
+            "site.yml",
+            &[],
+            vec![
+                ("site.yml", play("a/b/o")),
+                ("roles/a/b/o/tasks/main.yml", OWN.into()),
+                ("roles/a/b/o/meta/main.yml", needs("../../x/r")),
+                ("roles/x/r/tasks/main.yml", WANT.into()),
+            ],
+        ),
+        (
+            "linked role",
+            "site.yml",
+            &[],
+            vec![
+                ("site.yml", play("o")),
+                ("roles/o", "-> ../vendor/o".into()),
+                ("vendor/o/tasks/main.yml", OWN.into()),
+                ("vendor/o/meta/main.yml", needs("r")),
+                ("vendor/r/tasks/main.yml", WANT.into()),
+                ("r/tasks/main.yml", OTHER.into()),
+            ],
+        ),
+        (
+            "linked role, top level",
+            "playbooks/site.yml",
+            &[],
+            vec![
+                ("playbooks/site.yml", play("o")),
+                ("playbooks/roles/o", "-> ../../vendor/o".into()),
+                ("vendor/o/tasks/main.yml", OWN.into()),
+                ("vendor/o/meta/main.yml", needs("r")),
+                ("vendor/r/tasks/main.yml", WANT.into()),
+                ("roles/r/tasks/main.yml", OTHER.into()),
+            ],
+        ),
+        (
+            "top level",
+            "playbooks/site.yml",
+            &[],
+            vec![
+                ("playbooks/site.yml", play("web")),
+                ("roles/web/tasks/main.yml", WANT.into()),
+            ],
+        ),
+        // Ansible finds no role there.
+        (
+            "top level, configured",
+            "playbooks/site.yml",
+            &["--role-dir", "services"],
+            vec![
+                ("playbooks/site.yml", play("web")),
+                ("roles/web/tasks/main.yml", OTHER.into()),
+                ("services/o/tasks/main.yml", OTHER.into()),
+            ],
+        ),
+    ];
+    for (i, (name, entry, options, files)) in cases.into_iter().enumerate() {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let dir = layout(&format!("role-layout-{i}"), &files);
+        let mut args = vec!["convert", "--project-root", ".", entry, "-o", "out"];
+        args.extend(options);
+        let (code, report) = runcil(&dir, &args);
+        let found = files.iter().any(|(_, text)| *text == WANT);
+        assert_eq!(code, i32::from(!found), "{name}: {report}");
+        let out = tree(&dir.join("out"));
+        let has = |word: &str| {
+            let word = format!("exec \"{word}\"");
+            out.values()
+                .any(|b| String::from_utf8_lossy(b).contains(&word))
+        };
+        assert_eq!(has("want"), found, "{name}");
+        assert!(!has("other"), "{name}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The plays `one` and `three` of the directory `a` find another role `web`
+/// than the play `two` of `b`, and `u` calls it.
+#[cfg(unix)]
+#[test]
+fn a_call_takes_an_earlier_module_only_for_the_same_values() {
+    let play = |vars: &str, roles: &str| {
+        format!("- hosts: all\n  gather_facts: false\n  vars: {{{vars}}}\n  roles: [{roles}]\n")
+    };
+    let guarded = "- include_role: {name: web}\n- debug: {msg: \"{{ v | default('none') }}\"}\n";
+    let show = "- debug: {msg: \"{{ v | default('none') }}\"}\n";
+    // The plays, u, a/web and b/web, whether all is converted, and the
+    // modules of u.
+    type Case<'a> = (&'a str, [String; 3], &'a str, [&'a str; 2], &'a str, usize);
+    let cases: [Case<'_>; 7] = [
+        (
+            "the same",
+            [
+                play("v: 1", "../r/u"),
+                play("v: 1", "../r/u"),
+                play("v: 1", "../r/u"),
+            ],
+            guarded,
+            ["- command: a\n", "- command: b\n"],
+            "",
+            2,
+        ),
+        (
+            "another type",
+            [
+                play("v: 1", "../r/u"),
+                play("v: s", "../r/u"),
+                play("v: s", "../r/u"),
+            ],
+            guarded,
+            ["- command: a\n", "- command: b\n"],
+            "",
+            3,
+        ),
+        (
+            "no value",
+            [
+                play("v: 1", "../r/u"),
+                play("", "../r/u"),
+                play("", "../r/u"),
+            ],
+            guarded,
+            ["- command: a\n", "- command: b\n"],
+            "",
+            3,
+        ),
+        (
+            "a value for a role inside",
+            [
+                play("", "../r/u"),
+                play("w: x", "../r/u"),
+                play("w: x", "../r/u"),
+            ],
+            guarded,
+            ["- command: a\n", "- command: b\n"],
+            "",
+            3,
+        ),
+        (
+            "a default of a later role",
+            [
+                play("", "../r/u"),
+                play("", "../r/u"),
+                play("", "../r/u, ../r/gives"),
+            ],
+            guarded,
+            ["- command: a\n", "- command: b\n"],
+            "which Ansible gives to the whole play",
+            3,
+        ),
+        (
+            "the second run",
+            [
+                play("", "../r/x"),
+                play("", "../r/x, ../r/y"),
+                play("", "../r/x, ../r/y"),
+            ],
+            "- include_role: {name: web}\n",
+            ["- set_fact: {v: from-web}\n", "- command: b\n"],
+            "runs u again, which sets v again",
+            2,
+        ),
+        (
+            "the second run of the other one",
+            [
+                play("", "../r/x"),
+                play("", "../r/x, ../r/y"),
+                play("", "../r/x"),
+            ],
+            "- include_role: {name: web}\n",
+            ["- set_fact: {v: from-web}\n", "- command: b\n"],
+            "",
+            2,
+        ),
+    ];
+    for (i, (name, [one, two, three], u, [a, b], why, count)) in cases.iter().enumerate() {
+        let dir = layout(
+            &format!("earlier-module-{i}"),
+            &[
+                (
+                    "site.yml",
+                    "- import_playbook: a/one.yml\n- import_playbook: b/two.yml\n- import_playbook: a/three.yml\n",
+                ),
+                ("a/one.yml", one),
+                ("b/two.yml", two),
+                ("a/three.yml", three),
+                ("r/u/tasks/main.yml", u),
+                ("r/x/meta/main.yml", "dependencies: [u]\n"),
+                ("r/x/tasks/main.yml", "- command: x\n"),
+                ("r/x2/tasks/main.yml", "- set_fact: {v: changed}\n"),
+                ("r/y/meta/main.yml", "dependencies: [x2, u]\n"),
+                ("r/y/tasks/main.yml", show),
+                ("r/gives/defaults/main.yml", "v: t\n"),
+                ("r/gives/tasks/main.yml", "- command: gives\n"),
+                ("a/roles/web/tasks/main.yml", a),
+                ("a/roles/web/defaults/main.yml", "w: d\n"),
+                ("b/roles/web/tasks/main.yml", b),
+                ("b/roles/web/defaults/main.yml", "w: d\n"),
+            ],
+        );
+        let (code, report) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        );
+        assert_eq!(code, i32::from(!why.is_empty()), "{name}: {report}");
+        assert!(report.contains(why), "{name}: {report}");
+        let out = tree(&dir.join("out"));
+        let modules = out.keys().filter(|path| path.contains("/u/u"));
+        let modules = modules
+            .chain(out.keys().filter(|path| path.contains("_u/")))
+            .count();
+        assert_eq!(modules, *count, "{name}: {:?}", out.keys());
+        let (code, log) = runcil(&dir.join("out"), &["check", "--os", "linux", "."]);
+        assert_eq!(code, 0, "{name}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn roles_with_one_name_keep_their_files_apart() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("same-names-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    for (side, books) in [("a", ["one", "three"]), ("b", ["two", "four"])] {
+        for book in books {
+            put(
+                &format!("{side}/{book}.yml"),
+                "- hosts: all\n  gather_facts: false\n  roles: [../shared/u]\n",
+            );
+        }
+        put(
+            &format!("{side}/roles/web/tasks/main.yml"),
+            "- copy: {src: f.txt, dest: /srv/f}\n",
+        );
+        put(&format!("{side}/roles/web/files/f.txt"), side);
+    }
+    put("shared/u/tasks/main.yml", "- include_role: {name: web}\n");
+    put(
+        "site.yml",
+        "- import_playbook: a/one.yml\n- import_playbook: b/two.yml\n- import_playbook: a/three.yml\n- import_playbook: b/four.yml\n",
+    );
+    let (code, report) = runcil(
+        &dir,
+        &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+    );
+    assert_eq!(code, 0, "{report}");
+    let out = tree(&dir.join("out"));
+    let files = [("web", "a"), ("web_2", "b")];
+    for (role, text) in files {
+        assert_eq!(out[&format!("roles/{role}/files/f.txt")], text.as_bytes());
+        assert!(
+            out.contains_key(&format!("roles/{role}/web.rcl")),
+            "{out:?}"
+        );
+    }
+    // The role between them has one module for each meaning of the name, and
+    // not one for each playbook.
+    let shared = out
+        .keys()
+        .filter(|name| name.starts_with("roles/shared_u/"));
+    assert_eq!(shared.count(), 2, "{:?}", out.keys());
+    for name in ["one", "two", "three", "four"] {
+        let (code, log) = runcil(&dir.join("out"), &["check", &format!("{name}.rcl")]);
+        assert_eq!(code, 0, "{log}");
+    }
+    // As inputs of the command line, too.
+    let (code, report) = runcil(
+        &dir,
+        &["convert", "a/roles/web", "b/roles/web", "-o", "roles"],
+    );
+    assert_eq!(code, 0, "{report}");
+    let out = tree(&dir.join("roles"));
+    for (role, text) in files {
+        assert_eq!(out[&format!("roles/{role}/files/f.txt")], text.as_bytes());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_playbook_must_name_a_sibling_role_directory_for_calls_but_not_dependencies() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-sibling-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [more/wrapper]\n",
+    );
+    put("more/leaf/tasks/main.yml", "- debug: {msg: sibling-only}\n");
+    fs::create_dir(dir.join("other")).unwrap();
+    let verify = |directories: &[&str], accepted: bool| {
+        let _ = fs::remove_dir_all(dir.join("out"));
+        for (mut args, failure) in [
+            (vec!["convert", "site.yml", "-o", "out"], 1),
+            (vec!["check", "--os", "linux", "site.yml"], 3),
+        ] {
+            for name in directories {
+                args.extend(["--role-dir", *name]);
+            }
+            let (code, report) = runcil(&dir, &args);
+            assert_eq!(
+                code,
+                if accepted { 0 } else { failure },
+                "{args:?}: {report}"
+            );
+            if !accepted {
+                assert!(
+                    report.contains("leaf") && report.contains("--role-dir"),
+                    "{report}"
+                );
+            }
+        }
+        let exported = dir.join("out");
+        let selected = exported.is_dir()
+            && tree(&exported)
+                .values()
+                .any(|b| String::from_utf8_lossy(b).contains("sibling-only"));
+        assert_eq!(selected, accepted, "{directories:?}");
+    };
+    for action in ["include_role", "import_role"] {
+        for prefix in ["", "ansible.builtin.", "ansible.legacy."] {
+            put(
+                "more/wrapper/tasks/main.yml",
+                &format!("- {prefix}{action}: {{name: leaf}}\n"),
+            );
+            verify(&[], false);
+            verify(&["other"], false);
+            verify(&["other", "more"], true);
+        }
+    }
+    put("more/wrapper/tasks/main.yml", "- debug: {msg: wrapper}\n");
+    put("more/wrapper/meta/main.yml", "dependencies: [leaf]\n");
+    verify(&[], true);
+    verify(&["other"], true);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_role_does_not_find_a_role_inside_itself() {
     let dir =
@@ -18612,6 +19352,31 @@ fn a_role_does_not_find_a_role_inside_itself() {
             .any(|b| b.windows(text.len()).any(|w| w == text))
     };
     assert!(has(b"outer") && has(b"beside"), "{:?}", out.keys());
+    // Ansible looks beside the playbook itself before it gives up. Only a
+    // dependency is found next to the calling role before that.
+    put("sub/r/tasks/main.yml", "- command: book\n");
+    put("more/o/tasks/main.yml", "- command: own\n");
+    for (name, tasks, meta, want) in [
+        ("include", "- include_role: {name: r}\n", "", "book"),
+        ("import", "- import_role: {name: r}\n", "", "book"),
+        ("up", "- include_role: {name: ../sub/r}\n", "", "book"),
+        ("dependency", "- command: own\n", "[r]", "beside"),
+        ("dependency up", "- command: own\n", "[../r]", "book"),
+    ] {
+        put("more/o/tasks/main.yml", tasks);
+        put("more/o/meta/main.yml", &format!("dependencies: {meta}\n"));
+        let _ = fs::remove_dir_all(dir.join("out"));
+        let args = ["convert", "--project-root", ".", "sub/p.yml", "-o", "out"];
+        let (code, report) = runcil(&dir, &args);
+        assert_eq!(code, 0, "{name}: {report}");
+        let out = tree(&dir.join("out"));
+        for text in ["beside", "book", "outer"] {
+            let has = out
+                .values()
+                .any(|b| String::from_utf8_lossy(b).contains(&format!("exec \"{text}\"")));
+            assert_eq!(has, text == want, "{name}: {text}");
+        }
+    }
     // Without a playbook, the directory inside the role is not searched either.
     put("roles/o/tasks/main.yml", "- include_role: {name: r}\n");
     put("roles/o/meta/main.yml", "dependencies: []\n");

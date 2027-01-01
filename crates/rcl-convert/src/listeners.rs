@@ -45,8 +45,8 @@ pub(crate) struct Call {
     /// The role of the task.
     pub role: Option<PathBuf>,
     pub name: String,
-    /// The task is reported.
-    pub told: bool,
+    /// The failure already written into this module, if any.
+    pub reported: Option<Reason>,
     /// The literal action copied from a role that drained its own queue.
     pub copied: Option<String>,
 }

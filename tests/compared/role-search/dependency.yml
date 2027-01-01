@@ -1,0 +1,5 @@
+# A dependency is found beside the caller first.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [more/needs]

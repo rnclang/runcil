@@ -1,0 +1,2 @@
+- copy: {src: f.txt, dest: "{{ out }}/{{ name }}-a", mode: "0600"}
+- template: {src: t.j2, dest: "{{ out }}/{{ name }}-a.conf", mode: "0600"}

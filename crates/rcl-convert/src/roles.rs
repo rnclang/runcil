@@ -50,11 +50,15 @@ struct Shared {
     claims: HashMap<PathBuf, (Vec<u8>, Option<PathBuf>)>,
     /// The scenarios and the modules of the result.
     sources: HashSet<PathBuf>,
-    /// The modules by the role or the file of tasks that they come from.
-    modules: HashMap<PathBuf, Rc<Module>>,
+    /// The modules by the role or the file of tasks that they come from. A
+    /// role has several if a name in it means something else for a caller.
+    modules: HashMap<PathBuf, Vec<Rc<Module>>>,
     /// A named entry runs as a role. A direct task import of the very
     /// same file must not reuse the role's defaults and handlers.
-    named_roles: HashMap<PathBuf, Rc<Module>>,
+    named_roles: HashMap<PathBuf, Vec<Rc<Module>>>,
+    /// The roles by the directories of the result that have their files, in
+    /// small letters: some disks do not tell them apart.
+    homes: HashMap<String, PathBuf>,
     /// Portable names for absolute playbook-relative inputs, in encounter order.
     source_ids: HashMap<PathBuf, usize>,
     /// The roles and the files of tasks that are being converted.
@@ -370,6 +374,23 @@ impl Project {
         format!("sources/{id}/{name}")
     }
 
+    /// The directory of the result for the module and the files of the role in
+    /// `dir`: `out`, or `out` with a number if it has those of another role.
+    fn home(&self, out: PathBuf, dir: &Path) -> PathBuf {
+        let (role, homes) = (key(dir), &mut self.shared.borrow_mut().homes);
+        let mut path = out.clone();
+        let mut n = 1;
+        loop {
+            let name = path.to_string_lossy().to_lowercase();
+            if homes.entry(name).or_insert_with(|| role.clone()) == &role {
+                return path;
+            }
+            n += 1;
+            path.as_mut_os_string().clear();
+            path.push(format!("{}_{n}", out.display()));
+        }
+    }
+
     /// The name of a new source file in `dir`: `base`, or `base` with a
     /// number.
     pub fn source(&self, dir: &Path, base: &str) -> PathBuf {
@@ -638,7 +659,33 @@ impl Project {
     }
 
     fn module(&self, key: &Path) -> Option<Rc<Module>> {
-        self.shared.borrow().modules.get(key).cloned()
+        self.shared.borrow().modules.get(key)?.last().cloned()
+    }
+
+    /// Puts `module` at the end of the modules of its role or file.
+    fn take(&self, module: &Rc<Module>) {
+        let shared = &mut *self.shared.borrow_mut();
+        for all in [&mut shared.modules, &mut shared.named_roles] {
+            let Some(made) = all.get_mut(&module.key) else {
+                continue;
+            };
+            if let Some(at) = made.iter().position(|m| Rc::ptr_eq(m, module)) {
+                let last = made.remove(at);
+                made.push(last);
+            }
+        }
+    }
+
+    /// The modules of the role or the file `key`, the last one first. `named`
+    /// is for an entry of a role that `tasks_from` names.
+    fn modules(&self, key: &Path, named: bool) -> Vec<Rc<Module>> {
+        let shared = self.shared.borrow();
+        let all = match named {
+            true => &shared.named_roles,
+            false => &shared.modules,
+        };
+        let all = all.get(key).map(Vec::as_slice).unwrap_or_default();
+        all.iter().rev().cloned().collect()
     }
 
     /// Notes that the role or the file `key` is being converted. `false` if
@@ -761,6 +808,15 @@ pub struct Module {
     pub handlers: Vec<(String, String)>,
     /// The roles that it runs, itself included, each with its variables.
     pub ran: Vec<(PathBuf, String)>,
+    /// The role or the file that it comes from.
+    key: PathBuf,
+    /// The directory of the role or of the playbook.
+    dir: PathBuf,
+    /// The modules that it invokes, by the role or the file, also those of the
+    /// modules in it.
+    inner: HashMap<PathBuf, Rc<Module>>,
+    /// What its caller knew: see [`Outer::known`].
+    known: String,
     /// The `become` and `become_user` around the place for which it was
     /// converted.
     pub(crate) run: Elevation,
@@ -811,6 +867,12 @@ pub struct Module {
     pub(crate) late: Vec<crate::flush::Late>,
 }
 
+impl std::fmt::Debug for Module {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the module {}", self.path.display())
+    }
+}
+
 /// A variable of the caller of a module.
 #[derive(Debug, Clone)]
 pub struct Hint {
@@ -859,6 +921,22 @@ pub(crate) struct SourceScope {
     pub(crate) callers: Vec<PathBuf>,
 }
 
+impl Outer {
+    /// What decides how a module is converted. Another caller with the same
+    /// knowledge can take the module.
+    fn known(&self, project: &Project) -> String {
+        let hints: BTreeMap<_, _> = self.hints.iter().collect();
+        let open: BTreeMap<_, _> = self.open.iter().collect();
+        let foreign: BTreeMap<_, _> = self.foreign.iter().collect();
+        let wins: BTreeSet<_> = self.wins.iter().collect();
+        // A handler of the role before can be copied into the module.
+        let previous = self.previous.iter().map(|h| (&h.name, shape(&h.node)));
+        let previous: Vec<_> = previous.collect();
+        let (run, here) = (&self.run, project.is_here());
+        format!("{hints:?} {open:?} {foreign:?} {wins:?} {previous:?} {run:?} {here}")
+    }
+}
+
 impl SourceScope {
     fn in_role(&self, name: &str, dir: &Path) -> Self {
         Self {
@@ -886,12 +964,17 @@ impl SourceScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Find {
     name: String,
+    /// The caller depends on it.
+    needed: bool,
     /// The directories of the role that calls it. A file of tasks has those of
     /// its caller.
     dirs: Option<Vec<PathBuf>>,
     /// Its directory, or nothing if there is no such role.
     dir: Option<PathBuf>,
 }
+
+/// Whether a module can be used for a call.
+type Fits<'f, P> = &'f dyn Fn(&P, &Module) -> bool;
 
 /// What the caller of a module knows about the variables that it reads.
 #[derive(Debug, Clone, Default)]
@@ -1047,6 +1130,8 @@ fn task_entry(dir: &Path, arg: &Arg) -> Result<PathBuf, Reason> {
 pub(crate) struct RoleCall {
     name: String,
     selector: Option<Arg>,
+    /// Another role depends on it.
+    needed: bool,
 }
 
 impl RoleCall {
@@ -1054,6 +1139,15 @@ impl RoleCall {
         Self {
             name,
             selector: None,
+            needed: false,
+        }
+    }
+
+    /// A role that another one depends on.
+    pub(crate) fn needed(name: String) -> Self {
+        Self {
+            needed: true,
+            ..Self::main(name)
         }
     }
 
@@ -1063,7 +1157,8 @@ impl RoleCall {
         dirs: &[PathBuf],
         seen: &mut HashSet<PathBuf>,
     ) -> Option<Role> {
-        let dir = find_role(&self.name, dirs, play.outer.sources.book.as_deref(), "").ok()?;
+        let book = play.outer.sources.book.as_deref();
+        let dir = find_role(&self.name, dirs, book, self.needed, "").ok()?;
         let entry = self
             .selector
             .as_ref()
@@ -1188,12 +1283,18 @@ pub(crate) fn key(path: &Path) -> PathBuf {
     disk::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// The directory of the role `name` in one of `dirs`. `place` says in the
-/// error where it should be.
+/// The directory of the role `name`. `dirs` are the directories for roles in
+/// the caller and around it, and `book` is that of the playbook. Ansible goes
+/// through `roles` of the playbook, the configured directories, for a role
+/// that another one needs (`needed`) the directory around the caller, and then
+/// the directory of the playbook. A sibling of the caller is a place for a
+/// dependency, not an implicit search path for a task in the playbook.
+/// `roles` of the project can follow. `place` describes a missing role.
 pub(crate) fn find_role(
     name: &str,
     dirs: &[PathBuf],
     book: Option<&Path>,
+    needed: bool,
     place: &str,
 ) -> Result<PathBuf, Reason> {
     let rel = Path::new(name);
@@ -1206,30 +1307,36 @@ pub(crate) fn find_role(
     {
         return Ok(found);
     }
-    let explicit = plain && disk::explicit_roles();
-    let searched = searched(dirs);
-    let found = if explicit {
-        disk::named_role(rel, searched, book)
-            .map_err(|error| format!("the role {name}: {error}"))?
-    } else if plain {
-        // The roles of the playbook come first, also for a role elsewhere.
-        book.map(|dir| dir.join("roles").join(rel))
-            .into_iter()
-            .chain(searched.iter().map(|dir| dir.join(rel)))
-            .chain(disk::project_roles().map(|dir| dir.join(rel)))
-            .find(|path| disk::is_dir(path))
-    } else if rel.starts_with("..") {
-        searched
-            .iter()
-            .find_map(|dir| disk::parent_role(dir, rel).transpose())
-            .transpose()
-            .map_err(|error| format!("the role {name}: {error}"))?
-    } else {
-        None
+    let configured = disk::configured_roles();
+    let explicit = plain && !configured.is_empty();
+    let around = match needed.then(|| linked(dirs)).flatten() {
+        Some(dir) => vec![dir],
+        None => searched(dirs).to_vec(),
     };
+    let around = around.into_iter();
+    let first = match book {
+        Some(dir) => Some(dir.join("roles")),
+        // A role on its own stands in the directory for roles.
+        None => around.clone().next(),
+    };
+    let beside = (needed || book.is_none()).then_some(around);
+    let searched = (first.into_iter().chain(configured))
+        .chain(beside.into_iter().flatten())
+        .chain(book.map(Path::to_owned))
+        .chain(disk::project_roles().filter(|_| plain && !explicit));
+    let found = searched
+        .filter_map(|dir| match (explicit, plain) {
+            (true, _) => disk::named_role(&dir.join(rel)).transpose(),
+            (_, true) => disk::is_dir(dir.join(rel)).then(|| Ok(dir.join(rel))),
+            _ if rel.starts_with("..") => disk::parent_role(&dir, rel).transpose(),
+            _ => None,
+        })
+        .next()
+        .transpose()
+        .map_err(|error| format!("the role {name}: {error}"))?;
     let found = found.ok_or_else(|| match explicit {
-        true => format!("the role {name} is missing from the role search directories"),
-        false => format!("the role {name} is not {place}: put it there and convert again"),
+        true => format!("the role {name} is missing from the role search directories: add its directory with --role-dir"),
+        false => format!("the role {name} is not {place}"),
     })?;
     // Ansible runs it as a role without a collection, which finds other roles
     // and has another name.
@@ -1240,6 +1347,17 @@ pub(crate) fn find_role(
         ));
     }
     Ok(found)
+}
+
+/// The directory around the calling role, if the role is a link to another
+/// place: Ansible looks for its dependencies there.
+fn linked(dirs: &[PathBuf]) -> Option<PathBuf> {
+    let [inner, beside] = dirs else {
+        return None;
+    };
+    let role = key(inner.parent()?);
+    let other = role.parent().filter(|dir| *dir != key(beside))?;
+    Some(disk::relative(other))
 }
 
 /// Those of the directories for roles in which Ansible looks for one. The
@@ -1576,7 +1694,8 @@ pub(crate) fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<
             text,
         }]);
     }
-    Ok(module_of(project, &role, Outer::default(), out)
+    let out = project.home(out.to_owned(), dir);
+    Ok(module_of(project, &role, Outer::default(), &out)
         .asks
         .clone())
 }
@@ -1602,7 +1721,7 @@ pub(crate) fn convert_tasks(project: &Project, path: &Path) -> Result<Vec<Ask>, 
         return Ok(module.asks.clone());
     }
     project.open(&key);
-    let module = p.make_tasks(&key, &files, outer);
+    let module = p.make_tasks(&key, &files, outer, String::new());
     project.close();
     Ok(module.asks.clone())
 }
@@ -1628,6 +1747,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let empty = Input::new(&role.dir.to_string_lossy(), "");
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
+    p.known = outer.known(project);
     p.outer = outer;
     p.st.manager_source = crate::package_manager::Source::FromCaller;
     p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
@@ -1703,15 +1823,20 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         p,
         file,
         path,
-        role.name.clone(),
+        (
+            role.name.clone(),
+            key(role.selected.first().unwrap_or(&role.dir)),
+        ),
         (sets, vars),
         Some(handlers),
     );
     let mut shared = project.shared.borrow_mut();
     if let Some(path) = role.selected.first() {
-        shared.named_roles.insert(key(path), Rc::clone(&done));
+        let named = shared.named_roles.entry(key(path)).or_default();
+        named.push(Rc::clone(&done));
     } else {
-        shared.modules.insert(key(&role.dir), Rc::clone(&done));
+        let modules = shared.modules.entry(key(&role.dir)).or_default();
+        modules.push(Rc::clone(&done));
     }
     done
 }
@@ -1722,7 +1847,7 @@ fn close(
     mut p: Play<'_>,
     mut file: File,
     path: PathBuf,
-    name: String,
+    (name, key): (String, PathBuf),
     (sets, vars): (Vec<String>, Vec<String>),
     handlers: Option<Vec<(String, String)>>,
 ) -> Rc<Module> {
@@ -1791,6 +1916,10 @@ fn close(
         role,
         handlers: handlers.unwrap_or_default(),
         ran: std::mem::take(&mut p.st.ran),
+        key,
+        dir: crate::roles::key(&p.dir),
+        inner: std::mem::take(&mut p.st.took),
+        known: std::mem::take(&mut p.known),
         run: std::mem::take(&mut p.outer.run),
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
@@ -2036,7 +2165,7 @@ impl Play<'_> {
                 roles.insert(key(&role.dir), (role.name.clone(), constant_shape(value)));
             }
             let dirs = dirs_of(&role.dir);
-            let needs = dependencies(&role).into_iter().map(RoleCall::main);
+            let needs = dependencies(&role).into_iter().map(RoleCall::needed);
             todo.extend(needs.map(|call| (call, dirs.clone(), hidden)));
             let tasks = Some(role.dir.join("tasks"));
             nodes.extend(role.tasks.map(|file| (file, dirs, tasks)));
@@ -2261,7 +2390,7 @@ impl Play<'_> {
             args.ignore(&["public", "allow_duplicates", "rolespec_validate"]);
         }
         args.finish()?;
-        let dir = self.role_dir(&name)?;
+        let dir = self.role_dir(&name, false)?;
         let entry = selected
             .as_ref()
             .map(|arg| task_entry(&dir, arg))
@@ -2322,7 +2451,10 @@ impl Play<'_> {
         let in_vars = keys(&role.vars);
         let mut own = keys(&role.defaults);
         own.extend(in_vars.iter().cloned());
-        let mut others: Vec<_> = dependencies(role).into_iter().map(RoleCall::main).collect();
+        let mut others: Vec<_> = dependencies(role)
+            .into_iter()
+            .map(RoleCall::needed)
+            .collect();
         let mut files: Vec<(Input, Node)> = role.vars.iter().cloned().collect();
         for path in role.task_files() {
             if let Some((i, n)) = self.project.load(&path) {
@@ -2785,7 +2917,7 @@ impl Play<'_> {
                     if plain
                         && !items.is_empty()
                         && let Some((path, _)) = self.st.ran.last()
-                        && let Some(module) = self.project.module(path)
+                        && let Some(module) = self.st.took.get(path)
                     {
                         previous = Rc::clone(&module.offers);
                     }
@@ -2865,7 +2997,7 @@ impl Play<'_> {
             }
         };
         let when = self.include_keywords(node, &mut inh)?;
-        let role = self.role_dir(&name)?;
+        let role = self.role_dir(&name, dependency)?;
         let mut shape = shape(node);
         // Ansible tells the roles of a collection apart by their names.
         if let Some((_, name)) = name_in_collection(&name, &role) {
@@ -2939,17 +3071,21 @@ impl Play<'_> {
         Ok(crate::options::joined_and(&when))
     }
 
-    /// The directory of the role `name`.
-    fn role_dir(&mut self, name: &str) -> Result<PathBuf, Reason> {
-        let place = if self.tasks_dir.is_some() {
-            "next to this role"
-        } else {
-            "in roles/ next to the playbook"
-        };
+    /// The directory of the role `name`, on which the caller depends if it is
+    /// `needed`.
+    fn role_dir(&mut self, name: &str, needed: bool) -> Result<PathBuf, Reason> {
         let book = self.outer.sources.book.as_deref();
-        let found = find_role(name, &self.role_dirs, book, place);
+        let place = if self.tasks_dir.is_none() {
+            "in roles/ next to the playbook: put it there and convert again"
+        } else if book.is_some() && !needed {
+            "in the playbook's search path: add its directory with --role-dir"
+        } else {
+            "next to this role: put it there and convert again"
+        };
+        let found = find_role(name, &self.role_dirs, book, needed, place);
         self.finds_role(Find {
             name: name.to_owned(),
+            needed,
             dirs: None,
             dir: found.as_deref().ok().map(key),
         });
@@ -2967,9 +3103,24 @@ impl Play<'_> {
         let book = self.outer.sources.book.as_deref();
         module.finds.iter().all(|find| {
             let dirs = find.dirs.as_ref().unwrap_or(&self.role_dirs);
-            let found = find_role(&find.name, dirs, book, "");
+            let found = find_role(&find.name, dirs, book, find.needed, "");
             found.as_deref().ok().map(key) == find.dir
         })
+    }
+
+    /// An invocation checks every successful notification again. A failed
+    /// one is already a `fail` step in the module. Rebuild it when the
+    /// declaration that caused the failure changes or can now be copied.
+    fn can_reuse(&self, module: &Module) -> bool {
+        self.finds_same(module)
+            && self.has_files_of(module)
+            && module.calls.iter().all(|call| {
+                call.reported.as_ref().is_none_or(|reason| {
+                    drained(&self.outer.listeners, &self.st.previous, &call.name).is_none()
+                        && lost(&self.outer.listeners, call.role.as_deref(), &call.name).as_ref()
+                            == Some(reason)
+                })
+            })
     }
 
     /// The invocation of the module of a role.
@@ -2998,25 +3149,21 @@ impl Play<'_> {
         }
         let key = key(entry.unwrap_or(dir));
         let before = self.project.facts();
-        let cached = if entry.is_some() {
-            self.project.shared.borrow().named_roles.get(&key).cloned()
-        } else {
-            self.project.module(&key)
-        };
+        let made = self.project.modules(&key, entry.is_some());
         let scope = self.outer.sources.in_role(name, dir);
-        let module = match cached
-            .filter(|m| scope.accepts(m) && self.finds_same(m) && self.has_files_of(m))
-        {
-            Some(m) => m,
+        let fits = |p: &Self, m: &Module| scope.accepts(m) && p.can_reuse(m);
+        let module = match made.first().filter(|m| fits(self, m)) {
+            Some(m) => Rc::clone(m),
             None => {
                 if !self.project.open(&key) {
                     return Err(format!("the role {name} depends on itself"));
                 }
-                let made = self.make_role(name, dir, entry, inh, node.line);
+                let made = self.make_role(name, dir, entry, inh, node.line, (&made, &fits));
                 self.project.close();
                 made?
             }
         };
+        self.take(&module);
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
         self.takes_changes(&module);
@@ -3117,7 +3264,8 @@ impl Play<'_> {
         looped: bool,
     ) -> Result<(), Reason> {
         for dir in self.again(module, looped) {
-            let Some(role) = self.project.module(dir) else {
+            let inner = module.inner.get(dir).map(Rc::as_ref);
+            let Some(role) = inner.or((module.key == *dir).then_some(module)) else {
                 continue;
             };
             let mut names: Vec<_> = role.changes.setters.iter().collect();
@@ -3163,6 +3311,45 @@ impl Play<'_> {
         })
     }
 
+    /// Notes that a call takes `module`, which is the last one then.
+    fn take(&mut self, module: &Rc<Module>) {
+        self.project.take(module);
+        let inner = module.inner.iter();
+        let inner = inner.map(|(key, module)| (key.clone(), Rc::clone(module)));
+        self.st.took.extend(inner);
+        self.st.took.insert(module.key.clone(), Rc::clone(module));
+    }
+
+    /// A module that was made before the last one, for a caller that knew the
+    /// same. The modules after it were for another meaning of a name.
+    fn older(
+        &self,
+        made: &[Rc<Module>],
+        known: impl FnOnce() -> String,
+        fits: Fits<'_, Self>,
+    ) -> Option<Rc<Module>> {
+        let older = made.get(1..).filter(|older| !older.is_empty())?;
+        let known = known();
+        let module = older.iter().find(|m| m.known == known && fits(self, m))?;
+        // A new module would have taken the ones inside it again.
+        for inner in module.inner.values() {
+            self.project.take(inner);
+        }
+        Some(Rc::clone(module))
+    }
+
+    /// What decides how a file of tasks with these `words` is converted: the
+    /// caller also says how the variables are used.
+    fn known_in(&self, outer: &Outer, words: &HashSet<String>) -> String {
+        let root = |name: &str| {
+            name.split(['.', '['])
+                .next()
+                .is_some_and(|n| words.contains(n))
+        };
+        let uses: BTreeMap<_, _> = self.uses.iter().filter(|(name, _)| root(name)).collect();
+        format!("{} {uses:?}", outer.known(self.project))
+    }
+
     fn make_role(
         &mut self,
         name: &str,
@@ -3170,6 +3357,7 @@ impl Play<'_> {
         entry: Option<&Path>,
         inh: &Inherit,
         line: usize,
+        (made, fits): (&[Rc<Module>], Fits<'_, Self>),
     ) -> Result<Rc<Module>, Reason> {
         let role = Role::load_from(self.project, name, dir, entry)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
@@ -3187,7 +3375,11 @@ impl Play<'_> {
         self.words_below(names, &mut below);
         let mut outer = self.known_to(&read, &below, inh, line);
         outer.previous = Rc::clone(&self.st.previous);
+        if let Some(module) = self.older(made, || outer.known(self.project), fits) {
+            return Ok(module);
+        }
         let out = Path::new("roles").join(ident(name));
+        let out = self.project.home(out, dir);
         Ok(module_of(self.project, &role, outer, &out))
     }
 
@@ -3516,25 +3708,34 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
-        let module =
-            match self.project.module(key).filter(|m| {
-                self.outer.sources.accepts(m) && self.finds_same(m) && self.has_files_of(m)
-            }) {
-                Some(m) => m,
-                None => {
-                    let mut words = HashSet::new();
-                    let mut names = Vec::new();
-                    for (input, list) in files {
-                        words.extend(self.reading(input, |p| p.file_words(list)));
-                        let roles = run_roles(list).into_iter();
-                        names.extend(roles.map(|name| (name, self.role_dirs.clone())));
-                    }
-                    let mut below = HashSet::new();
-                    self.words_below(names, &mut below);
-                    let outer = self.known_to(&words, &below, inh, node.line);
-                    self.make_tasks(key, files, outer)
+        let made = self.project.modules(key, false);
+        // The file finds its sources in the directory of the role or of the
+        // playbook that includes it.
+        let fits = |p: &Self, m: &Module| {
+            let here = m.dir == crate::roles::key(&p.dir);
+            here && p.outer.sources.accepts(m) && p.can_reuse(m)
+        };
+        let module = match made.first().filter(|m| fits(self, m)) {
+            Some(m) => Rc::clone(m),
+            None => {
+                let mut words = HashSet::new();
+                let mut names = Vec::new();
+                for (input, list) in files {
+                    words.extend(self.reading(input, |p| p.file_words(list)));
+                    let roles = run_roles(list).into_iter();
+                    names.extend(roles.map(|name| (name, self.role_dirs.clone())));
                 }
-            };
+                let mut below = HashSet::new();
+                self.words_below(names, &mut below);
+                let outer = self.known_to(&words, &below, inh, node.line);
+                let known = self.known_in(&outer, &words);
+                match self.older(&made, || known.clone(), &fits) {
+                    Some(module) => module,
+                    None => self.make_tasks(key, files, outer, known),
+                }
+            }
+        };
+        self.take(&module);
         let before = self.project.facts();
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
@@ -3554,7 +3755,13 @@ impl Play<'_> {
         Ok(vec![Item::Step(step)])
     }
 
-    fn make_tasks(&mut self, key: &Path, files: &[(Input, Node)], outer: Outer) -> Rc<Module> {
+    fn make_tasks(
+        &mut self,
+        key: &Path,
+        files: &[(Input, Node)],
+        outer: Outer,
+        known: String,
+    ) -> Rc<Module> {
         let (input, list) = &files[0];
         let stem = Path::new(&*input.path)
             .file_stem()
@@ -3562,6 +3769,7 @@ impl Play<'_> {
             .unwrap_or_else(|| "tasks".into());
         let path = self.project.source(&self.out, &ident(&stem));
         let mut p = Play::new(self.project, input.clone(), &self.dir, &self.out);
+        p.known = known;
         p.outer = outer;
         p.st.manager_source = crate::package_manager::Source::FromCaller;
         p.uses.clone_from(&self.uses);
@@ -3585,12 +3793,15 @@ impl Play<'_> {
         for (input, list) in files {
             p.reading(input, |p| p.sets(list, &mut sets));
         }
-        let done = close(p, file, path, stem, (sets, Vec::new()), None);
+        let names = (stem, key.to_owned());
+        let done = close(p, file, path, names, (sets, Vec::new()), None);
         self.project
             .shared
             .borrow_mut()
             .modules
-            .insert(key.to_owned(), Rc::clone(&done));
+            .entry(key.to_owned())
+            .or_default()
+            .push(Rc::clone(&done));
         done
     }
 
@@ -3777,7 +3988,7 @@ impl Play<'_> {
         if let Some(reason) = module.misplaced(&inh.elevation.within(&self.outer.run)) {
             return Err(reason);
         }
-        for call in module.calls.iter().filter(|c| !c.told) {
+        for call in module.calls.iter().filter(|c| c.reported.is_none()) {
             if let Some(action) = &call.copied {
                 // A cached module may be invoked in a different play. Check
                 // the declaration and the queue again at each invocation.
@@ -4351,7 +4562,7 @@ impl Play<'_> {
             todo.extend(
                 dependencies(&role)
                     .into_iter()
-                    .map(|n| (RoleCall::main(n), dirs.clone())),
+                    .map(|n| (RoleCall::needed(n), dirs.clone())),
             );
         }
         vars
@@ -4662,6 +4873,7 @@ fn imported_role(task: &Node) -> Option<RoleCall> {
     Some(RoleCall {
         name: name.to_owned(),
         selector: entry.map(Arg::of),
+        needed: false,
     })
 }
 
@@ -4673,7 +4885,10 @@ pub(crate) fn run_roles(node: &Node) -> Vec<RoleCall> {
 /// The roles that `role` runs: those that it depends on, and those that its
 /// tasks name.
 pub(crate) fn roles_of(project: &Project, role: &Role) -> Vec<RoleCall> {
-    let mut out: Vec<_> = dependencies(role).into_iter().map(RoleCall::main).collect();
+    let mut out: Vec<_> = dependencies(role)
+        .into_iter()
+        .map(RoleCall::needed)
+        .collect();
     for path in role.task_files() {
         if let Some((_, node)) = project.load(&path) {
             out.extend(run_roles(&node));
@@ -4700,6 +4915,7 @@ fn roles_in(node: &Node, modules: &[&str]) -> Vec<RoleCall> {
                     out.push(RoleCall {
                         name: name.to_owned(),
                         selector,
+                        needed: false,
                     });
                 }
             }
