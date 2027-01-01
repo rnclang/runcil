@@ -197,6 +197,9 @@ or if --deny is given and there was advice, 2 for invalid options, an
 unreadable file or an error of runcil.yaml, and 3 if the check failed.
 
   --deny                   Fail if there is advice
+  --fix                    Apply safe fixes in the selected files or directories
+                           (default: current directory) and check again.
+                           Decimal file permissions through 511 become octal.
   --target os/arch         The build target that selects the source. Without
                            it, this machine
   --os name                Check the steps of each entry file as on a host

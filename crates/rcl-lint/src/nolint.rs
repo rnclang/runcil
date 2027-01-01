@@ -507,6 +507,7 @@ pub fn suppress(
                             ),
                             owner: None,
                             property: None,
+                            fix: None,
                         });
                     }
                 }

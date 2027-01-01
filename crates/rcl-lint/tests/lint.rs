@@ -98,6 +98,7 @@ fn advice(source: &str, rules: &[&str], findings: &[(&str, u32, u32)]) -> Vec<(S
                 message: String::new(),
                 owner,
                 property,
+                fix: None,
             }
         })
         .collect();

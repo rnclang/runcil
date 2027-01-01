@@ -423,6 +423,7 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
                         message: String::new(),
                         owner,
                         property,
+                        fix: None,
                     }
                 })
             })

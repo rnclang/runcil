@@ -37,8 +37,8 @@ pub(crate) struct Tree<'a> {
     /// The primary parameters of the operations that these modules declare,
     /// by the alias and the name.
     exported: HashMap<(&'a str, &'a str), &'a str>,
-    /// The standard packages that the file imports, by their aliases.
-    packages: HashMap<&'a str, String>,
+    /// Imported package aliases. Only standard packages have a standard name.
+    packages: HashMap<&'a str, Option<String>>,
     /// The aliases of the imports of the prelude (section 28.8).
     prelude: HashSet<&'a str>,
     /// The record types that the file declares, which its operations see.
@@ -77,9 +77,8 @@ impl<'a> Tree<'a> {
                         prelude.insert(import.alias.name.as_str());
                     } else if path.as_ref().is_some_and(|p| p.starts_with('.')) {
                         modules.insert(import.alias.name.as_str(), path);
-                    } else if let Some(name) =
-                        path.and_then(|p| p.strip_prefix("std/").map(str::to_owned))
-                    {
+                    } else {
+                        let name = path.and_then(|p| p.strip_prefix("std/").map(str::to_owned));
                         packages.insert(import.alias.name.as_str(), name);
                     }
                 }
@@ -178,6 +177,7 @@ impl<'a> Tree<'a> {
             message,
             owner,
             property: property.map(str::to_owned),
+            fix: None,
         }
     }
 
@@ -211,7 +211,7 @@ impl<'a> Tree<'a> {
     }
 
     /// The head of an invocation without a session before it.
-    fn head<'i>(&self, invoke: &'i Invoke) -> &'i [Ident] {
+    pub(crate) fn head<'i>(&self, invoke: &'i Invoke) -> &'i [Ident] {
         let head = invoke.operation_head();
         match head {
             [session, rest @ ..]
@@ -300,14 +300,26 @@ impl<'a> Tree<'a> {
         if self.module(invoke) || self.contracted(invoke).is_some() {
             return None;
         }
-        let head = self.head(invoke);
-        let name = match head {
-            [alias, rest @ ..] if let Some(package) = self.packages.get(alias.name.as_str()) => {
-                format!("{package}/{}", self.name(rest))
-            }
-            _ => format!("prelude/{}", self.name(head)),
-        };
-        STD.get(&name)
+        STD.get(&self.standard_name(self.head(invoke))?)
+    }
+
+    /// The qualified name in the standard library, also for a head in
+    /// `defaults for`, where the first part can never be a session.
+    pub(crate) fn standard_name(&self, head: &[Ident]) -> Option<String> {
+        let alias = head.first()?.name.as_str();
+        if self.modules.contains_key(alias) {
+            return None;
+        }
+        if let Some(package) = self.packages.get(alias) {
+            let package = package.as_deref()?;
+            let op = head[1..]
+                .iter()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            return Some(format!("{package}/{op}"));
+        }
+        Some(format!("prelude/{}", self.name(head)))
     }
 
     /// The value that the `defaults` of `scope` give an invocation for the

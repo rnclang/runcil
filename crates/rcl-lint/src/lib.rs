@@ -10,6 +10,7 @@
 //! the check accepts or what a run does, and no rule runs a command.
 
 mod check;
+mod file_mode;
 mod nolint;
 mod prelude;
 mod read_only;
@@ -146,6 +147,9 @@ pub struct Finding {
     /// The canonical path of the property that the advice is about, or
     /// `None` for the owner as a whole.
     pub property: Option<String>,
+    /// A safe replacement for the given byte span of this source.
+    /// The caller applies only the fixes left after suppression.
+    pub fix: Option<(rcl_diag::Span, String)>,
 }
 
 /// The advice on a selected file, in the order of positions: the findings
