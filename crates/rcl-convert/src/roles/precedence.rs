@@ -25,6 +25,12 @@ pub(super) fn has_default(all: &Published, name: &str) -> bool {
     all.get(name).is_some_and(|shared| !shared.vars)
 }
 
+/// Whether `all` have another value for `name` than the constant `shape`.
+pub(super) fn differs(all: &Published, name: &str, shape: Option<&str>) -> bool {
+    all.get(name)
+        .is_some_and(|shared| shape.is_none() || shared.shape.as_deref() != shape)
+}
+
 /// Adds `more`, which Ansible reads later. Defaults lose against `vars`.
 fn share_more(all: &mut Published, more: Published) {
     for (name, one) in more {
@@ -95,24 +101,39 @@ impl Play<'_> {
         before
     }
 
-    /// Notes a second call of a role whose handlers read what the calls give:
-    /// Ansible runs them once, with the variables of the last call.
-    pub(super) fn note_last_call(&mut self, module: &Module, names: &[String], line: usize) {
+    /// Notes that the handlers of a role wait for several calls: Ansible runs
+    /// them once, with the variables of the last call.
+    pub(super) fn note_last_call(
+        &mut self,
+        module: &Module,
+        names: &[String],
+        looped: bool,
+        line: usize,
+    ) {
         let late = module.late.iter().filter(|late| late.role == module.name);
         let read: HashSet<&String> = late.flat_map(|late| &late.names).collect();
-        if read.is_empty() {
-            return;
-        }
-        let first = !self.called.contains_key(&module.key);
-        let given = self.called.entry(module.key.clone()).or_default();
-        given.extend(names.iter().cloned());
+        let before = self.called.insert(module.key.clone(), HashSet::new());
+        let again = before.is_some() || looped;
+        let given = before.into_iter().flatten().chain(names.iter().cloned());
+        let given: HashSet<String> = given.collect();
         let name = read.into_iter().filter(|name| given.contains(*name)).min();
-        if let Some(name) = name.filter(|_| !first) {
+        if let Some(name) = name.filter(|_| module.gives && module.role && again) {
             let text = format!(
                 "a handler of the role {} reads {name}, which each call gives: it runs here for each call that notifies it, with the value of this call, and in Ansible once, with that of the last call",
                 module.name
             );
+            self.repeated_handlers.insert(module.key.clone());
             self.note(line, text);
+        }
+        self.called.insert(module.key.clone(), given);
+        for (role, name) in &module.waits {
+            let again = self.waits.insert(role.clone(), name.clone()).is_some() || looped;
+            if again && self.repeated_handlers.insert(role.clone()) {
+                let text = format!(
+                    "the role {name} runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end"
+                );
+                self.note(line, text);
+            }
         }
     }
 

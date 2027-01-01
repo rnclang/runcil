@@ -507,6 +507,9 @@ impl Play<'_> {
         let (left, right) = (operand_type(a), operand_type(b));
         let first = self.expr(a, right.as_ref().or(want), line)?.present()?;
         let test = self.truth_of_value(&first)?;
+        if first.ty == Ty::Bool && test.constant() == Some(false) {
+            return Ok(first);
+        }
         let second = self
             .under(&test.yes, |p| p.expr(b, left.as_ref().or(want), line))?
             .present()?;
@@ -538,6 +541,9 @@ impl Play<'_> {
             [last] => self.expr(last, want, line)?.present(),
             [first, rest @ ..] => {
                 let (test, value) = self.chosen(first, want, line)?;
+                if test.constant() == Some(true) {
+                    return Ok(nonempty(value));
+                }
                 let other = self.under(&test.no, |p| p.or_value(rest, want, line))?;
                 if value.ty == Ty::Bool && other.ty == Ty::Bool {
                     return Ok(either(value, other));
@@ -604,6 +610,10 @@ impl Play<'_> {
                         ..outcome
                     },
                 )?;
+                // Ansible does not read the right side then.
+                if left.constant() == Some(false) {
+                    return Ok(left);
+                }
                 let right = self.under(&left.yes, |p| p.truth_in(b, line, outcome))?;
                 Ok(both(left, right))
             }
@@ -616,6 +626,9 @@ impl Play<'_> {
                         ..outcome
                     },
                 )?;
+                if left.constant() == Some(true) {
+                    return Ok(left);
+                }
                 let right = self.under(&left.no, |p| p.truth_in(b, line, outcome))?;
                 Ok(either(left, right))
             }
@@ -703,12 +716,12 @@ impl Play<'_> {
                 Found::Value(v) => {
                     // Each value stands in the one before: a cycle of
                     // variables ends here, before the stack does.
-                    if self.st.depth >= 40 {
+                    if self.st.open.len() >= 40 || self.st.open.iter().any(|n| n == name) {
                         return Err(crate::play::CYCLE.into());
                     }
-                    self.st.depth += 1;
+                    self.st.open.push(name.to_owned());
                     let out = self.variable_value(&v, want, line);
-                    self.st.depth -= 1;
+                    self.st.open.pop();
                     out
                 }
                 Found::Bound(b) if b.pair => Err(format!(
@@ -2025,6 +2038,16 @@ impl Play<'_> {
             _ => (">=", "<"),
         };
         let equality = matches!(op, Op::Eq | Op::Ne);
+        for (side, other) in [(a, b), (b, a)] {
+            // Only a text such as "5" or "true" can also be a number or a
+            // Boolean with the same letters.
+            let plain = matches!(other, Expr::Str(text) if !reads_as_value(text));
+            if let Expr::Name(name) = side
+                && !plain
+            {
+                self.compared.insert(name.clone());
+            }
+        }
         for (value, other) in [(a, b), (b, a)] {
             if equality && self.other_connection(value, std::slice::from_ref(other), line) {
                 return Ok(Typed::bool(op == Op::Ne));
@@ -2800,8 +2823,72 @@ impl Play<'_> {
         Some(self.pass(&e, t))
     }
 
+    /// Whether `e` reads the result of a task that has not run yet. Nobody
+    /// can give it, so it has no value.
+    fn not_registered(&mut self, e: &Expr) -> Result<bool, Reason> {
+        let mut root = e;
+        while let Expr::Attr(base, _) | Expr::Index(base, _) = root {
+            root = base;
+        }
+        let Expr::Name(name) = root else {
+            return Ok(false);
+        };
+        self.not_repeated(name)?;
+        let local = self.st.render.as_ref();
+        let other = local.is_some_and(|render| render.locals.contains(name))
+            || self.in_handler
+            || self.has_outside(name)
+            || self.project.in_inventory(name);
+        let early = !other && self.st.result_names.contains(name);
+        if early {
+            // In a loop over the file, the next item has one.
+            let name = name.clone();
+            self.read_early(&name);
+            // A caller that has the result needs another module.
+            self.observed.insert(name);
+        }
+        Ok(early)
+    }
+
+    /// An error for the result of the loop that the task runs now: in Ansible
+    /// an item sees that of the item before it.
+    pub(crate) fn not_repeated(&self, name: &str) -> Result<(), Reason> {
+        let repeated = self.st.repeated.as_deref() == Some(name);
+        if repeated && !self.is_local(name) {
+            return Err(format!(
+                "the loop reads {name}, and it registers that result itself: each item sees the one before it in Ansible"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `name` is the variable of a loop, here or in the template.
+    fn is_local(&self, name: &str) -> bool {
+        let render = self.st.render.as_ref();
+        render.is_some_and(|render| render.locals.iter().any(|local| local == name))
+            || self.st.item.as_ref().is_some_and(|(item, _)| item == name)
+            || self.has_local(name)
+    }
+
+    /// Whether the input shows that a variable is a list with an element `n`.
+    /// `None` if the input does not show the size.
+    fn has_element(&self, list: &Expr, n: i64) -> Option<bool> {
+        let Expr::Name(name) = list else {
+            return None;
+        };
+        let size = match self.lookup(name) {
+            Some(Found::Value(Arg::List(items))) => Some(items.len()),
+            Some(Found::Bound(b)) => self.st.sizes.get(&b.ident).copied(),
+            _ => None,
+        };
+        size.map(|size| usize::try_from(n).is_ok_and(|n| n < size))
+    }
+
     /// Whether a name or a field is defined.
     fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        if self.not_registered(e)? {
+            return Ok(Typed::bool(false));
+        }
         let t = match e {
             Expr::Name(name) if let Some(given) = self.given(name, None) => given?,
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
@@ -3673,6 +3760,54 @@ impl Play<'_> {
         {
             return Ok(t);
         }
+        if self.not_registered(e)? {
+            return Ok(d);
+        }
+        // A field of an element: the list can be shorter.
+        if let Expr::Attr(element, _) = e
+            && let Expr::Index(list, n) = element.as_ref()
+            && let Expr::Int(n) = **n
+            && n >= 0
+            && !also_false
+            && let there = self.has_element(list, n)
+            && there != Some(true)
+        {
+            let list = self.expr(list, None, line)?;
+            if matches!(list.ty, Ty::List(_)) && list.absent == Absent::Never {
+                let value = self.expr(e, hint.as_ref(), line)?;
+                let value = match &value.absent {
+                    Absent::Never => value,
+                    _ => Typed {
+                        code: format!("{} ?? {}", value.at(level::OR), d.beside().at(level::ELSE)),
+                        level: level::ELSE,
+                        absent: Absent::Never,
+                        parts: None,
+                        ..value
+                    },
+                };
+                let test = Typed::test(
+                    format!("len({}) > {n}", list.code),
+                    level::TEST,
+                    format!("len({}) <= {n}", list.code),
+                    level::TEST,
+                );
+                if let Some(value) = choice(&test, value, d.clone()) {
+                    return Ok(value);
+                }
+                if there == Some(false) {
+                    return Err(
+                        "a default with another type than the value is not converted".into(),
+                    );
+                }
+                self.note(
+                    line,
+                    format!(
+                        "{} needs an element {n} here: the scenario stops without one, and Ansible takes the default",
+                        list.code
+                    ),
+                );
+            }
+        }
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = match e {
@@ -3786,6 +3921,10 @@ impl Play<'_> {
             Arg::List(items) => {
                 let mut out = Typed::bool(true);
                 for item in items {
+                    // Ansible does not read the conditions behind a false one.
+                    if out.constant() == Some(false) {
+                        break;
+                    }
                     let known = out.yes.clone();
                     let next = self.under(&known, |p| p.condition(item, line))?;
                     out = both(out, next);
@@ -3815,6 +3954,11 @@ impl Play<'_> {
             Arg::Map(_) => Err("a condition is a mapping".into()),
         }
     }
+}
+
+/// Whether a number or a Boolean can have this text.
+fn reads_as_value(text: &str) -> bool {
+    text.parse::<f64>().is_ok() || matches!(text, "True" | "False" | "true" | "false")
 }
 
 /// The element of a list at a literal index.

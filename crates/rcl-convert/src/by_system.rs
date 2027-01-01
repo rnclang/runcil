@@ -444,6 +444,11 @@ pub(crate) struct Names {
 }
 
 impl Names {
+    /// Whether the task has one pattern, and no other file to fall back on.
+    pub fn one(&self) -> bool {
+        self.patterns.len() == 1
+    }
+
     /// The names in the task `node`, whose module has the argument `file`.
     /// `None` if the task names one file, or no fact decides which one.
     pub fn of(node: &Node, file: &Arg) -> Option<Result<Names, Reason>> {

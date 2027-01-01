@@ -75,14 +75,38 @@ pub(crate) fn selected_source(
             Ok(None)
         };
     }
+    let nested = (!file.starts_with(folder)).then(|| Path::new(folder).join(file));
+    let places: Vec<&Path> = nested.as_deref().into_iter().chain([file]).collect();
+    first_of(dirs, &places, name, preserve)
+}
+
+/// The file that `{% include name %}` of a template reads. Jinja2 looks below
+/// `templates` for every name, also for `templates/x`.
+pub(crate) fn included_source(dirs: &[PathBuf], name: &str) -> Result<Option<PathBuf>, Reason> {
+    use std::path::{Component, Path};
+
+    let file = Path::new(name);
+    if name.ends_with('/') || !file.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Ok(None);
+    }
+    let nested = Path::new("templates").join(file);
+    first_of(dirs, &[&nested, file], name, false)
+}
+
+/// The first of `places` below one of `dirs`.
+fn first_of(
+    dirs: &[PathBuf],
+    places: &[&std::path::Path],
+    name: &str,
+    preserve: bool,
+) -> Result<Option<PathBuf>, Reason> {
     let probe = if preserve {
         crate::disk::local_candidate
     } else {
         crate::disk::file_candidate
     };
-    let nested = Path::new(folder).join(file);
     for dir in dirs {
-        for candidate in [nested.as_path(), file] {
+        for candidate in places {
             match probe(dir, candidate) {
                 Ok(path) => return Ok(Some(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -104,7 +128,7 @@ pub(crate) fn selected_source(
 
 /// An error if a role that calls this one has the file too, and `found` stands
 /// beside the tasks. Ansible looks into the calling roles before.
-fn not_of_a_caller(
+pub(crate) fn not_of_a_caller(
     p: &mut Play<'_>,
     folder: &str,
     name: &str,
@@ -127,6 +151,40 @@ fn not_of_a_caller(
         _ => Err(format!(
             "the source {name} stands beside the tasks and in a role that calls this one, and Ansible takes that one: put the file into {folder}/ of the role"
         )),
+    }
+}
+
+/// An error if a role that calls this one has a file that the task can choose
+/// and `rules` do not have. Ansible looks into the calling roles too.
+pub(crate) fn not_only_of_a_caller(
+    p: &mut Play<'_>,
+    folder: &str,
+    names: &Names,
+    rules: &[by_system::Rule],
+    node: &Node,
+) -> Result<(), Reason> {
+    let callers = &p.outer.sources.callers;
+    // Without another name to choose, the scenario stops where this role has
+    // no file.
+    if callers.is_empty() || names.one() && !names.skip {
+        return Ok(());
+    }
+    let dirs: Vec<PathBuf> = callers
+        .iter()
+        .flat_map(|dir| [dir.join(folder), dir.clone()])
+        .collect();
+    p.scoped_source = true;
+    p.by_caller = true;
+    let (theirs, _) = names.rules(&dirs, node.get("when"))?;
+    match theirs
+        .iter()
+        .find(|their| rules.iter().all(|own| own.file != their.file))
+    {
+        Some(their) => Err(format!(
+            "a role that calls this one has the file {}, and Ansible can take it: put the file into {folder}/ of the role",
+            their.file
+        )),
+        None => Ok(()),
     }
 }
 
@@ -315,6 +373,7 @@ impl Play<'_> {
                 .flat_map(|d| [d.join(kind), d.clone()])
                 .collect();
             let (rules, unknown) = names.rules(&dirs, node.get("when"))?;
+            not_only_of_a_caller(self, kind, &names, &rules, node)?;
             if rules.is_empty() && !names.skip || one && rules.len() > 1 {
                 return Ok(None);
             }
