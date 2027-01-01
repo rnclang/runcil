@@ -1,12 +1,12 @@
 # The packs and kits of this runcil. Written by `cargo xtask lock`.
-runtime v0.1.1
-packs https://github.com/rnclang/runtime/releases/download/v0.1.1
-pack 3161c973879710d9fc8c8804cc87535f9afcb3a338a2d2eb79112029bc799722 pack-darwin-amd64.tar.zst
-pack 2fedab2794eecc817012b62a0d61865413d5027def0c44d006f0a9664b524b0a pack-darwin-arm64.tar.zst
-pack c45b78f1961b6996ed59a315f4c75b55719de9cc73fd4dfbe47e1f3e6727fb72 pack-linux-amd64-gnu.tar.zst
-pack 83ccf509a142588f3301c648610ecc9750f695378d8e6c5896b553aa613b1d5d pack-linux-amd64.tar.zst
-pack 69f0f03f53b5896b63dc992aac69b5f0956087c499166c9e8cd94f463ad85532 pack-linux-arm64-gnu.tar.zst
-pack 9f84a1e90f46e943322abfa18bca98b09ff6d6d14d2820b7a23d7a52e4277cf3 pack-linux-arm64.tar.zst
+runtime v0.1.2
+packs https://github.com/rnclang/runtime/releases/download/v0.1.2
+pack a96f491cb1d1a987e5fd6da6406bc35c9b3d65028313ec190a348a66f96b150a pack-darwin-amd64.tar.zst
+pack 176bc9549512701f4013495db1ebb422a1209ed765392bbff1d2db51994b0c13 pack-darwin-arm64.tar.zst
+pack f72211594eb8a36b9cc42bcfb699dfaa4f397fc21334ce1bcb3627617342fd17 pack-linux-amd64-gnu.tar.zst
+pack 124e4c41532303bf6a660a370c199e64c03ce22308f22a8fa34572fbd77ec831 pack-linux-amd64.tar.zst
+pack a4705432ab122b40f0b1fbc378ca3655be00bbafd13ddacd937ca27ea51bb635 pack-linux-arm64-gnu.tar.zst
+pack 523e2d12802b9ea5cbe526de5e9efd38f69d5559863ba9521d3d10c33c7697f8 pack-linux-arm64.tar.zst
 rust 1.101.0
 kits https://github.com/rnclang/runcil/releases/download/kit-1.101.0
 kit bff2696bb2f4fc047e10bbf950373b757971255e9c61f9cd000240d49de9b497 kit-aarch64-apple-darwin.tar.zst

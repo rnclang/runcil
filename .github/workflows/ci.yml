@@ -140,8 +140,9 @@ jobs:
           # one under Rosetta.
           - os: ubuntu-latest
             host: x86_64-unknown-linux-gnu
-            # A cold pack build can take seven minutes before the offline tests.
-            timeout: 50
+            # The packs of a new runtime are not in the cache. Their build takes
+            # eight minutes, and the rest of the job more than forty.
+            timeout: 70
             targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu
             build: linux/amd64 linux/arm64
             run: linux/amd64 linux/arm64
