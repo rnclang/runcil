@@ -828,6 +828,17 @@ are reported.
   task with `mode` becomes an `exec` with `tar` and `chmod`, and needs a tar
   archive and `creates`.
 
+A preview differs on a machine that does not have the archive yet. If a
+`get_url` before the task would bring it, `--check` of Ansible shows the download
+as changed and then fails, because the archive is not there. `--dry-run` goes on.
+It shows the download, the extraction and the tasks behind it. It sends no
+request and writes nothing. The extraction has `changed: unknown`, or `true` with
+`creates` if that path is missing.
+
+Neither value means that the archive will be there, because the operation could
+not look into it. Without a step that brings the archive the preview shows the
+same line, and the run fails at the extraction.
+
 ## Roles
 
 A role becomes a directory with a module of the same name, and a play
