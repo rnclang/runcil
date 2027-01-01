@@ -389,8 +389,9 @@ are exempt. No operation changes the mode of an existing account's home.
 Keep the parent directory under administrative control during creation.
 
 Other `user` tasks and `group` tasks use the native operations, which use
-shadow on Alpine. The converter notes that account fields and home permissions
-can differ from the BusyBox result. Check those tasks before using the export.
+shadow on Alpine. For accounts, compare the account fields and home permissions
+with the BusyBox result. For groups, compare automatically assigned group IDs.
+The converter gives a separate note for each kind of task.
 
 ### APT source entries with a keyring
 

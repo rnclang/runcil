@@ -1,4 +1,4 @@
-users.yml:8: note: these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox
+users.yml:8: note: these group operations use shadow on Alpine: automatic group IDs can differ from BusyBox
 users.yml:14: note: these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox
 users.yml:27: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 users.yml:34: note: these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox

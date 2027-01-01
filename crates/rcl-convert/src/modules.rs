@@ -2653,7 +2653,10 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             "on Alpine, BusyBox may change an existing home: the step stops for a preexisting path without an account or a missing home of an existing account".into(),
         );
     } else {
-        account_note(p, line);
+        p.note(
+            line,
+            "these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox".into(),
+        );
     }
     if home != Some(false) && system != "false" && step.get("state").is_none() {
         p.note(
@@ -2663,13 +2666,6 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         );
     }
     Ok(vec![Op::host(step)])
-}
-
-fn account_note(p: &mut Play<'_>, line: usize) {
-    p.note(
-        line,
-        "these account operations use shadow on Alpine: account fields and home permissions can differ from BusyBox".into(),
-    );
 }
 
 fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
@@ -2682,7 +2678,11 @@ fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     optional_bool(p, args, &["system"], "system", &mut step, line)?;
     let words = [("present", "present"), ("absent", "absent")];
     state(p, args, "present", &words, &mut step, line)?;
-    account_note(p, line);
+    p.note(
+        line,
+        "these group operations use shadow on Alpine: automatic group IDs can differ from BusyBox"
+            .into(),
+    );
     Ok(vec![Op::host(step)])
 }
 

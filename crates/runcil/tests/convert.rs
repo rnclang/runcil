@@ -11587,10 +11587,13 @@ fn a_plain_account_uses_the_targets_tools() {
     }
     assert_eq!(report.matches("BusyBox may change").count(), 2, "{report}");
     assert_eq!(
-        report.matches("use shadow on Alpine").count(),
-        3,
+        report
+            .matches("these account operations use shadow on Alpine")
+            .count(),
+        2,
         "{report}"
     );
+    assert_eq!(report.matches("these group operations use shadow on Alpine: automatic group IDs can differ from BusyBox").count(), 1, "{report}");
     for args in [
         &["check", "--os", "linux", "a.yml"][..],
         &["check", "--os", "linux", "out/a.rcl"],
