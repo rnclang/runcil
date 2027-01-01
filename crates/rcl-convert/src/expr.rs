@@ -339,7 +339,7 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Typed, Reason> {
         let around = std::mem::take(&mut self.st.sensitive);
-        let value = self.value_of(e, want, line);
+        let value = self.checked_value(e, |p| p.value_of(e, want, line));
         let read = std::mem::replace(&mut self.st.sensitive, around);
         let mut t = value?;
         t.secret |= read;
@@ -586,6 +586,14 @@ impl Play<'_> {
     }
 
     fn truth_in(&mut self, e: &Expr, line: usize, outcome: Outcome) -> Result<Typed, Reason> {
+        if matches!(e, Expr::And(..) | Expr::Or(..)) {
+            self.checked_value(e, |p| p.truth_inner(e, line, outcome))
+        } else {
+            self.truth_inner(e, line, outcome)
+        }
+    }
+
+    fn truth_inner(&mut self, e: &Expr, line: usize, outcome: Outcome) -> Result<Typed, Reason> {
         match e {
             Expr::And(a, b) => {
                 let left = self.truth_in(
@@ -1156,7 +1164,10 @@ impl Play<'_> {
     /// The reason with the text that it is about, unless it waits for a
     /// variable.
     pub(crate) fn about(&self, text: &str, reason: Reason) -> Reason {
-        if reason == crate::play::WAIT || reason.contains("{{") {
+        if reason == crate::play::WAIT
+            || reason.contains("{{")
+            || reason.starts_with(crate::arithmetic::PREFIX)
+        {
             return reason;
         }
         let first = text.lines().next().unwrap_or_default().trim();

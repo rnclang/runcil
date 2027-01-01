@@ -245,6 +245,8 @@ pub struct State {
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
+    /// Arithmetic in an arm of a conditional may never run.
+    pub(crate) arithmetic: crate::arithmetic::Arithmetic,
     /// A JSON request must distinguish strings from the original scalars.
     pub(crate) in_json_body: bool,
     /// The environment of the task has a secret.

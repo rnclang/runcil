@@ -1209,7 +1209,17 @@ that the input has for it.
 ## Expressions
 
 The converter reads the expressions of Jinja2 in strings, in conditions and
-in templates, and writes them as expressions of Runcil. It evaluates nothing.
+in templates, and writes them as expressions of Runcil. It does not execute
+Jinja2 or read values from a running play.
+
+The converter checks constant arithmetic in the Runcil expression it writes.
+For example, `2 * -9223372036854775807` exceeds the signed 64-bit range of
+`int`. The report names the task and the scenario stops there with `fail`.
+The same applies to a constant division by zero, a nonfinite result and an
+explicit conversion to `float` that would lose precision. Keep the order of
+operations in mind. In `(9223372036854775807 + 1) - 1` the sum is already
+too large. If the result depends on a parameter, as in `amount * 2`, the
+program checks the arithmetic when it runs.
 
 | Jinja2 | Runcil |
 |---|---|
