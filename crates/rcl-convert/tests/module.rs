@@ -239,6 +239,61 @@ fn the_files_are_below_the_limit_of_the_project() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// A repeated file can use its own share of a full project again, without
+/// taking the share of the next file or changing the order of the inputs.
+#[test]
+fn repeated_inputs_share_the_project_budget() {
+    let tasks = "- copy: {src: one, dest: /srv/first}
+- copy: {src: two, dest: /srv/second}
+- copy: {src: one, dest: /srv/again}
+- copy: {src: three, dest: /srv/last}
+- copy: {src: two, dest: /srv/at-capacity}
+";
+    let files = [
+        ("web/tasks/main.yml", tasks),
+        ("web/files/one", "first"),
+        ("web/files/two", "second"),
+        ("web/files/three", "third"),
+    ];
+    let root = project("repeat-budget", &files);
+    let full = files.iter().map(|(_, text)| text.len() as u64).sum::<u64>();
+    for (project, last) in [(full, "third"), (full - 1, "")] {
+        let limits = Limits {
+            file: tasks.len() as u64,
+            project,
+        };
+        let web = module(&root, "web", limits, Use::Import).unwrap();
+        let actual: Vec<_> = web
+            .read
+            .iter()
+            .map(|(p, bytes)| (p.as_path(), bytes.as_slice()))
+            .collect();
+        let mut expected = files.map(|(p, s)| (Path::new(p), s.as_bytes()));
+        expected[3].1 = last.as_bytes();
+        assert_eq!(actual, expected);
+
+        let result = rcl_convert::convert_in(&root, &[root.join("web")], limits);
+        if project == full {
+            let export = result.expect("a repeated source fits even at capacity");
+            assert!(
+                export.files.iter().any(|(_, bytes)| {
+                    String::from_utf8_lossy(bytes).contains("/srv/at-capacity")
+                })
+            );
+        } else {
+            let Err(error) = result else {
+                panic!("no room for the last unique file")
+            };
+            let text = error.to_string();
+            assert!(
+                text.contains("files/three") && text.contains("limit"),
+                "{text}"
+            );
+        }
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// An expression of a template that is not converted has its line there.
 #[test]
 fn an_error_in_a_template_names_its_line() {

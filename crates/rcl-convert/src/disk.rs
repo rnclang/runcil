@@ -4,6 +4,7 @@
 //! that were read are known afterwards.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,11 @@ pub(crate) struct Root {
     limits: Limits,
     /// The files that were read, in their order.
     pub read: Vec<(PathBuf, Vec<u8>)>,
+    /// The size of the first observation of each path in `read`, including
+    /// zero for a failed read. A later read still opens the file.
+    sizes: HashMap<PathBuf, u64>,
+    /// The sum of `sizes`, bounded by the project limit.
+    total: u64,
     /// The files outside of the root that the input names.
     pub outside: Vec<PathBuf>,
     /// A role can recover from a failed read by treating the file as
@@ -565,8 +571,7 @@ pub(crate) fn relative(path: &Path) -> PathBuf {
 fn limit(path: &Path) -> Option<u64> {
     ROOT.with_borrow(|root| {
         let root = root.as_ref()?;
-        let others = root.read.iter().filter(|(p, _)| p != path);
-        let others: u64 = others.map(|(_, bytes)| bytes.len() as u64).sum();
+        let others = root.total - root.sizes.get(path).copied().unwrap_or(0);
         let left = root.limits.project.saturating_sub(others);
         Some(root.limits.file.min(left))
     })
@@ -633,11 +638,14 @@ pub(crate) fn source(path: &Path, preserve: bool) -> io::Result<(Vec<u8>, Option
             root.failed
                 .get_or_insert_with(|| (path.to_owned(), e.to_string()));
         }
-        if !root.read.iter().any(|(p, _)| p == path) {
+        if !root.sizes.contains_key(path) {
             let data = bytes
                 .as_ref()
                 .map(|(data, _)| data.clone())
                 .unwrap_or_default();
+            let size = data.len() as u64;
+            root.sizes.insert(path.to_owned(), size);
+            root.total += size;
             root.read.push((path.to_owned(), data));
         }
     });
