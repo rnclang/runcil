@@ -238,6 +238,10 @@ The modules are the basic subset of `design/ansible.md`, section 2.
 `ansible.builtin.` before a name is the same module. Every option that a row
 does not name is reported.
 
+A plain `user` task calls a generated [account module](#account-creation-on-alpine).
+It uses BusyBox on Alpine and the native operation elsewhere. The `user` row
+below also covers tasks that configure other account fields.
+
 A path must be a whole one. Ansible puts a home directory in the place of `~`
 and the environment in the place of `$HOME` in a path and in the words of
 `command`, and reads a relative path from the directory where the module
@@ -319,7 +323,7 @@ case where the converter first makes a separate task for each file.
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
-| `user` | `user` or the [account module](#account-creation-on-alpine) | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
+| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
