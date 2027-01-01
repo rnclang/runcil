@@ -313,7 +313,7 @@ case where the converter first makes a separate task for each file.
 | `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | An explicit `apt` task selects `manager: apt.manager` from `std/apt`, also for `package.upgrade`. The converter uses the import alias if the name `apt` is taken. A generic `package` task keeps automatic selection. A literal `force_apt_get: true` selects the backend these APT operations already use. A negative or computed choice is reported. This option grants no permission to force a change. Supported arguments include `name` (one name, a list or a string with commas), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` (see [APT index updates and removals](#apt-index-updates-and-removals)), `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible installs nothing for an empty list and `package` needs a name. With `update_cache` the module of `dnf` still refreshes its metadata then, and a note says that the step does not. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern outside the supported APT removals, a file, a URL and a group of packages are reported, and so is an empty list in the task. An update alone becomes `apt.refresh` for `apt` and `exec "pacman --sync --refresh"` for `pacman`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. With `daemon_reload: true`, `systemd.reload` of `std/systemd` runs first. A Boolean expression such as `"{{ unit is changed }}"` guards only that reload. The service step still runs when the unit is unchanged. A literal `masked` adds `systemd.mask`. The step sets or removes the persistent mask before the service checks whether the unit is enabled or running. A mask together with a request to start or enable the unit is reported, as are `scope` other than `system` and `daemon_reexec`. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks` and `trim_blocks`, here or in a first line `#jinja2:` of the template, change how the converter reads the template. The other options of that line, such as `variable_start_string`, are reported. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
-| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. For `remote_src: true`, see [Files on the managed host](#files-on-the-managed-host). |
+| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. Without `mode`, a new file gets `0644` whatever the umask is, and Ansible takes the umask of the connection into account: with `077` it gives `0600`. Write `mode` where this matters. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. For `remote_src: true`, see [Files on the managed host](#files-on-the-managed-host). |
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`, `touch`), `owner`, `group`, `mode`, `src` of a link. `touch` becomes a step `fs.stat`, a `file` with an empty content if nothing is there, and a `file` with the attributes otherwise. A file that exists also gets the time of now, with the command `touch`, unless `modification_time` and `access_time` are `preserve`. If a directory is there, a `touch` with `owner`, `group` or `mode` fails. Ansible gives the `owner`, `group` and `mode` of a `directory` also to each directory that it creates above it, and the step creates those with the mode `0o755`: the first such task gets a note. `recurse` and `hard` are reported. The `owner`, `group` and `mode` of a link go to what it points to, as in Ansible, if something is there: that needs a whole path in `src`, and a relative one is reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way. A `directory` whose path is a symbolic link to one fails, and Ansible accepts the link. `link` also makes a link to a path that does not exist, and Ansible fails there without `force` |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. If `regexp` does not find the new line, the pattern is `(?:regexp)\|^the new line$`, so that the second run finds it. Flags such as `(?i)` move to the start of the pattern and hold for the new line too. If the pattern finds several lines, the step fails, and Ansible replaces the last of them: a note says so once. `state: absent` fails for a file that does not exist. A line with a line break, other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
@@ -385,6 +385,9 @@ If the entry is missing, it appends it to `<filename>.list`. Without
 `filename`, the URL determines the name. `state: absent` removes only an
 enabled match, removing the file if the last line goes away. Matching
 compares the source text, including option order, before a trailing comment.
+Blanks other than spaces and tabs count as text: if the line in the file ends
+with a no-break space, the module adds the entry a second time, and Ansible
+does not.
 Unrelated lists are left alone even when Ansible rewrites them.
 
 Use single spaces between fields, an HTTP, HTTPS or absolute `file:///`
@@ -693,6 +696,11 @@ values:
 where no file exists, so there the step stays. A variable without a value on
 some systems can be null. See "Variables without a value".
 
+Ansible also looks into the roles that call this one, before the directory of
+the tasks. If a calling role has such a file and the role itself has none in
+`vars/`, the task is reported. The same holds for the files of `copy` and
+`template` and for the includes of a template.
+
 The loop `with_first_found` looks for the file before Ansible evaluates `when`.
 So Ansible fails on a system without a file, though `when` is false there. The
 scenario goes on, and a note says so.
@@ -941,7 +949,9 @@ where the first one would read something else there than Ansible does:
   play. A default that another role gives to one of them counts too;
 - a place gives a variable with the name of a fact, such as
   `ansible_os_family`, or a default of a role inside the role;
-- a place gives a variable another type, such as a list and not a text;
+- a place gives a variable another type, such as a list and not a text, or `5`
+  and not `"5"` where a condition of the role compares the variable with such a
+  text;
 - a name in the role means another role for a playbook in another directory.
 
 A role or a file gets at most 64 modules. A call that needs one more is
@@ -1017,7 +1027,14 @@ task reads it. So these places are reported:
   role only gets a note.
 - A role or a file of tasks in a loop reads a variable before it sets it. In
   Ansible the next item gets the value of the last one, and here each item gets
-  that of the caller.
+  that of the caller. The same holds for a task in a loop that reads the result
+  that it registers, other than in `until`, `changed_when` and `failed_when`.
+- The value of a variable for a role, or the default of another role, reads a
+  variable that has another value in the called role: from its defaults, its
+  `vars`, a task there or the call itself. Ansible evaluates the value there. The
+  same holds for `role_name`. Two cases are not found: a file of tasks stands
+  between the two roles, or the value of the play has `default(...)` for a
+  variable for which a role further inside has a default.
 - A role runs a second time as a dependency, or for each item of a loop over
   `include_role`. Ansible leaves this out. It is reported if the role sets a
   variable that another file has set in between, or if something reads a result
@@ -1084,8 +1101,11 @@ These differences stay:
   A note describes the difference where both kinds of handler are notified.
 - The handlers of a role in `rescue` or `always` run at the end of that part. A
   note says so.
-- A role that runs twice with different variables runs its handlers for each of
-  the two, and Ansible runs them once, with the variables of the second.
+- A role that runs more than once, in several calls or in a loop, runs its
+  handlers for each call that notifies them. Ansible runs them once, with the
+  variables of the last call. A note says so. There is none for two different
+  roles whose handlers have the same name and the same content: Ansible runs one
+  of them, and the scenario both.
 
 Ansible normally runs a role once in a play for the same name and variables.
 The converter leaves the second entry out. Two names such as `web` and
@@ -1447,7 +1467,7 @@ left out shows a message in place of its work.
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
-| `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
+| `role_name`, `ansible_role_name` in a role | The name of the role as a text, as the call has it: `web/a` for `roles: [web/a]`. A variable with this name does not change it, as in Ansible. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 

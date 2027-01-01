@@ -33,6 +33,8 @@ pub(crate) struct Root {
     /// A role can recover from a failed read by treating the file as
     /// absent. A scoped conversion must still report the failed read.
     pub failed: Option<(PathBuf, String)>,
+    /// The modules that `meta/runtime.yml` of a collection sends elsewhere.
+    routes: std::collections::HashMap<PathBuf, std::collections::HashSet<String>>,
 }
 
 thread_local! {
@@ -147,9 +149,19 @@ pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<fs::ReadDir> {
     fs::read_dir(full(path.as_ref()))
 }
 
+/// Whether this user has no right to read the file. Nothing looks ahead into
+/// such a file: a task that uses it fails on its own.
+pub(crate) fn is_denied(path: &Path) -> bool {
+    let denied = |e: io::Error| e.kind() == io::ErrorKind::PermissionDenied;
+    fs::File::open(full(path)).is_err_and(denied)
+}
+
 /// The text of a file of which only the words count, or `None`.
 pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     let path = path.as_ref();
+    if is_denied(path) {
+        return None;
+    }
     // Nothing needs a file outside of the project here.
     let bytes = inside(path).then(|| read(path).ok()).flatten()?;
     String::from_utf8(bytes).ok()
@@ -423,13 +435,33 @@ pub(crate) fn collection_module(
 /// Whether the collection in `dir` sends a module with this short name to
 /// another one.
 fn routes(root: &Path, base: Option<&Path>, dir: &Path, name: &str) -> io::Result<bool> {
+    let known = |r: &Option<Root>| Some(r.as_ref()?.routes.get(dir)?.contains(name));
+    if let Some(known) = ROOT.with_borrow(known) {
+        return Ok(known);
+    }
+    let names = routed(root, base, dir)?;
+    let found = names.contains(name);
+    ROOT.with_borrow_mut(|r| {
+        if let Some(r) = r {
+            r.routes.insert(dir.to_owned(), names);
+        }
+    });
+    Ok(found)
+}
+
+/// The names of the modules that the collection in `dir` sends elsewhere.
+fn routed(
+    root: &Path,
+    base: Option<&Path>,
+    dir: &Path,
+) -> io::Result<std::collections::HashSet<String>> {
     let meta = dir.join("meta");
     if !plain_dir(root, &meta)? {
-        return Ok(false);
+        return Ok(Default::default());
     }
     let file = meta.join("runtime.yml");
     match root.join(&file).symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
         Ok(about) if about.is_file() => {}
         Ok(_) => return Err(io::Error::other("meta/runtime.yml is no regular file")),
@@ -438,10 +470,12 @@ fn routes(root: &Path, base: Option<&Path>, dir: &Path, name: &str) -> io::Resul
     let about = crate::yaml::strict(&text)
         .map_err(|e| io::Error::other(format!("meta/runtime.yml, line {}", e.line)))?;
     let routing = about.get("plugin_routing");
-    Ok(["modules", "action"].iter().any(|kind| {
-        let names = routing.and_then(|r| r.get(kind));
-        names.is_some_and(|names| names.get(name).is_some())
-    }))
+    let kinds = ["modules", "action"];
+    let names = kinds
+        .iter()
+        .filter_map(|kind| routing?.get(kind)?.entries());
+    let names = names.flatten().filter_map(|(name, _)| name.text());
+    Ok(names.map(str::to_owned).collect())
 }
 
 /// A missing role lets the next directory try. An unsafe or unreadable

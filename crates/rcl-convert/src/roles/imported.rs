@@ -1,18 +1,34 @@
-//! The roles that `import_role` brings into a play from inside other roles.
+//! What Ansible reads before a play starts: the roles that `import_role` brings
+//! in from inside other roles, and the handlers of each call. A notification
+//! finds those of the last call in this order, and they run only where the
+//! conditions around that call hold.
 
 use super::*;
 
 /// More calls than this are not followed: a play has a few dozen.
 const CALLS: usize = 2_000;
 
+/// A call of a role with handlers.
+struct Load {
+    role: PathBuf,
+    name: String,
+    /// The conditions of the call and of everything around it.
+    conditions: Vec<String>,
+    line: usize,
+}
+
 /// A place from which roles are called.
 #[derive(Clone)]
 struct Around {
+    conditions: Vec<String>,
+    /// The line in the play that leads here.
+    line: Option<usize>,
     /// Where the caller finds roles.
     dirs: Vec<PathBuf>,
     /// The directory `tasks` of the role that the tasks belong to.
     tasks: Option<PathBuf>,
-    /// An `import_role` in a role brings it.
+    /// An `import_role` brings it, and one in a role.
+    imported: bool,
     inside: bool,
     /// The import has `public: false`, so the play does not get its variables.
     hidden: bool,
@@ -28,16 +44,69 @@ struct Reader {
     /// The roles of `import_role` in another role, and whether the play does
     /// not get their variables.
     inside: Vec<(Rc<Role>, bool)>,
+    /// The handlers of `roles`, and those of `import_role`, which Ansible adds
+    /// after them.
+    listed: Vec<Load>,
+    imported: Vec<Load>,
     calls: usize,
+}
+
+impl Around {
+    /// The same place inside of `node`, which can have a condition.
+    fn within(&self, node: &Node) -> Around {
+        let own = node.get("when").map(value_shape);
+        let mut inner = self.clone();
+        inner.conditions.extend(own);
+        inner.line = self.line.or(Some(node.line));
+        inner
+    }
 }
 
 impl Play<'_> {
     /// The roles that the roles of the play import, in every depth.
     pub(super) fn imported_inside(&mut self, node: &Node) -> Vec<Rc<Role>> {
+        let reader = self.read_ahead(node);
+        let inside = reader.inside.into_iter().filter(|(_, hidden)| !hidden);
+        inside.map(|(role, _)| role).collect()
+    }
+
+    /// Reports a role whose handler a task has notified, if the last call of the
+    /// role has a condition that another one has not: Ansible can skip the
+    /// handler. Conversion reads the calls in the order of the tasks and finds
+    /// the other cases.
+    pub(crate) fn report_skipped(&mut self, node: &Node) {
+        let project = self.project;
+        let reader = project.aside(|| self.read_ahead(node));
+        let all: Vec<Load> = reader.listed.into_iter().chain(reader.imported).collect();
+        let mut last: BTreeMap<&Path, &Load> = BTreeMap::new();
+        for load in &all {
+            last.insert(&load.role, load);
+        }
+        for (role, last) in last {
+            let other = |load: &Load| load.role == role && load.conditions != last.conditions;
+            if last.conditions.is_empty()
+                || !all.iter().any(other)
+                || !self.st.role_handlers.notifies(role)
+            {
+                continue;
+            }
+            let text = format!(
+                "the condition on the role {} can replace a handler notified by another call, because Ansible reads this call last: give the calls the same condition or put the handler in the play",
+                last.name
+            );
+            self.report(last.line, text);
+        }
+    }
+
+    /// Follows everything that Ansible reads before the play `node` starts.
+    fn read_ahead(&mut self, node: &Node) -> Reader {
         let mut reader = Reader::default();
         let around = Around {
+            conditions: Vec::new(),
+            line: None,
             dirs: self.role_dirs.clone(),
             tasks: None,
+            imported: false,
             inside: false,
             hidden: false,
         };
@@ -45,13 +114,13 @@ impl Play<'_> {
             self.follow_entry(entry, &around, false, &mut reader);
         }
         let input = self.input.clone();
+        // Ansible reads the sections in this order.
         for key in ["pre_tasks", "post_tasks", "tasks"] {
             if let Some(list) = node.get(key) {
                 self.follow_tasks(list, &input, &around, &mut reader);
             }
         }
-        let inside = reader.inside.into_iter().filter(|(_, hidden)| !hidden);
-        inside.map(|(role, _)| role).collect()
+        reader
     }
 
     /// Whether the tasks of the role in `dir`, or of a role on which it
@@ -61,7 +130,16 @@ impl Play<'_> {
         let mut reader = Reader::default();
         project.aside(|| {
             if let Some(role) = Role::load(project, name, dir) {
-                self.follow_role(&role, false, false, &mut reader);
+                let around = Around {
+                    conditions: Vec::new(),
+                    line: None,
+                    dirs: Vec::new(),
+                    tasks: None,
+                    imported: false,
+                    inside: false,
+                    hidden: false,
+                };
+                self.follow_role(&role, &around, &mut reader);
             }
         });
         !reader.inside.is_empty()
@@ -74,7 +152,7 @@ impl Play<'_> {
                 needed,
                 ..RoleCall::main(name)
             };
-            self.follow_call(&call, around, reader);
+            self.follow_call(&call, &around.within(entry), reader);
         }
     }
 
@@ -103,17 +181,29 @@ impl Play<'_> {
             reader.inside.push((Rc::clone(&role), around.hidden));
         }
         reader.open.push(id);
-        self.follow_role(&role, around.inside, around.hidden, reader);
+        self.follow_role(&role, around, reader);
         reader.open.pop();
+        let handlers = role.handlers.as_ref().and_then(|(_, list)| list.items());
+        if handlers.is_some_and(|list| !list.is_empty()) {
+            let load = Load {
+                role: key(&role.dir),
+                name: role.name.clone(),
+                conditions: around.conditions.clone(),
+                line: around.line.unwrap_or(1),
+            };
+            match around.imported {
+                true => reader.imported.push(load),
+                false => reader.listed.push(load),
+            }
+        }
     }
 
     /// Follows the dependencies and the tasks of a role.
-    fn follow_role(&mut self, role: &Role, inside: bool, hidden: bool, reader: &mut Reader) {
+    fn follow_role(&mut self, role: &Role, around: &Around, reader: &mut Reader) {
         let around = Around {
             dirs: dirs_of(&role.dir),
             tasks: Some(role.dir.join("tasks")),
-            inside,
-            hidden,
+            ..around.clone()
         };
         if let Some((_, meta)) = &role.meta {
             let list = meta.get("dependencies").and_then(Node::items);
@@ -129,6 +219,7 @@ impl Play<'_> {
     /// Follows the imports in a list of tasks.
     fn follow_tasks(&mut self, list: &Node, input: &Input, around: &Around, reader: &mut Reader) {
         for task in list.items().unwrap_or_default() {
+            let around = &around.within(task);
             for part in ["block", "rescue", "always"] {
                 if let Some(list) = task.get(part) {
                     self.follow_tasks(list, input, around, reader);
@@ -136,6 +227,7 @@ impl Play<'_> {
             }
             if let Some(call) = imported_role(task) {
                 let inner = Around {
+                    imported: true,
                     inside: around.inside || around.tasks.is_some(),
                     hidden: hides(task),
                     ..around.clone()

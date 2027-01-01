@@ -30,7 +30,7 @@ fn plain_task(node: &Node) -> bool {
             };
             matches!(name, "name" | "when" | "notify" | "no_log")
                 || matches!(
-                    name.strip_prefix("ansible.builtin.").unwrap_or(name),
+                    crate::modules::builtin_name(name),
                     "copy" | "template" | "debug" | "fail"
                 )
         })
@@ -126,6 +126,7 @@ impl Play<'_> {
             let mut words = task.entries().unwrap_or_default().iter();
             words.all(|(word, _)| {
                 let word = word.text().filter(|word| !word.contains('.'));
+                let word = word.filter(|word| !crate::play::is_keyword(word));
                 word.is_none_or(|w| matches!(disk::collection_module(w, &dirs, book), Ok(None)))
             })
         };

@@ -326,7 +326,12 @@ fn below(
             };
             // Each literal item can name a template of its own.
             let src = |k: &str| node.get(k).and_then(|o| o.get("src")).and_then(Node::text);
-            let src = src("template").or_else(|| src("ansible.builtin.template"));
+            let names = [
+                "template",
+                "ansible.builtin.template",
+                "ansible.legacy.template",
+            ];
+            let src = names.into_iter().find_map(src);
             if let Some(tasks) = src.and_then(|src| each_item(node, src)) {
                 tasks.iter().for_each(|t| below(t, None, files, depth, out));
                 return;

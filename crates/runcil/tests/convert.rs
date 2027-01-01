@@ -2885,6 +2885,1157 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &["not converted"],
     },
     Row {
+        name: "the default of one role reaches a role inside another one",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  roles: [r, p]
+"#,
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                r#"d: from-r
+e: from-r
+"#,
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                r#"- debug: {msg: "{{ d }} {{ e }}"}
+"#,
+            ),
+            (
+                "roles/p/tasks/main.yml",
+                r#"- include_role: {name: q}
+"#,
+            ),
+            (
+                "roles/q/defaults/main.yml",
+                r#"e: from-q
+"#,
+            ),
+            (
+                "roles/q/tasks/main.yml",
+                r#"- debug: {msg: "{{ d | default('none') }} {{ e }}"}
+"#,
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["param d: string\n", "param e: string = \"from-q\"\n"],
+        lacks: &["\"none\""],
+    },
+    Row {
+        name: "a file beside the tasks loses against one of the calling role",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  roles: [o]
+"#,
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                r#"- include_role: {name: i}
+"#,
+            ),
+            (
+                "roles/o/vars/f.yml",
+                r#"x: outer
+"#,
+            ),
+            (
+                "roles/o/templates/part.j2",
+                r#"outer
+"#,
+            ),
+            (
+                "roles/i/tasks/main.yml",
+                r#"- include_vars: f.yml
+- template: {src: t.j2, dest: /srv/t}
+"#,
+            ),
+            (
+                "roles/i/tasks/f.yml",
+                r#"x: beside
+"#,
+            ),
+            (
+                "roles/i/templates/t.j2",
+                r#"{% include 'part.j2' %}
+"#,
+            ),
+            (
+                "roles/i/tasks/part.j2",
+                r#"beside
+"#,
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/i/tasks/main.yml:1: not converted: the source f.yml stands beside the tasks and in a role that calls this one",
+            "roles/i/tasks/main.yml:2: not converted: the source part.j2 stands beside the tasks and in a role that calls this one",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a source that names its directory",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  tasks:
+    - copy: {src: files/x, dest: /srv/x}
+    - template: {src: templates/t.j2, dest: /srv/t}
+"#,
+            ),
+            (
+                "files/files/x",
+                r#"deep
+"#,
+            ),
+            (
+                "files/x", r#"flat
+"#,
+            ),
+            (
+                "templates/templates/t.j2",
+                r#"deep {{ inventory_hostname }}
+"#,
+            ),
+            (
+                "templates/t.j2",
+                r#"flat {{ inventory_hostname }}
+"#,
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["flat\n", "flat $"],
+        lacks: &["deep"],
+    },
+    Row {
+        name: "a field of an element that a short list does not have",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  vars: {rs: [{n: a}, {n: b}]}
+  tasks:
+    - debug: {msg: "{{ rs[5].n | default('none') }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["rs[5].n if len(rs) > 5 else \"none\""],
+        lacks: &[],
+    },
+    Row {
+        name: "a result before the task that registers it",
+        files: &[(
+            "a.yml",
+            r#"- hosts: all
+  tasks:
+    - debug: {msg: "{{ r.stdout | default('q') }}"}
+    - command: date
+      register: r
+      when: r is not defined
+    - debug: {msg: "{{ r.stdout }}"}
+"#,
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["message \"q\""],
+        lacks: &["param "],
+    },
+    Row {
+        name: "a value of the play that reads a default of the role",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  vars: {msg: "{{ x | default('none') }}"}
+  tasks:
+    - include_role: {name: r}
+"#,
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                r#"x: own
+"#,
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                r#"- debug: {msg: "{{ msg }}"}
+"#,
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of msg reads x, which is a default of a role in r"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that a later role gives in a second play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [u]\n- hosts: all\n  gather_facts: false\n  roles: [u, y]\n",
+            ),
+            (
+                "roles/u/tasks/main.yml",
+                "- shell: \"echo u {{ k | default('no') }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/y/defaults/main.yml", "k: t\n"),
+            (
+                "roles/y/tasks/main.yml",
+                "- shell: \"echo y  >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["k is a default of the role y, which Ansible gives to the whole play"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads a variable of the other role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: of-r\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/q/defaults/main.yml", "z: of-q\n"),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the default of d reads z, for which the role q has another default"],
+        lacks: &[],
+    },
+    Row {
+        name: "the name of the calling role as a value",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [a]\n",
+            ),
+            (
+                "roles/a/tasks/main.yml",
+                "- include_role: {name: b}\n  vars: {caller: \"{{ role_name }}\"}\n",
+            ),
+            (
+                "roles/b/tasks/main.yml",
+                "- shell: \"echo b {{ caller }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of caller reads the name of the role, which Ansible takes from b there"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default with the name of its role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [a, b]\n",
+            ),
+            ("roles/a/defaults/main.yml", "who: \"{{ role_name }}\"\n"),
+            (
+                "roles/a/tasks/main.yml",
+                "- shell: \"echo a {{ who }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/b/tasks/main.yml",
+                "- shell: \"echo b {{ who }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of who in its role reads role_name, which has another value in b"],
+        lacks: &[],
+    },
+    Row {
+        name: "a text and a number for a variable that a condition compares",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: t}\n      vars: {h: \"5\"}\n    - include_role: {name: t}\n      vars: {h: 5}\n",
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- shell: \"echo t {{ h }} >> {{ out }}/log\"\n  when: h == \"5\"\n- shell: \"echo u {{ h }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/t/tasks/main.yml:1: not converted: a comparison of two values with different types",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a text and a number for a variable in a text",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: t}\n      vars: {h: \"5\"}\n    - include_role: {name: t}\n      vars: {h: 5}\n",
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- shell: \"echo u {{ h }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["sh \"echo u $h >> $out/log\""],
+        lacks: &["t_2"],
+    },
+    Row {
+        name: "the handlers of a role that runs twice",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [{role: s, x: 1}, {role: s, x: 2}]\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s{{ x }} >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: the role s runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the handlers of a role in a loop",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: s}\n      loop: [1, 2]\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:4: note: the role s runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a list of conditions that asks for a result before its task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - shell: \"echo a  >> {{ out }}/log\"\n      when:\n        - chk is defined\n        - chk.rc == 0\n    - {command: \"true\", register: chk}\n    - shell: \"echo b  >> {{ out }}/log\"\n      when: [chk is defined, chk.rc == 0]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a value that asks for a result before its task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - shell: \"echo a {{ r is defined and r.rc == 0 }} {{ r is not defined or r.rc == 0 }} >> {{ out }}/log\"\n    - {command: \"true\", register: r}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default of another type for a field of a list in the defaults",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "rs: [{n: 1}]\ncfg: {ports: [{p: 80}]}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ rs[0].n | default('') }} {{ cfg.ports[0].p | default('') }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["needs an element 0 here: the scenario stops without one"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a text and a number that a condition compares with a word",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: t}\n      vars: {ver: \"1.20\"}\n    - include_role: {name: t}\n      vars: {ver: 8}\n",
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- shell: \"echo t {{ ver }} >> {{ out }}/log\"\n  when: ver != 'none'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted", "t_2"],
+    },
+    Row {
+        name: "a text and a number that a condition compares with a number",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: t}\n      vars: {ver: \"8\"}\n    - include_role: {name: t}\n      vars: {ver: 8}\n",
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- shell: \"echo t {{ ver }} >> {{ out }}/log\"\n  when: ver == '8'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a comparison of two values with different types"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads the same value in both roles",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "u: app\nhome: \"/home/{{ u }}\"\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ home }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/q/defaults/main.yml", "u: app\n"),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ home }} {{ u }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default that reads what the next call gives",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, {role: q, z: given}]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of d in its role reads z, which has another value in q"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads what a task of the next role has",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ d }} >> {{ out }}/log\"\n  vars: {z: inner}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of d in its role reads z, which has another value in q"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads what the next role sets",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/q/tasks/main.yml",
+                "- set_fact: {z: fact}\n- shell: \"echo q {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of d in its role reads z, which has another value in q"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads what a role inside has",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/q/tasks/main.yml", "- include_role: {name: i}\n"),
+            ("roles/i/defaults/main.yml", "z: iz\n"),
+            (
+                "roles/i/tasks/main.yml",
+                "- shell: \"echo i {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of d in its role reads z, which has another value in q"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default with the name of its role for a role inside",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [a]\n",
+            ),
+            ("roles/a/defaults/main.yml", "who: \"{{ role_name }}-p\"\n"),
+            (
+                "roles/a/tasks/main.yml",
+                "- include_role: {name: b}\n- shell: \"echo a {{ who }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/b/tasks/main.yml",
+                "- shell: \"echo b {{ who }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of who in its role reads role_name, which has another value in b"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that reads a default of a later role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, q]\n  tasks:\n    - shell: \"echo p {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/q/defaults/main.yml", "z: qz\n"),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ z }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the default of d reads z, for which the role q has another default"],
+        lacks: &[],
+    },
+    Row {
+        name: "the handlers of a role that two others include",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [o1, o2]\n",
+            ),
+            ("roles/o1/tasks/main.yml", "- include_role: {name: s}\n"),
+            ("roles/o2/tasks/main.yml", "- include_role: {name: s}\n"),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: the role s runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import with a condition in tasks, and one in post_tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {go: false}\n  tasks:\n    - import_role: {name: s}\n      when: go\n  post_tasks:\n    - import_role: {name: s}\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the condition on the role s can replace a handler notified by another call, because Ansible reads this call last",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import with a condition in pre_tasks of a role of the play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {go: false}\n  pre_tasks:\n    - import_role: {name: s}\n      when: go\n  roles: [s]\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the condition on the role s can replace a handler notified by another call, because Ansible reads this call last",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import with a condition in a role before the role itself",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  vars: {go: false}\n  roles: [o, s]\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+            (
+                "roles/o/tasks/main.yml",
+                "- import_role: {name: s}\n  when: go\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: the condition on the role s can replace a handler notified by another call, because Ansible reads this call last",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a file for another system that only the calling role has",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  roles: [outer]\n",
+            ),
+            ("roles/outer/tasks/main.yml", "- include_role: {name: in}\n"),
+            ("roles/outer/vars/RedHat.yml", "v: caller\n"),
+            (
+                "roles/in/tasks/main.yml",
+                "- include_vars: \"{{ ansible_os_family }}.yml\"\n  when: ansible_os_family in [\"Debian\", \"RedHat\"]\n- shell: \"echo i {{ v }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/in/vars/Debian.yml", "v: own\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["include_vars has no file for this system"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default of a role and another type for the variable behind it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [{role: r, w: e1}]\n  tasks:\n    - command: \"play {{ v | default('none') }}\"\n    - command: \"play {{ n | default('none') }}\"\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- command: \"r {{ v | default(5) }} {{ n | default('x') }} {{ w }} {{ x }}\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:4: not converted: v has another type in a role before this place"],
+        lacks: &["a.yml:5: not converted"],
+    },
+    Row {
+        name: "the handlers of a role that the play and a file of tasks call",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: s}\n    - include_tasks: f.yml\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+            ("f.yml", "- include_role: {name: s}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:5: note: the role s runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the handlers of a role in a looped file of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_tasks: f.yml\n      loop: [1, 2]\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- shell: \"echo s  >> {{ out }}/log\"\n  notify: h\n",
+            ),
+            (
+                "roles/s/handlers/main.yml",
+                "- name: h\n  shell: \"echo h >> {{ out }}/log\"\n",
+            ),
+            ("f.yml", "- include_role: {name: s}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:4: note: the role s runs more than once: its handlers run here for each call that notifies them, and in Ansible once at the end",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a default of a role that reads what a task of the play has",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n  tasks:\n    - shell: \"echo p {{ d }} >> {{ out }}/log\"\n      vars: {z: tv}\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:5: not converted: the default of d reads z, which has another value here"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default of a role that a task of the play reads",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n  tasks:\n    - shell: \"echo p {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the name of a role in a default that goes to another one",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "home: \"/h/{{ role_name }}\"\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- include_role: {name: q}\n  vars: {t: \"{{ home }}\"}\n",
+            ),
+            (
+                "roles/q/tasks/main.yml",
+                "- shell: \"echo q {{ t }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of t reads the name of the role, which Ansible takes from q there"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default of a role that reads a fact of the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n  tasks:\n    - shell: \"echo p {{ d }} >> {{ out }}/log\"\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            ("roles/r/tasks/main.yml", "- set_fact: {z: fact}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:5: not converted: d is a default of the role r"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default of a role that reads the name of a loop variable",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n  tasks:\n    - shell: \"echo p {{ d }} >> {{ out }}/log\"\n      loop: [1, 2]\n      loop_control: {loop_var: z}\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:5: not converted: the default of d reads z, which has another value here"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default of a role in the loop of a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r]\n  tasks:\n    - template: {src: t.j2, dest: \"{{ out }}/t\", mode: \"0644\"}\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: \"{{ z }}-x\"\nz: rz\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- shell: \"echo r {{ d }} >> {{ out }}/log\"\n",
+            ),
+            (
+                "templates/t.j2",
+                "{% for z in [\"a\", \"b\"] %}\n{{ d }}\n{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "ansible.legacy.set_fact and ansible.legacy.meta",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {a: \"{{ f | default('no') }}\"}\n  roles: [r]\n  tasks:\n    - command: 'echo {{ a }}'\n      notify: h\n    - ansible.legacy.meta: flush_handlers\n    - command: last\n  handlers:\n    - name: h\n      command: handler\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- ansible.legacy.set_fact: {f: fact}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "r as r_result\n",
+            "echo $(r_result.output.f)",
+            "group \"Run the handlers after these steps\":\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a second call of a role that asks whether a result exists",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [{role: t, vars: {n: a}}, {role: t, vars: {n: b}}]\n",
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- shell: \"echo run {{ n }} >> {{ out }}/log\"\n  register: once\n  when: once is not defined\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["once is set inside the module t, which keeps its names, in once is not defined"],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop that asks for the result of the item before",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - shell: \"echo {{ item }} >> {{ out }}/log\"\n      loop: [1, 2, 3]\n      register: r\n      when: not (r.changed | default(false))\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:4: not converted: the loop reads r, and it registers that result itself"],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop that runs until there is a result",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - shell: \"echo {{ item }} >> {{ out }}/log\"\n      loop: [1, 2, 3]\n      register: r\n      when: r is not defined\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:4: not converted: the loop reads r, and it registers that result itself"],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop variable with the name role_name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [all]\n",
+            ),
+            (
+                "roles/all/tasks/main.yml",
+                "- shell: \"echo {{ role_name }} >> {{ out }}/log\"\n  loop: [x, y]\n  loop_control: {loop_var: role_name}\n- shell: \"echo {{ role_name }} >> {{ out }}/log\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["echo $role_name >> ", "echo all >> "],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop of a template with the name role_name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [sudo]\n",
+            ),
+            (
+                "roles/sudo/tasks/main.yml",
+                "- template: {src: a.j2, dest: \"{{ out }}/a\"}\n",
+            ),
+            (
+                "roles/sudo/templates/a.j2",
+                "{% for role_name in ['admin', 'ops'] %}\n{{ role_name }}\n{% endfor %}\n{{ role_name }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\nsudo\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "an include of templates/part.j2 in templates/templates",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  tasks:\n    - template: {src: a.j2, dest: \"{{ out }}/a\"}\n",
+            ),
+            ("templates/a.j2", "{% include 'templates/part.j2' %}\n"),
+            ("templates/part.j2", "outer\n"),
+            ("templates/templates/part.j2", "inner\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["inner"],
+        lacks: &["outer", "not converted"],
+    },
+    Row {
+        name: "a condition that asks for a result before its task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy: {dest: \"{{ out }}/a\", content: x}\n      when: r is defined and r.rc == 0\n    - copy: {dest: \"{{ out }}/b\", content: x}\n      when: r is not defined or r.rc != 0\n    - command: \"true\"\n      register: r\n    - copy: {dest: \"{{ out }}/c\", content: x}\n      when: r is defined and r.rc == 0\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default of another type for a field that is there",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  vars:\n    rs: [{n: 1, t: a, b: true}]\n  tasks:\n    - copy: {dest: \"{{ out }}/a\", content: \"{{ rs[0].n | default('') }}\"}\n    - copy: {dest: \"{{ out }}/b\", content: \"{{ rs[0].b | default('') }}\"}\n    - copy: {dest: \"{{ out }}/c\", content: \"{{ rs[0].t | default(0) }}\"}\n    - copy: {dest: \"{{ out }}/d\", content: \"{{ rs[0].zzz | default('x') }}\"}\n    - copy: {dest: \"{{ out }}/e\", content: \"{{ rs[3].t | default('x') }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default of another type for an element that is missing",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: false\n  vars:\n    rs: [{n: 1, t: a, b: true}]\n  tasks:\n    - copy: {dest: \"{{ out }}/a\", content: \"{{ rs[3].n | default('') }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a default with another type than the value is not converted"],
+        lacks: &[],
+    },
+    Row {
+        name: "a file of variables in a directory that a fact names",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  roles: [outer]\n",
+            ),
+            ("roles/outer/tasks/main.yml", "- include_role: {name: in}\n"),
+            ("roles/outer/vars/Debian.yml", "v: caller\n"),
+            (
+                "roles/in/tasks/main.yml",
+                "- include_vars: \"os/{{ ansible_os_family }}.yml\"\n- copy: {dest: \"{{ out }}/a\", content: \"{{ v }}\"}\n",
+            ),
+            ("roles/in/vars/os/Debian.yml", "v: own\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\"debian\": \"own\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the same where the calling role has the file",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  roles: [outer]\n",
+            ),
+            ("roles/outer/tasks/main.yml", "- include_role: {name: in}\n"),
+            ("roles/outer/vars/os/Debian.yml", "v: caller\n"),
+            (
+                "roles/in/tasks/main.yml",
+                "- include_vars: \"os/{{ ansible_os_family }}.yml\"\n- copy: {dest: \"{{ out }}/a\", content: \"{{ v }}\"}\n",
+            ),
+            ("roles/in/tasks/os/Debian.yml", "v: own\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "the source os/Debian.yml stands beside the tasks and in a role that calls this one",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a list of files of which the calling role has one",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  roles: [outer]\n",
+            ),
+            ("roles/outer/tasks/main.yml", "- include_role: {name: in}\n"),
+            ("roles/outer/vars/debian.yml", "v: caller\n"),
+            (
+                "roles/in/tasks/main.yml",
+                "- include_vars: \"{{ item }}\"\n  with_first_found: [\"debian.yml\", \"{{ ansible_os_family }}.yml\"]\n- copy: {dest: \"{{ out }}/a\", content: \"{{ v }}\"}\n",
+            ),
+            ("roles/in/vars/Debian.yml", "v: own\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a role that calls this one has the file debian.yml, and Ansible can take it"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default that a role two calls deeper reads",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, p]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: of-r\n"),
+            ("roles/r/tasks/main.yml", "- debug: {msg: r}\n"),
+            ("roles/p/tasks/main.yml", "- include_role: {name: p2}\n"),
+            ("roles/p2/tasks/main.yml", "- include_role: {name: q}\n"),
+            (
+                "roles/q/tasks/main.yml",
+                "- copy: {dest: \"{{ out }}/a\", content: \"{{ d | default('none') }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["d is a default of the role r, which Ansible gives to the whole play"],
+        lacks: &[],
+    },
+    Row {
+        name: "the same through dependencies",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: false\n  roles: [r, p]\n",
+            ),
+            ("roles/r/defaults/main.yml", "d: of-r\n"),
+            ("roles/r/tasks/main.yml", "- debug: {msg: r}\n"),
+            ("roles/p/tasks/main.yml", "- debug: {msg: p}\n"),
+            ("roles/p/meta/main.yml", "dependencies: [p2]\n"),
+            ("roles/p2/meta/main.yml", "dependencies: [q]\n"),
+            ("roles/p2/tasks/main.yml", "- debug: {msg: p2}\n"),
+            (
+                "roles/q/tasks/main.yml",
+                "- copy: {dest: \"{{ out }}/a\", content: \"{{ d | default('none') }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["d is a default of the role r, which Ansible gives to the whole play"],
+        lacks: &[],
+    },
+    Row {
         name: "a fact and a variable of a task with one name",
         files: &[(
             "a.yml",
@@ -15225,7 +16376,7 @@ fn the_play_gets_variables_of_roles_as_in_ansible() {
     let shows = "    - debug: {msg: \"{{ v | default('none') }}\"}\n";
     let tasks = |body: &str| format!("  tasks:\n{body}");
     let gets = "the role base, which the play gets when the role runs";
-    let cases: [(&str, String, Option<&str>); 26] = [
+    let cases: [(&str, String, Option<&str>); 27] = [
         (
             "two roles that import the same one",
             tasks(&[include("imports"), include("again")].concat()),
@@ -15337,7 +16488,7 @@ fn the_play_gets_variables_of_roles_as_in_ansible() {
         (
             "a default that reads a variable with another default inside",
             tasks(&include("computes")),
-            Some("the value of v reads w, which is a default of a role in reads-w"),
+            Some("the value of v in its role reads w, which has another value in reads-w"),
         ),
         (
             "a computed default of a role and a later test of the variable",
@@ -15345,6 +16496,13 @@ fn the_play_gets_variables_of_roles_as_in_ansible() {
                 "    - include_role: {name: computed}\n      vars: {u: given}\n    - command: play\n      when: v is defined\n",
             ),
             Some("v has a default in the role computed that reads other variables"),
+        ),
+        (
+            "the same for a role that gets all its other values",
+            tasks(
+                "    - include_role: {name: computed}\n      vars: {u: given, t: too}\n    - command: play\n      when: v is defined\n",
+            ),
+            None,
         ),
         (
             "a parameter of a role over that of a dependency inside",
@@ -15463,7 +16621,7 @@ fn the_play_gets_variables_of_roles_as_in_ansible() {
             ),
             (
                 "roles/computed/tasks/main.yml",
-                "- debug: {msg: \"{{ v }} {{ u | default('none') }}\"}\n",
+                "- debug: {msg: \"{{ v }} {{ u | default('none') }} {{ t }}\"}\n",
             ),
             (
                 "roles/lends/tasks/main.yml",
@@ -15607,6 +16765,43 @@ fn a_given_variable_wins_as_in_ansible() {
             fs::remove_dir_all(dir).unwrap();
         }
     }
+}
+
+/// One role under two names is two roles for Ansible, and a file that this user
+/// cannot read stops only a task that uses it.
+#[cfg(unix)]
+#[test]
+fn names_of_a_role_and_files_without_a_right_to_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = layout(
+        "role-names",
+        &[
+            (
+                "playbooks/site.yml",
+                "- hosts: localhost\n  gather_facts: false\n  roles: [x, ../../shared/u, ../../shared/u]\n",
+            ),
+            ("playbooks/roles/x/meta/main.yml", "dependencies: [u]\n"),
+            ("playbooks/roles/x/tasks/main.yml", "- command: x\n"),
+            ("playbooks/roles/u", "-> ../../shared/u"),
+            ("shared/u/tasks/main.yml", "- command: u\n"),
+            ("shared/u/tasks/unused.yml", "- command: unused\n"),
+            ("shared/u/templates/unused.j2", "{{ unused }}\n"),
+        ],
+    );
+    for file in ["tasks/unused.yml", "templates/unused.j2"] {
+        let path = dir.join("shared/u").join(file);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let args = ["--project-root", ".", "playbooks/site.yml"];
+    let (code, report) = runcil(&dir, &[&["convert"], &args[..], &["-o", "out"]].concat());
+    assert_eq!(code, 0, "{report}");
+    assert!(report.contains("stands here again"), "{report}");
+    let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    // Once for the dependency, which x invokes, and once under the other name.
+    assert_eq!(site.lines().filter(|l| *l == "u").count(), 1, "{site}");
+    let (code, log) = runcil(&dir, &[&["check"], &args[..]].concat());
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

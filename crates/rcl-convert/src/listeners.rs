@@ -70,6 +70,11 @@ pub(crate) struct RoleHandlers {
 }
 
 impl RoleHandlers {
+    /// Whether a task of the role in `dir` has notified a handler.
+    pub(crate) fn notifies(&self, dir: &Path) -> bool {
+        self.notified.iter().any(|(role, _)| role == dir)
+    }
+
     /// Include the handlers of a role or task file. An outer guard on a
     /// static import applies to its handlers too. A dynamic include loads
     /// the file only if it runs.

@@ -353,8 +353,29 @@ impl Play<'_> {
                 Choice::Match(t.code)
             }
         };
+        let literal = match &name {
+            Name::Literal(file) => Some(file.as_str()),
+            Name::System { .. } => None,
+        };
+        self.of_this_role(&cases, literal)?;
         self.unused(&name, &cases, node.line);
         self.block_of(node, inh, &cases, &choice, selected)
+    }
+
+    /// An error if a role that calls this one has a file of variables too,
+    /// which Ansible takes before one beside the tasks.
+    fn of_this_role(&mut self, cases: &[Case], literal: Option<&str>) -> Result<(), Reason> {
+        let dirs = self.vars_dirs();
+        for case in cases {
+            let path = PathBuf::from(&*case.input.path);
+            // A fact can choose a directory too. The nearest place counts.
+            let below = dirs.iter().filter_map(|dir| path.strip_prefix(dir).ok());
+            let below = below.min_by_key(|name| name.components().count());
+            let name = below.unwrap_or(&path).to_string_lossy();
+            let name = literal.map_or_else(|| name.into_owned(), str::to_owned);
+            crate::sources::not_of_a_caller(self, "vars", &name, &path)?;
+        }
+        Ok(())
     }
 
     /// Whether the task includes variables from the first file that exists.
@@ -413,6 +434,9 @@ impl Play<'_> {
         }
         let (skip, rules, unknown) = self.rules(node, file)?;
         let cases = self.files_of(&rules);
+        if let Some(Ok(names)) = Names::of(node, &from_vars(file)) {
+            crate::sources::not_only_of_a_caller(self, "vars", &names, &rules, node)?;
+        }
         if rules.is_empty() && skip {
             if !unknown.is_empty() {
                 self.unknown_files(node.line, &unknown);
@@ -429,6 +453,7 @@ impl Play<'_> {
         {
             self.note(node.line, by_system::LOOKS_FIRST.to_owned());
         }
+        self.of_this_role(&cases, file.literal_text().map(str::trim))?;
         let mut out = Vec::new();
         let guard = guard(node, &rules, "include_vars").filter(|_| !skip);
         let whole = guard.is_some() || rules.last().is_some_and(Rule::whole);

@@ -190,6 +190,8 @@ pub struct State {
     /// The values of `include_vars` that only facts of the system choose. They
     /// are the same for each item of a loop.
     pub(crate) steady: HashSet<String>,
+    /// The name of the result that each item of the loop registers.
+    pub(crate) repeated: Option<String>,
     /// Template loops inside the task. Their names take precedence even over
     /// the task item. Other names still see the enclosing task.
     local_depth: usize,
@@ -278,6 +280,8 @@ pub struct State {
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
+    /// How many elements the lists of the play have that the input writes out.
+    pub(crate) sizes: HashMap<String, usize>,
     /// The modules whose handlers run before those of the file, and have a
     /// note.
     pub(crate) mixed: HashSet<String>,
@@ -296,6 +300,8 @@ pub struct State {
     pub(crate) flushed_last: bool,
     /// Names that tasks in this role supply.
     pub(crate) task_names: HashSet<String>,
+    /// The results that tasks of the play or the role register.
+    pub(crate) result_names: HashSet<String>,
     /// The lookup key of each getent passwd result, by its step name.
     pub(crate) passwd_keys: HashMap<String, String>,
     /// Variables to expand at each use, by their unique identifiers.
@@ -330,9 +336,9 @@ pub struct State {
     /// How often the task has put in the value of a variable: a cycle of
     /// variables ends at the limit.
     pub(crate) expansions: usize,
-    /// How many values of variables stand in each other where the expression
-    /// is converted.
-    pub(crate) depth: usize,
+    /// The variables whose values stand in each other where the expression is
+    /// converted.
+    pub(crate) open: Vec<String>,
     /// The conditions of the task as the file has them, and whether a block
     /// or something else around it has one.
     pub(crate) tests: Vec<String>,
@@ -930,14 +936,25 @@ pub struct Play<'a> {
     /// The roles with handlers that this file calls, each with the variables
     /// that the calls give.
     pub(crate) called: HashMap<PathBuf, HashSet<String>>,
+    /// Those with a note that their handlers run for each call.
+    pub(crate) repeated_handlers: HashSet<PathBuf>,
+    /// The roles whose handlers wait here, each with its name.
+    pub(crate) waits: BTreeMap<PathBuf, String>,
+    /// The names for which a role inside of an invoked one has a value.
+    pub(crate) inner_values: HashSet<String>,
     /// The variables of this role and of those on which it depends.
     pub(crate) exports: crate::roles::precedence::Published,
+    /// The variables that a condition compares, also in the modules that this
+    /// file invokes.
+    pub(crate) compared: HashSet<String>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
     /// The types of the variables for which an invoked role has a default, and
     /// this file had no value.
     pub(crate) left: HashMap<String, Ty>,
+    /// Those with another type in each of several roles.
+    pub(crate) mixed: HashSet<String>,
     /// The roles that compute their default for a variable from others, where
     /// this file had no value.
     pub(crate) computed_in: HashMap<String, String>,
@@ -945,6 +962,8 @@ pub struct Play<'a> {
     pub(crate) withheld: HashSet<String>,
     /// The names in the `vars` of this role.
     pub(crate) role_vars: HashSet<String>,
+    /// What its defaults and its `vars` read.
+    pub(crate) role_reads: HashMap<String, crate::roles::Reads>,
     /// The variables in [`Early`] whose first read can get the value of the
     /// last item, where the file runs in a loop.
     pub(crate) stale: HashSet<String>,
@@ -1012,15 +1031,21 @@ impl<'a> Play<'a> {
             asked: HashSet::new(),
             published: BTreeMap::new(),
             exports: BTreeMap::new(),
+            compared: HashSet::new(),
             protects: BTreeSet::new(),
             left: HashMap::new(),
+            mixed: HashSet::new(),
             computed_in: HashMap::new(),
             withheld: HashSet::new(),
             role_vars: HashSet::new(),
+            role_reads: HashMap::new(),
             stale: HashSet::new(),
             over: HashMap::new(),
             under: HashMap::new(),
             called: HashMap::new(),
+            repeated_handlers: HashSet::new(),
+            waits: BTreeMap::new(),
+            inner_values: HashSet::new(),
             chosen: Vec::new(),
             by_caller: false,
             observed: BTreeSet::new(),
@@ -1209,6 +1234,12 @@ impl<'a> Play<'a> {
         self.st.local_depth += 1;
     }
 
+    /// Whether a loop of a template around this place has the variable `name`.
+    pub(crate) fn has_local(&self, name: &str) -> bool {
+        let mut locals = self.st.scopes.iter().rev().take(self.st.local_depth);
+        locals.any(|scope| scope.contains_key(name))
+    }
+
     /// Ends the scope of the last loop of a template.
     pub(crate) fn pop_local(&mut self) {
         self.st.scopes.pop();
@@ -1243,6 +1274,13 @@ impl<'a> Play<'a> {
         nullable: bool,
         line: usize,
     ) -> Result<Binding, Reason> {
+        // The parameter would also go to a role that was called before.
+        let other = |left: &Ty| *left != ty && !crate::roles::fits(left, &ty);
+        if self.mixed.contains(name) || self.left.get(name).is_some_and(other) {
+            return Err(format!(
+                "{name} has another type in a role before this place, which has its own default: give {name} a value in the vars of the play"
+            ));
+        }
         // The caller has a value, or the inventory shows one.
         let known = self.hint(name).is_some() || self.project.in_inventory(name);
         let b = self.declare(name, ty, default, nullable, line)?;
@@ -1441,6 +1479,7 @@ impl<'a> Play<'a> {
         if self.st.quiet {
             self.protects.insert(name.to_owned());
         }
+        self.not_repeated(name)?;
         self.read_early(name);
         let found = self.lookup(name);
         if let Some(inputs) = self.project.sops.borrow().as_ref() {
@@ -1472,6 +1511,9 @@ impl<'a> Play<'a> {
         match &found {
             Some(Found::Bound(b)) if let Some(reason) = self.unsure.get(&b.ident) => {
                 return Err(reason.clone());
+            }
+            Some(Found::Bound(b)) if let Err(reason) = self.same_here(name, b) => {
+                return Err(reason);
             }
             Some(Found::Value(_)) => {
                 self.st.expansions += 1;
@@ -1946,7 +1988,7 @@ impl<'a> Play<'a> {
         inh: &Inherit,
     ) -> Result<Vec<Item>, Reason> {
         self.st.expansions = 0;
-        self.st.depth = 0;
+        self.st.open.clear();
         self.st.sensitive = false;
         self.st.fed = false;
         if inh.hook && inh.on_request() {
@@ -2019,6 +2061,7 @@ impl<'a> Play<'a> {
             not_read("register sets", r, &inh.reads)?;
         }
         self.st.vars = inh.vars.clone();
+        self.st.repeated = None;
         self.st.known.clone_from(&inh.known);
         self.st.tests.clear();
         if let Some(when) = node.get("when") {
@@ -2103,6 +2146,10 @@ impl<'a> Play<'a> {
             }
             None => None,
         };
+        if each.is_some() {
+            let register = node.get("register").and_then(Node::text);
+            self.st.repeated = register.map(str::to_owned);
+        }
         // The condition tells what has a value in the rest of the task.
         let mut when = inh.when.clone();
         if let Some(w) = node.get("when") {
@@ -2208,6 +2255,7 @@ impl<'a> Play<'a> {
         let items = self.finish_steps(node, short, ops, &inh, title, &when, each, delegate);
         self.st.item = None;
         self.st.quiet = false;
+        self.st.repeated = None;
         items
     }
 
@@ -3073,6 +3121,8 @@ impl<'a> Play<'a> {
         line: usize,
     ) -> Result<Typed, Reason> {
         self.st.scopes.push(HashMap::new());
+        // Here the name means the result of the item itself.
+        let repeated = self.st.repeated.take();
         if let Some(name) = register {
             let binding = Binding {
                 fact: true,
@@ -3082,6 +3132,7 @@ impl<'a> Play<'a> {
         }
         let out = self.cond(a, line);
         self.st.scopes.pop();
+        self.st.repeated = repeated;
         out
     }
 
@@ -3675,7 +3726,7 @@ impl<'a> Play<'a> {
         // Another name has a value before the task too, and the value of the
         // play reads that one until then.
         let project = self.project;
-        self.st.task_names = project.aside(|| self.set_by_tasks(node));
+        (self.st.task_names, self.st.result_names) = project.aside(|| self.set_by_tasks(node));
         self.st
             .task_names
             .retain(|name| !own.contains(name) && !self.project.in_inventory(name));
@@ -3752,6 +3803,7 @@ impl<'a> Play<'a> {
             }
             steps.extend(list);
         }
+        self.report_skipped(node);
         let handlers = self.file_handlers();
         if let Some(inputs) = self.project.sops.borrow().as_ref() {
             if self
@@ -4387,6 +4439,9 @@ impl<'a> Play<'a> {
     }
 
     fn remember(&mut self, ident: &str, arg: &Arg, default: bool) {
+        if let (Arg::List(items), false) = (arg, default) {
+            self.st.sizes.insert(ident.to_owned(), items.len());
+        }
         let reads: Vec<(String, String)> = names_read(arg)
             .into_iter()
             .filter_map(|n| match self.lookup(&n)? {
@@ -4628,9 +4683,7 @@ fn until_failed(c: &Typed, kind: typed::Kind, judged: bool) -> Option<String> {
 
 /// The file `src` of a template in one of the directories `dirs`.
 pub(crate) fn template_file(dirs: &[PathBuf], src: &str) -> Option<PathBuf> {
-    crate::sources::selected_source(dirs, "templates", src, false)
-        .ok()
-        .flatten()
+    crate::sources::included_source(dirs, src).ok().flatten()
 }
 
 /// The file `src` below the directory `kind` of one of `dirs`, or right in it.
@@ -4642,8 +4695,10 @@ pub(crate) fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<Pat
     if !plain {
         return None;
     }
+    // Ansible does not put the directory in front of a name that has it.
+    let below = |dir: &PathBuf| (!rel.starts_with(kind)).then(|| dir.join(kind).join(rel));
     dirs.iter()
-        .flat_map(|dir| [dir.join(kind).join(rel), dir.join(rel)])
+        .flat_map(|dir| below(dir).into_iter().chain([dir.join(rel)]))
         .find(|p| disk::is_file(p))
 }
 
@@ -4902,6 +4957,20 @@ pub(crate) fn tagged(list: &Node) -> bool {
     })
 }
 
+/// The names in `register` of the tasks below `node`.
+pub(crate) fn names_registered(node: &Node, out: &mut HashSet<String>) {
+    for item in node.items().unwrap_or_default() {
+        names_registered(item, out);
+    }
+    for (k, v) in node.entries().unwrap_or_default() {
+        match k.text().unwrap_or_default() {
+            "register" => out.extend(v.text().map(str::to_owned)),
+            "block" | "rescue" | "always" => names_registered(v, out),
+            _ => {}
+        }
+    }
+}
+
 /// The names that a task, or the tasks of a list, set with `register` and
 /// `set_fact`.
 pub(crate) fn names_set(node: &Node, out: &mut Vec<String>) {
@@ -4909,9 +4978,9 @@ pub(crate) fn names_set(node: &Node, out: &mut Vec<String>) {
         names_set(item, out);
     }
     for (k, v) in node.entries().unwrap_or_default() {
-        match k.text().unwrap_or_default() {
+        match modules::builtin_name(k.text().unwrap_or_default()) {
             "register" => out.extend(v.text().map(str::to_owned)),
-            "set_fact" | "ansible.builtin.set_fact" => match v.entries() {
+            "set_fact" => match v.entries() {
                 Some(list) => {
                     out.extend(list.iter().filter_map(|(k, _)| k.text().map(str::to_owned)))
                 }

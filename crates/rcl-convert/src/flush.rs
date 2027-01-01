@@ -197,7 +197,7 @@ fn behind(
 pub(crate) fn meta_of(node: &Node) -> Option<&str> {
     let entries = node.entries()?.iter();
     let mut found =
-        entries.filter(|(k, _)| matches!(k.text(), Some("meta" | "ansible.builtin.meta")));
+        entries.filter(|(k, _)| k.text().map(crate::modules::builtin_name) == Some("meta"));
     Some(found.next()?.1.text().unwrap_or_default().trim())
 }
 
@@ -309,7 +309,7 @@ impl Play<'_> {
         }
         for (k, _) in node.entries().unwrap_or_default() {
             let key = k.text().unwrap_or_default();
-            if !matches!(key, "name" | "tags" | "meta" | "ansible.builtin.meta") {
+            if !matches!(crate::modules::builtin_name(key), "name" | "tags" | "meta") {
                 return Err(format!(
                     "flush_handlers with {key} is not converted: a group runs its handlers in every run"
                 ));
@@ -384,6 +384,7 @@ impl Play<'_> {
         segment: Segment,
         out: &mut Vec<Item>,
     ) {
+        self.waits.clear();
         let notified = self.st.notified.split_off(segment.notified);
         let names = self.reached_handlers(&notified);
         let mut handlers = self.handlers_named(&names);

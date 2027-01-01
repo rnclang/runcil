@@ -1091,16 +1091,22 @@ impl Play<'_> {
             return self.plain_text(stem, &text, &found);
         }
         let dirs = self.search();
+        let parts = std::cell::RefCell::new(Vec::new());
         let files = |name: &str| {
             if anchored {
                 return None;
             }
-            disk::text(&template_file(&dirs, name)?).ok()
+            let path = template_file(&dirs, name)?;
+            parts.borrow_mut().push((name.to_owned(), path.clone()));
+            disk::text(&path).ok()
         };
         // Jinja2 drops the last line break of a template.
         let (blocks, pieces) = jinja::template(text.strip_suffix('\n').unwrap_or(&text), blocks)
             .map_err(|e| format!("the template {src} is not converted: {e}"))?;
         let nodes = tree(pieces, blocks, &files).map_err(of)?;
+        for (name, path) in parts.take() {
+            crate::sources::not_of_a_caller(self, "templates", &name, &path)?;
+        }
         let before = self.st.render.replace(Render::default());
         let body = self
             .lines(&nodes, None, line)
