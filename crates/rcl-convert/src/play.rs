@@ -627,14 +627,21 @@ pub(crate) fn keyword_reason(key: &str) -> String {
             "async and poll are not converted: Runcil has no tasks in the background".into()
         }
         "run_once" => {
-            "run_once is not converted: a run over an inventory runs every step on every host; \
-             move the step into a scenario of its own and run it with --limit on one host"
+            "run_once is not converted: the linear strategy runs it once per batch and can share its \
+             result with the other hosts in that batch"
                 .into()
         }
         "throttle" => "throttle is converted on a task or a block: write it on the tasks".into(),
-        "serial" | "strategy" | "order" | "max_fail_percentage" | "any_errors_fatal" => {
+        "serial" => "serial is not converted: preserve the host order and finish each batch \
+                     before starting the next. A worker limit alone does not do this"
+            .into(),
+        "strategy" => {
+            "strategy is not converted: review when each host can advance to the next task".into()
+        }
+        "order" => "order is not converted: preserve the order of the selected hosts".into(),
+        "max_fail_percentage" | "any_errors_fatal" => {
             format!(
-                "{key} is not converted: --forks and --max-failures of the run choose how hosts run"
+                "{key} is not converted: review which failures stop the batch and the rest of the play"
             )
         }
         "delegate_to" => "delegate_to is converted only with localhost, on a task or a block: for \
@@ -3850,11 +3857,6 @@ impl<'a> Play<'a> {
             if PLAY_KEYS.contains(&key) {
                 continue;
             }
-            if key == "strategy" {
-                // Only the order of the hosts changes; every step still runs.
-                self.report(k.line, keyword_reason(key));
-                continue;
-            }
             if CONNECTION_KEYS.contains(&key) {
                 self.report(
                     k.line,
@@ -3863,7 +3865,16 @@ impl<'a> Play<'a> {
                 continue;
             }
             let reason = keyword_reason(key);
-            first.push(self.not_converted(k, (v.line + 1).max(k.line + 1), reason));
+            let mut stop = self.not_converted(k, (v.line + 1).max(k.line + 1), reason);
+            // A task selected by tag still needs the play's scheduling rules.
+            if matches!(
+                key,
+                "serial" | "strategy" | "order" | "max_fail_percentage" | "any_errors_fatal"
+            ) && let Item::Step(step) = &mut stop
+            {
+                step.tags.push("always".into());
+            }
+            first.push(stop);
         }
         if let Some(c) = node.get("connection").map(Arg::of) {
             match c.literal_text() {

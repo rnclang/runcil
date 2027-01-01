@@ -13251,6 +13251,34 @@ fn apt_permissions_and_selections_remain_separate() {
 }
 
 #[test]
+fn an_unsupported_schedule_stops_the_play_before_tagged_work() {
+    for (key, value, reason) in [
+        ("strategy", "free", "advance to the next task"),
+        ("serial", "2", "finish each batch"),
+        ("order", "shuffle", "order of the selected hosts"),
+        ("any_errors_fatal", "true", "failures stop the batch"),
+        ("max_fail_percentage", "30", "failures stop the batch"),
+    ] {
+        let play = format!(
+            "- hosts: all\n  {key}: {value}\n  pre_tasks:\n    - debug: {{msg: started}}\n      tags: [publish]\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("batch-{key}"), &play);
+        assert_eq!(status, 1, "{report}\n{scenario}");
+        assert!(report.contains(reason), "{report}");
+        let stop = format!("@tags(always)\nfail \"Not converted: {key} is not converted");
+        let before = scenario
+            .split_once("message \"started\"")
+            .unwrap_or_else(|| panic!("{scenario}"))
+            .0;
+        assert!(
+            before.contains(&stop) && before.contains("(a.yml:2)"),
+            "{scenario}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn small_playbooks() {
     let mut problems = Vec::new();
     for (i, row) in ROWS.iter().enumerate() {
