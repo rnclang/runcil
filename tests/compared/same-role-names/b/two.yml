@@ -1,0 +1,5 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {name: two}
+  roles: [web, ../shared]

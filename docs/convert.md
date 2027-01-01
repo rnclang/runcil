@@ -764,7 +764,8 @@ are reported.
 A role becomes a directory with a module of the same name, and a play
 imports it and invokes it. As the only input, `runcil convert roles/web -o
 modules/web` writes the module to the top of the output directory; for a
-playbook it stands in `roles/web/`.
+playbook it stands in `roles/web/`. Another role with this name, from a
+different directory, gets `roles/web_2/`, so their files stay apart.
 
 When you name one playbook and one role, the converter reads the playbook
 first in either input order. For example, `runcil convert site.yml roles/web
@@ -786,8 +787,10 @@ export that role, the converter processes the role on its own.
 
 `roles:`, `import_role` and `include_role` with a literal name become an
 invocation. The role is searched in `roles/` next to the playbook and next to
-the playbook itself. A role that another role calls is searched in `roles/`
-next to the playbook and then next to the calling role. As in Ansible, a
+the playbook itself. A role in the `dependencies` of another one is searched
+next to this one in between. Where `include_role` and `import_role` of a role
+find nothing in these places, Ansible reports an error, and the converter still
+looks next to the calling role. As in Ansible, a
 directory `roles/` inside a role is not searched. A role that is not there,
 such as one of Ansible Galaxy, is reported.
 
@@ -815,8 +818,9 @@ runcil convert --project-root . --role-dir services --role-dir shared playbooks/
 ```
 
 These commands look for `web` in `playbooks/roles/web`, then `services/web`,
-then `shared/web`, then beside the calling role if there is one, and finally
-in `playbooks/web`. Dependencies and nested calls keep the search of the
+then `shared/web`, and finally in `playbooks/web`. A dependency of a role is
+searched beside this role before the last place, and a role of `include_role`
+or `import_role` after it. Dependencies and nested calls keep the search of the
 playbook. The first matching directory wins, even if the role has an error.
 To include the project's top-level `roles/`, give `--role-dir roles` at
 the desired position. The exported files need no search option.
@@ -848,11 +852,13 @@ the name is reported.
 The tool looks for no other collection, reads no `ansible.cfg` and downloads
 nothing. A project without the option converts as before.
 
-A literal path that starts with `../` uses the same nearby directories
+A literal path that starts with `../` uses the same directories
 in order. For example, `../roles/web` from `playbooks/site.yml` can select
 `playbooks/roles/web` first and then `roles/web` in the project. Give
-`--project-root` for conversion. Write all parent components first. A
-symbolic link in a role path of this form stops the search.
+`--project-root` for conversion. Write all parent components first. The
+directory `roles/` can be a link to another one of the project. Any other
+symbolic link in a role path of this form stops the search, and so does a role
+outside of the project.
 
 Input and output paths on the command line start at the working directory.
 Roles, imports, and input files must stay inside the selected project,

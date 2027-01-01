@@ -1,0 +1,9 @@
+# A role name means another role for each playbook, and both have the same files.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - copy: {dest: "{{ out }}/start", content: start, mode: "0600"}
+- import_playbook: a/one.yml
+- import_playbook: b/two.yml
+- import_playbook: a/three.yml

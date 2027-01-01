@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/also", content: "beside the playbook", mode: "0600"}

@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/needs", content: "own", mode: "0600"}
