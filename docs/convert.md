@@ -823,8 +823,10 @@ If the project keeps its playbooks in a subdirectory, specify the root to
 bound the files Runcil can read. To use `roles/` under that root, give
 `--role-dir roles`. Neither the project root nor the working directory
 adds a location to the playbook's search. A playbook at the top level
-still finds its own `roles/`. Runcil reads no `ansible.cfg` or Ansible
-environment settings.
+still finds its own `roles/`. A missing role prompts a suggestion to add
+`--role-dir roles` only if that directory was outside the search. For
+example, `roles/site.yml` already searches `roles/` as the directory of
+the playbook. Runcil reads no `ansible.cfg` or Ansible environment settings.
 
 ```sh
 runcil check --project-root . --role-dir roles --os linux playbooks/site.yml
