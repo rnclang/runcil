@@ -761,8 +761,6 @@ pub struct Module {
     pub handlers: Vec<(String, String)>,
     /// The roles that it runs, itself included, each with its variables.
     pub ran: Vec<(PathBuf, String)>,
-    /// Roles that declare or notify handlers in this module.
-    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// The `become` and `become_user` around the place for which it was
     /// converted.
     pub(crate) run: Elevation,
@@ -771,6 +769,8 @@ pub struct Module {
     pub(crate) asks: Vec<Ask>,
     /// What its tasks and those of these modules notify.
     pub(crate) calls: Vec<Call>,
+    /// Roles that declare or notify handlers in this module.
+    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// The defaults of roles in it that its caller cannot replace.
     pub(crate) kept: Vec<String>,
     /// The roles that it calls, also those of the modules in it. Another
@@ -1793,10 +1793,10 @@ fn close(
         role,
         handlers: handlers.unwrap_or_default(),
         ran: std::mem::take(&mut p.st.ran),
-        role_handlers: std::mem::take(&mut p.st.role_handlers),
         run: std::mem::take(&mut p.outer.run),
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
+        role_handlers: std::mem::take(&mut p.st.role_handlers),
         kept: std::mem::take(&mut p.kept),
         finds: {
             let mut finds = std::mem::take(&mut p.finds);
@@ -3020,14 +3020,14 @@ impl Play<'_> {
                 made?
             }
         };
-        self.st
-            .role_handlers
-            .include(&module, Some(dir), node, inh, when)?;
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
         self.takes_changes(&module);
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.st
+            .role_handlers
+            .include(&module, Some(dir), node, inh, when)?;
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
             let text = match module.sets.is_empty() {
@@ -3541,15 +3541,15 @@ impl Play<'_> {
                     self.make_tasks(key, files, outer)
                 }
             };
-        self.st
-            .role_handlers
-            .include(&module, None, node, inh, when)?;
         let before = self.project.facts();
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
         self.takes_changes(&module);
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.st
+            .role_handlers
+            .include(&module, None, node, inh, when)?;
         self.overrules(&module, &before)?;
         self.repeats(&module, &ran, each.is_some())?;
         let runs = Self::always_runs(inh, when, each.is_some());

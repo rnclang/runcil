@@ -211,8 +211,6 @@ pub struct State {
     pub(crate) inherited_type_checks: Vec<(String, &'static str)>,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
-    /// What a later static role can change about a pending notification.
-    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// The parts of the values of the play that are texts with insertions, by
     /// the name of the scenario.
     pub(crate) parts: HashMap<String, Vec<Part>>,
@@ -275,6 +273,8 @@ pub struct State {
     pub(crate) mixed: HashSet<String>,
     /// The handlers that were notified and did not run yet.
     pub(crate) notified: Vec<Waiting>,
+    /// What a later static role can change about a pending notification.
+    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// Literal handlers available to the next static role only.
     pub(crate) previous: Rc<[Known]>,
     /// The modules with `flush_handlers` before which handlers wait.

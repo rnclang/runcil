@@ -81,12 +81,19 @@ impl RoleHandlers {
         inh: &Inherit,
         when: &Typed,
     ) -> Result<(), Reason> {
+        if module.handlers.is_empty()
+            && module.role_handlers.declarations.is_empty()
+            && module.calls.is_empty()
+        {
+            return Ok(());
+        }
         let dynamic = evaluated_once(node);
-        let never = when.constant() == Some(false);
+        let constant = when.constant();
+        let never = constant == Some(false);
         if dynamic && never {
             return Ok(());
         }
-        let guarded = !dynamic && (inh.conditional || when.constant() != Some(true));
+        let guarded = !dynamic && (inh.conditional || constant != Some(true));
         let own = dir
             .filter(|_| !dynamic && !module.handlers.is_empty())
             .map(|dir| Declaration {
@@ -117,7 +124,7 @@ impl RoleHandlers {
             }
         }
         if !never {
-            for call in &module.calls {
+            for call in module.calls.iter().filter(|call| call.copied.is_none()) {
                 if let Some(role) = &call.role {
                     let guard = (!inh.conditional).then(|| when.code.clone());
                     let source = (role.clone(), guard);
