@@ -1406,6 +1406,19 @@ text or a list is a `string`. A variable whose fields are read, such as
 
 ### Mappings
 
+For `platforms[ansible_architecture] | default(ansible_architecture)`,
+the converter looks up `system.machine` in a `map[string]` built from
+the fields of `platforms`. The same lookup works with `ansible_machine`,
+`ansible_facts.architecture` and `ansible_facts.machine`, including
+quoted dictionary keys. A named mapping must have fixed string keys and
+string values. A variable that shadows the fact is reported.
+
+The keys match exactly. With `{aarch64: arm64, amd: amd64}` the result
+for `aarch64` is `arm64` and the result for `x86_64` stays `x86_64`.
+Give a default for a missing key. An empty value keeps its empty string
+unless the second argument of `default` is true. Other reads of the
+record keep their original field names and key order.
+
 A mapping becomes a record, whose keys are fixed. A default of a
 role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
 `map`, so that the run or the caller can give other keys:

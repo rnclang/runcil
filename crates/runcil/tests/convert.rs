@@ -16042,6 +16042,128 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn architecture_lookup_keeps_the_fallback_and_exact_spelling() {
+    for (i, fact) in [
+        "ansible_architecture",
+        "ansible_machine",
+        "ansible_facts.architecture",
+        "ansible_facts['machine']",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            r#"- hosts: all
+  vars:
+    platforms: {{aarch64: arm64, amd: amd64, X86_64: "caps", empty: "", "arm.v7": pinned}}
+  tasks:
+    - debug:
+        msg: "{{{{ platforms[{fact}] | default({fact}) }}}}"
+    - debug:
+        msg: "{{{{ platforms.aarch64 }}}} {{{{ platforms | list | join(',') }}}}"
+    - get_url:
+        url: "https://example.invalid/tool-{{{{ platforms[{fact}] | default({fact}) }}}}.tgz"
+        dest: "/tmp/example-{{{{ platforms[{fact}] | default('other') }}}}.tgz"
+    - unarchive:
+        src: "/tmp/example-{{{{ platforms[{fact}] | default('other') }}}}.tgz"
+        dest: /srv
+        remote_src: true
+    - file:
+        path: "/tmp/example-{{{{ platforms[{fact}] | default('other') }}}}.tgz"
+        state: absent
+"#
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("arch-lookup-{i}"), &play);
+        assert_eq!(status, 0, "{fact}\n{report}\n{scenario}");
+        for key in ["aarch64", "amd", "X86_64", "empty"] {
+            assert!(scenario.contains(&format!("{key}:")), "{scenario}");
+        }
+        assert!(
+            scenario.contains("[system.machine] ?? system.machine"),
+            "{scenario}"
+        );
+        assert!(
+            scenario.contains("[system.machine] ?? \"other\""),
+            "{scenario}"
+        );
+        assert_eq!(
+            scenario.matches("[system.machine]").count(),
+            5,
+            "{scenario}"
+        );
+        assert!(scenario.contains("platforms[\"arm.v7\"]"), "{scenario}");
+        assert!(!report.contains("order of their keys"), "{report}");
+        for entry in ["a.yml", "out/a.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+            assert_eq!(code, 0, "{entry}\n{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_architecture_lookup_does_not_nest_a_branch_per_key() {
+    let names = (0..150)
+        .map(|i| format!("arch{i}: value{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let play = format!(
+        "- hosts: all\n  vars:\n    platforms: {{{names}}}\n  tasks:\n    - debug:\n        msg: \"{{{{ platforms[ansible_architecture] | default(ansible_architecture) }}}}\"\n"
+    );
+    let (dir, status, scenario, report) = convert_text("arch-many", &play);
+    assert_eq!(status, 0, "{report}");
+    assert!(scenario.contains("arch149:"), "{scenario}");
+    assert_eq!(
+        scenario.matches("[system.machine]").count(),
+        1,
+        "{scenario}"
+    );
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ambiguous_machine_lookups_are_reported() {
+    for (i, (vars, expression)) in [
+        (
+            "platforms: {aarch64: arm64}",
+            "platforms[ansible_architecture]",
+        ),
+        (
+            "platforms: {7: seven, aarch64: arm64}",
+            "platforms[ansible_machine] | default('other')",
+        ),
+        (
+            "platforms: {aarch64: arm64, other: 2}",
+            "platforms[ansible_machine] | default('other')",
+        ),
+        (
+            "platforms: {aarch64: arm64}, ansible_architecture: fake",
+            "platforms[ansible_architecture] | default('other')",
+        ),
+        (
+            "platforms: {aarch64: arm64}, ansible_facts: {machine: fake}",
+            "platforms[ansible_facts.machine] | default('other')",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  vars: {{{vars}}}\n  tasks:\n    - debug:\n        msg: \"{{{{ {expression} }}}}\"\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("arch-refused-{i}"), &play);
+        assert_eq!(status, 1, "{report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{report}");
+        assert!(scenario.contains("fail "), "{scenario}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "a.yml"]);
+        assert_eq!(code, 3, "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn invalid_constant_arithmetic_stops_at_the_task() {
     let large = ["1000000000000000.0"; 21].join(" * ");
     for (i, (expr, reason)) in [

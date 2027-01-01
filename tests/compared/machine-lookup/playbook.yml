@@ -1,0 +1,18 @@
+- hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    platforms: {x86_64: amd64, aarch64: arm64}
+    other: {AARCH64: wrong, X86_64: wrong}
+    empty: {aarch64: "", x86_64: ""}
+  tasks:
+    - copy:
+        dest: "{{ out }}/artifact"
+        content: |
+          hit={{ platforms[ansible_architecture] | default(ansible_architecture) }}
+          dictionary={{ platforms[ansible_facts['architecture']] | default('other') }}
+          missing={{ other[ansible_machine] | default(ansible_machine) }}
+          empty={{ empty[ansible_facts.machine] | default('wrong') }}
+          falsey={{ empty[ansible_machine] | default('none', true) }}
+          static={{ platforms.aarch64 }}
+          order={{ platforms | list | join(',') }}
