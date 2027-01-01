@@ -1,0 +1,9 @@
+# A role of two plays gets the default of another role only in the second one.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [reads]
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [base, reads]

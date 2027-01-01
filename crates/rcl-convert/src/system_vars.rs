@@ -60,7 +60,37 @@ enum Choice {
         outside: Vec<String>,
         /// The condition of the task.
         when: Box<Typed>,
+        /// The condition has the same answer in the whole run.
+        steady: bool,
     },
+}
+
+/// Whether a condition reads only facts of the system.
+fn only_facts(when: &Node) -> bool {
+    let mut texts = Vec::new();
+    crate::play::condition_texts(&Arg::of(when), &mut texts);
+    texts
+        .iter()
+        .all(|text| crate::jinja::parse(text).is_ok_and(|e| reads_facts(&e)))
+}
+
+fn reads_facts(e: &Expr) -> bool {
+    let all = |args: &crate::jinja::Args| {
+        let named = args.named.iter().map(|(_, e)| e);
+        args.list.iter().chain(named).all(reads_facts)
+    };
+    match e {
+        Expr::Name(name) => crate::expr::is_fact(name),
+        Expr::Attr(base, _) | Expr::Index(base, _) if matches!(&**base, Expr::Name(name) if name == "ansible_facts") => {
+            true
+        }
+        Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::None => true,
+        Expr::List(items) => items.iter().all(reads_facts),
+        Expr::Neg(e) | Expr::Not(e) => reads_facts(e),
+        Expr::And(a, b) | Expr::Or(a, b) | Expr::Op(_, a, b) => reads_facts(a) && reads_facts(b),
+        Expr::Filter(e, _, args) | Expr::Test(e, _, args) => reads_facts(e) && all(args),
+        _ => false,
+    }
 }
 
 /// The names that a value reads, with what they stand for.
@@ -265,6 +295,8 @@ impl Play<'_> {
         // The variables of include_role and include_tasks win over set_fact.
         if !crate::play::evaluated_once(node) {
             self.changes.weak.extend(names.iter().cloned());
+        } else if crate::play::include_of(node) == Some("include_role") {
+            self.changes.within.extend(names.iter().cloned());
         }
         let mut keys = node.entries().unwrap_or_default().iter();
         let looped = keys.any(|(key, _)| {
@@ -409,7 +441,9 @@ impl Play<'_> {
         if !unknown.is_empty() {
             self.unknown_files(node.line, &unknown);
         }
+        let steady = inh.when.is_empty() && node.get("when").is_some_and(only_facts);
         let choice = Choice::Rules {
+            steady,
             rules,
             whole,
             outside: [inh.known.as_slice(), when.no.as_slice()].concat(),
@@ -470,8 +504,13 @@ impl Play<'_> {
         let names = waiting.clone();
         let taken = self.st.takes.len();
         let out = self.included_values(waiting, cases, choice);
-        // The role sets them itself, whatever its caller has.
-        for take in &mut self.st.takes[taken..] {
+        // The role sets them itself, whatever its caller has, unless the task
+        // has a condition.
+        let always = match choice {
+            Choice::Rules { when, .. } => when.constant() == Some(true),
+            _ => true,
+        };
+        for take in self.st.takes[taken..].iter_mut().filter(|_| always) {
             if names.contains(&take.name) && take.give == Give::Value {
                 take.give = Give::Nothing;
             }
@@ -544,8 +583,12 @@ impl Play<'_> {
                         let absent = t.absent.clone();
                         let mut binding = Binding::fact(ident.clone(), t);
                         binding.absent = absent;
+                        binding.partly = matches!(choice, Choice::Rules { when, .. } if when.constant() != Some(true));
                         self.bind(&name, binding);
                         self.st.included.insert(ident.clone());
+                        if matches!(choice, Choice::Rules { steady: true, .. }) {
+                            self.st.steady.insert(ident.clone());
+                        }
                         self.reads_later(&ident, reads);
                         out.push((ident, value));
                     }
@@ -696,6 +739,7 @@ impl Play<'_> {
             whole,
             outside,
             when,
+            ..
         } = choice
         else {
             return Err("the file does not have it".into());
@@ -715,6 +759,17 @@ impl Play<'_> {
                 return Err("it has another value in other tasks".into());
             }
             Some(Found::Hidden(reason)) => return Err(reason),
+            // The caller of the module or the inventory has one where the
+            // condition is false.
+            None if when.constant() != Some(true)
+                && (self.hint(name).is_some() || self.project.in_inventory(name)) =>
+            {
+                let inside = std::mem::replace(&mut self.st.known, outside.clone());
+                let elsewhere = self.expr(&crate::jinja::Expr::Name(name.to_owned()), None, line);
+                self.st.known = inside;
+                let elsewhere = elsewhere?;
+                (elsewhere.clone(), elsewhere)
+            }
             None => (Typed::nothing(name), Typed::nothing(name)),
         };
         // Files with the same value share a condition. Those from one place of

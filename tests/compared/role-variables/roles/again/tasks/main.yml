@@ -1,0 +1,2 @@
+- import_role: {name: base}
+- shell: "echo again >> {{ out }}/log"

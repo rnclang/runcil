@@ -2,6 +2,7 @@
 //! steps, groups and properties, and its text. The text goes through the
 //! formatter afterwards, so this module only has to write valid source.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -64,6 +65,9 @@ pub struct Step {
     pub alias: Option<String>,
     /// The properties of the block.
     pub props: Vec<Prop>,
+    /// Parameters with a default in the invoked module that this file did not
+    /// have at the step: the name, the property and the default.
+    pub left: Vec<(String, String, String)>,
 }
 
 impl Step {
@@ -325,6 +329,26 @@ impl File {
         steps.any(|item| matches!(item, Item::Step(_) | Item::Group(_)))
     }
 
+    /// The step with the defaults that `forward args` would replace with null:
+    /// a later task can give this file a parameter without a value.
+    fn with_defaults<'s>(&self, step: &'s Step) -> Cow<'s, Step> {
+        let has = |key: &str| step.props.iter().any(|p| p.key == key);
+        let null = |name: &str| {
+            let mut params = self.params.iter();
+            params.any(|p| p.name == name && !p.secret && p.ty.ends_with('?'))
+        };
+        let lost = |(name, key, _): &&(String, String, String)| null(name) && !has(key);
+        let lost: Vec<_> = step.left.iter().filter(lost).collect();
+        if lost.is_empty() || !has("forward args") {
+            return Cow::Borrowed(step);
+        }
+        let mut step = step.clone();
+        for (name, key, default) in lost {
+            step.prop(key, format!("{name} ?? {default}"));
+        }
+        Cow::Owned(step)
+    }
+
     /// The mark for the declaration of `name`.
     fn mark(&self, out: &mut String, level: usize, name: &str) {
         let (file, line) = match self.names.get(name) {
@@ -349,7 +373,7 @@ impl File {
                 out.push('\n');
             }
             match item {
-                Item::Step(step) => write_step(out, level, step),
+                Item::Step(step) => write_step(out, level, &self.with_defaults(step)),
                 Item::Group(group) => self.write_group(out, level, group),
                 Item::Values(notes, entries) => {
                     comments(out, level, notes);

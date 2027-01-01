@@ -1,9 +1,11 @@
 users/defaults/main.yml:52: not converted: the value of users_group is not converted (a value is empty): give it as the parameter users_group
+users/tasks/main.yml:3: note: a task with no_log reads or sets users_group, users_home, and here it is an argument of manage: a run with --events json shows the arguments of a module. A secret of the module hides it
 users/tasks/manage.yml:3: note: the variable users_group became the parameter users_group
 users/tasks/manage.yml:13: note: the variable users_groups became the parameter users_groups
 users/tasks/manage.yml:15: note: the variable users_user_create became the parameter users_user_create
 users/tasks/manage.yml:15: note: the variable users_home_create became the parameter users_home_create
 users/tasks/manage.yml:15: note: the variable users_home became the parameter users_home
+users/tasks/manage.yml:15: note: a task with no_log reads or sets user, users_group, and here it is an argument of manage_user: a run with --events json shows the arguments of a module. A secret of the module hides it
 users/tasks/manage.yml:17: note: the variable users became the parameter users
 users/tasks/manage.yml:21: not converted: the two values of an if have different types, in {{ item.username if item.username is defined else item }}
 users/tasks/manage_user.yml:3: not converted: omit is converted only as default(omit), in {{ omit if user.group is defined and user.group == user.user...
@@ -12,6 +14,7 @@ users/tasks/manage_user.yml:3: note: the variable user became the parameter user
 users/tasks/manage_user.yml:26: note: the variable users_home_create became the parameter users_home_create
 users/tasks/manage_user.yml:26: note: the variable users_home became the parameter users_home
 users/tasks/manage_user.yml:26: note: the variable users_group became the parameter users_group
+users/tasks/manage_user.yml:26: note: a task with no_log reads or sets user, and here it is an argument of manage_user_home: a run with --events json shows the arguments of a module. A secret of the module hides it
 users/tasks/manage_user_home.yml:3: not converted: a mode that a text gives is not converted: declare it as an int, such as 0o644
 users/tasks/manage_user_home.yml:11: note: the variable users_home became the parameter users_home
 users/tasks/manage_user_home.yml:11: note: the variable user became the parameter user

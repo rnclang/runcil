@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/{{ n }}", content: "{{ url }} {{ h | default('none') }} {{ 'set' if h is defined else 'unset' }}", mode: "0600"}

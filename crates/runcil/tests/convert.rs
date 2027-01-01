@@ -2558,6 +2558,309 @@ other: "{{ {} | combine({true: 'a'}) }}"
         lacks: &[],
     },
     Row {
+        name: "a caller without a value that the first one has gets a module of its own",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  vars: {h: play}
+  roles: [t]
+- hosts: all
+  roles: [t]
+- hosts: all
+  vars: {h: other}
+  roles: [t]
+"#,
+            ),
+            (
+                "roles/t/tasks/main.yml",
+                "- debug: {msg: \"{{ h | default('none') }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "import \"./roles/t/t.rcl\" as t",
+            "import \"./roles/t/t_2.rcl\" as t",
+            "param h: string\n",
+            "param h: string = \"none\"\n",
+        ],
+        lacks: &["t_3"],
+    },
+    Row {
+        name: "a caller with another type, or with a default from a later role, gets its own module",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  tasks:
+    - include_role: {name: t}
+      vars: {h: 1}
+    - include_role: {name: t}
+      vars: {h: text}
+    - include_role: {name: t}
+      vars: {h: 2}
+    - include_tasks: list.yml
+      vars: {l: [a, b]}
+    - include_tasks: list.yml
+      vars: {l: [1, 2]}
+"#,
+            ),
+            ("roles/t/tasks/main.yml", "- debug: {msg: \"{{ h }}\"}\n"),
+            (
+                "list.yml",
+                "- debug: {msg: \"{{ item }}\"}\n  loop: \"{{ l }}\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param h: int\n",
+            "param h: string\n",
+            "param l: list[string]\n",
+            "param l: list[int]\n",
+        ],
+        lacks: &["t_3"],
+    },
+    Row {
+        name: "a caller without a value that the role needs asks for it as before",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {h: play}\n  roles: [t]\n- hosts: all\n  roles: [t]\n",
+            ),
+            ("roles/t/tasks/main.yml", "- debug: {msg: \"{{ h }}\"}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["embed t.Params"],
+        lacks: &["t_2"],
+    },
+    Row {
+        name: "include_vars and a fact of a rescued block win over the vars of a task in a role",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  tasks:
+    - include_vars: f.yml
+    - include_role: {name: r}
+    - block:
+        - set_fact: {w: fact}
+      rescue:
+        - command: undo
+    - include_role: {name: s}
+"#,
+            ),
+            ("vars/f.yml", "v: file\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ v }}\"}\n  vars: {v: task}\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- debug: {msg: \"{{ w }}\"}\n  vars: {w: task}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: a task before r sets v",
+            "a.yml:9: not converted: a task before s sets w",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that only flushes, and a second call of a role with an import",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  handlers:
+    - name: h
+      command: h
+  roles: [o, o]
+  tasks:
+    - command: t
+      notify: h
+    - include_role: {name: fl}
+"#,
+            ),
+            ("roles/fl/tasks/main.yml", "- meta: flush_handlers\n"),
+            ("roles/o/tasks/main.yml", "- import_role: {name: i}\n"),
+            ("roles/i/tasks/main.yml", "- command: i\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the role o stands here again with the same variables: Ansible leaves out its tasks, and runs the roles again that it imports",
+            "a.yml:9: not converted: the role fl has only flush_handlers",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "defaults and vars that a play gets from a role inside another one",
+        files: &[
+            (
+                "a.yml",
+                r#"- hosts: all
+  vars: {never: false}
+  roles: [o]
+  tasks:
+    - debug: {msg: "{{ word | default('none') }}"}
+    - include_role: {name: outer}
+    - debug: {msg: "{{ late | default('none') }}"}
+    - include_role: {name: first, public: true}
+    - debug: {msg: "{{ one | default('none') }}"}
+    - include_role: {name: second, public: true}
+    - debug: {msg: "{{ one | default('none') }}"}
+    - include_role: {name: skipped, public: true}
+      when: never
+    - debug: {msg: "{{ two | default('none') }}"}
+"#,
+            ),
+            ("roles/o/tasks/main.yml", "- import_role: {name: i}\n"),
+            ("roles/i/vars/main.yml", "word: from-i\n"),
+            ("roles/i/tasks/main.yml", "- command: \"i {{ word }}\"\n"),
+            (
+                "roles/outer/tasks/main.yml",
+                "- import_role: {name: inner}\n",
+            ),
+            ("roles/inner/defaults/main.yml", "late: from-inner\n"),
+            (
+                "roles/inner/tasks/main.yml",
+                "- command: \"i {{ late }}\"\n",
+            ),
+            ("roles/first/defaults/main.yml", "one: a\n"),
+            ("roles/first/tasks/main.yml", "- command: \"i {{ one }}\"\n"),
+            ("roles/second/defaults/main.yml", "one: b\n"),
+            (
+                "roles/second/tasks/main.yml",
+                "- command: \"i {{ one }}\"\n",
+            ),
+            ("roles/skipped/defaults/main.yml", "two: c\n"),
+            (
+                "roles/skipped/tasks/main.yml",
+                "- command: \"i {{ two }}\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: word is set in the vars of the role i, which Ansible gives to the whole play",
+            "a.yml:7: not converted: late is a default of the role inner, which the play gets when the role runs",
+            "message one",
+            "a.yml:11: not converted: one is a default of the role second",
+            "a.yml:14: not converted: two is a default of the role skipped",
+        ],
+        lacks: &["a.yml:9: not converted"],
+    },
+    Row {
+        name: "include_vars with a condition keeps the value of the caller",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {x: play, flag: false}\n  roles: [r]\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- include_vars: f.yml\n  when: flag\n- debug: {msg: \"{{ x }}\"}\n",
+            ),
+            ("roles/r/vars/f.yml", "x: file\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["param x: string\n", "x_2: \"file\" if flag else x\n"],
+        lacks: &["has no value"],
+    },
+    Row {
+        name: "a looped role with an include_vars for some items",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_role: {name: r}\n      loop: [a, b]\n",
+            ),
+            ("roles/r/defaults/main.yml", "x: default\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- include_vars: f.yml\n  when: item == 'a'\n- debug: {msg: \"{{ x }}\"}\n",
+            ),
+            ("roles/r/vars/f.yml", "x: file\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["r reads x before it sets it, and stands in a loop"],
+        lacks: &[],
+    },
+    Row {
+        name: "an argument of a role that a task with no_log reads",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {p: word, q: other}\n  roles: [r]\n  tasks:\n    - set_fact: {f: hidden}\n      no_log: true\n    - include_role: {name: s}\n      vars: {z: \"{{ f }}\"}\n    - include_role: {name: s}\n      vars: {z: plain}\n    - include_role: {name: r}\n      no_log: true\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- copy: {dest: /srv/a, content: \"{{ p }}\"}\n  no_log: true\n- copy: {dest: /srv/b, content: \"{{ q }}\"}\n",
+            ),
+            (
+                "roles/s/tasks/main.yml",
+                "- copy: {dest: /srv/c, content: \"{{ z }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: a task with no_log reads or sets p, and here it is an argument of r",
+            "a.yml:7: note: a task with no_log reads or sets z, and here it is an argument of s",
+        ],
+        lacks: &[
+            "a.yml:9: note: a task with no_log",
+            "a.yml:11: note: a task with no_log",
+            "sets q",
+            "not converted",
+        ],
+    },
+    Row {
+        name: "a default of a role and a later test of the variable",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [{role: r, w: e1}]\n  tasks:\n    - command: play\n      when: v is defined\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- command: \"r {{ v | default('nv') }} {{ w | default('nw') }} {{ x }}\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    forward args\n    w: \"e1\"\n    v: v ?? \"nv\"\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "the same with a number and a list",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [{role: r, w: e1}]\n  tasks:\n    - command: play\n      when: n is defined and l is defined\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- command: \"r {{ n | default(-5) }} {{ w }} {{ x }}\"\n- command: \"r {{ item }}\"\n  loop: \"{{ l | default(['a', 'b']) }}\"\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param n: int? = null\n",
+            "param l: list[string]? = null\n",
+            "    n: n ?? -5\n",
+            "    l: l ?? [\"a\", \"b\"]\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
         name: "a fact and a variable of a task with one name",
         files: &[(
             "a.yml",
@@ -9026,11 +9329,12 @@ other: "{{ {} | combine({true: 'a'}) }}"
             ),
         ],
         paths: &["play.yml"],
-        status: 1,
+        status: 0,
         has: &[
-            "play.yml:4: not converted: pw has a value here, and a role inside the module r was converted without one",
+            "r_role:\n    forward args\n    pw: \"b\"\n",
+            "param pw: string = \"a\"\n\nexec \"echo $out\"\n",
         ],
-        lacks: &[],
+        lacks: &["not converted"],
     },
     Row {
         name: "connection variables outside of an inventory",
@@ -14588,9 +14892,456 @@ fn package_manager_fact_is_observed_once_per_play_on_the_target() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A module with a failure about a handler is not for a play without the other
+/// handler of this name.
+#[test]
+fn a_failed_notification_stays_in_its_play() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("failed-notification-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let play = |roles: &str| format!("- hosts: all\n  gather_facts: false\n  roles: [{roles}]\n");
+    for (path, text) in [
+        ("one.yml", play("u")),
+        ("two.yml", play("x, other")),
+        ("three.yml", play("x")),
+        (
+            "roles/u/tasks/main.yml",
+            "- copy: {dest: /srv/u, content: u}\n  notify: restart\n".into(),
+        ),
+        (
+            "roles/u/handlers/main.yml",
+            "- name: restart\n  command: restart u\n".into(),
+        ),
+        (
+            "roles/x/tasks/main.yml",
+            "- include_role: {name: u}\n".into(),
+        ),
+        ("roles/other/tasks/main.yml", "- command: other\n".into()),
+        (
+            "roles/other/handlers/main.yml",
+            "- name: restart\n  command: restart other\n".into(),
+        ),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let all = ["convert", "one.yml", "two.yml", "three.yml", "-o", "out"];
+    let (code, report) = runcil(&dir, &all);
+    assert_eq!(code, 1, "{report}");
+    let (code, report) = runcil(&dir, &["check", "--os", "linux", "out/three.rcl"]);
+    assert_eq!(code, 0, "{report}");
+    let three = tree(&dir.join("out"));
+    let text = |name: &str| String::from_utf8(three[name].clone()).unwrap();
+    let line = text("three.rcl");
+    let module = line
+        .lines()
+        .find_map(|l| l.strip_prefix("import \"./"))
+        .unwrap();
+    let module = module.split('"').next().unwrap();
+    assert!(
+        !text(module).contains("fail \"Not converted"),
+        "{}",
+        text(module)
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A play gets the variables of some roles: the defaults under all its own
+/// values, and the `vars` over those of the play.
+#[test]
+fn the_play_gets_variables_of_roles_as_in_ansible() {
+    // The tasks and the roles of the play, and the report.
+    let include = |role: &str| format!("    - include_role: {{name: {role}}}\n");
+    let shows = "    - debug: {msg: \"{{ v | default('none') }}\"}\n";
+    let tasks = |body: &str| format!("  tasks:\n{body}");
+    let gets = "the role base, which the play gets when the role runs";
+    let cases: [(&str, String, Option<&str>); 26] = [
+        (
+            "two roles that import the same one",
+            tasks(&[include("imports"), include("again")].concat()),
+            None,
+        ),
+        (
+            "a role that stands in two calls",
+            tasks(&[include("imports"), include("imports")].concat()),
+            None,
+        ),
+        (
+            "another role with a default of its own",
+            tasks(&[include("imports"), include("own")].concat()),
+            None,
+        ),
+        (
+            "a value in the vars of a task",
+            tasks(&format!(
+                "{}    - debug: {{msg: \"{{{{ v }}}}\"}}\n      vars: {{v: task}}\n",
+                include("imports")
+            )),
+            None,
+        ),
+        (
+            "the default of a dependency is private",
+            tasks(&[include("needs").as_str(), shows].concat()),
+            None,
+        ),
+        (
+            "a read in the play",
+            tasks(&[include("imports").as_str(), shows].concat()),
+            Some(gets),
+        ),
+        (
+            "the vars of an imported role",
+            tasks(&[include("imports-fixed").as_str(), shows].concat()),
+            Some("v stands in the vars of the role fixed"),
+        ),
+        (
+            "the same over a default",
+            tasks(&[include("imports-fixed"), include("own")].concat()),
+            Some("v stands in the vars of the role fixed"),
+        ),
+        (
+            "the vars of a private import",
+            format!("  roles: [hides-fixed]\n{}", tasks(shows)),
+            None,
+        ),
+        (
+            "a parameter over them",
+            "  roles: [imports-fixed, {role: own, v: given}]\n".into(),
+            None,
+        ),
+        (
+            "the vars of a block around a role",
+            tasks("    - block:\n        - include_role: {name: fixed}\n      vars: {v: block}\n"),
+            Some("v stands in the vars of a block or an import around fixed"),
+        ),
+        (
+            "an include over the parameter of a dependency",
+            tasks("    - include_role: {name: gives}\n      vars: {v: given}\n"),
+            Some("v is given to gives, and a task inside has another value"),
+        ),
+        (
+            "a parameter and vars",
+            "  roles: [{role: own, v: given, vars: {v: other}}]\n".into(),
+            None,
+        ),
+        (
+            "a role twice whose dependency imports one",
+            "  roles: [deep, deep]\n".into(),
+            Some("runs the roles again that it imports"),
+        ),
+        (
+            "a loop over a file for one system",
+            tasks("    - include_role: {name: system}\n      loop: [1, 2]\n"),
+            None,
+        ),
+        (
+            "the same with ansible_facts",
+            tasks("    - include_role: {name: facts}\n      loop: [1, 2]\n"),
+            None,
+        ),
+        (
+            "a role inside that reads its own default with a filter",
+            tasks(&include("wraps")),
+            None,
+        ),
+        (
+            "a later play with the default of another role",
+            "  roles: [reads]\n- hosts: all\n  roles: [base, reads]\n".into(),
+            None,
+        ),
+        (
+            "a role inside that reads the default of the outer one",
+            tasks(&include("lends")),
+            None,
+        ),
+        (
+            "the same through a role between them",
+            tasks(&include("lends-far")),
+            None,
+        ),
+        (
+            "a default of another type that the role inside does not take",
+            tasks(&include("lists")),
+            None,
+        ),
+        (
+            "a default that reads a variable with another default inside",
+            tasks(&include("computes")),
+            Some("the value of v reads w, which is a default of a role in reads-w"),
+        ),
+        (
+            "a computed default of a role and a later test of the variable",
+            tasks(
+                "    - include_role: {name: computed}\n      vars: {u: given}\n    - command: play\n      when: v is defined\n",
+            ),
+            Some("v has a default in the role computed that reads other variables"),
+        ),
+        (
+            "a parameter of a role over that of a dependency inside",
+            "  roles: [{role: passes, v: given}]\n".into(),
+            Some("v is given to passes, and a task inside has another value"),
+        ),
+        (
+            "the vars of a block around a file with a role",
+            tasks("    - block:\n        - include_tasks: file.yml\n      vars: {v: block}\n"),
+            Some("v stands in the vars of a block or an import around file"),
+        ),
+        (
+            "a loop over a file for one item",
+            tasks("    - include_role: {name: element}\n      loop: [1, 2]\n"),
+            Some("element reads v before it sets it, and stands in a loop"),
+        ),
+    ];
+    let show = "- debug: {msg: \"{{ v }}\"}\n";
+    for (i, (name, body, report)) in cases.iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("variables-of-roles-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let site = format!("- hosts: all\n{body}");
+        let sets =
+            |file: &str, when: &str| format!("- include_vars: {file}\n  when: {when}\n{show}");
+        for (path, text) in [
+            ("a.yml", site.as_str()),
+            ("roles/base/defaults/main.yml", "v: base\n"),
+            ("roles/base/tasks/main.yml", show),
+            ("roles/fixed/vars/main.yml", "v: fixed\n"),
+            ("roles/fixed/tasks/main.yml", show),
+            ("roles/own/defaults/main.yml", "v: own\n"),
+            ("roles/own/tasks/main.yml", show),
+            (
+                "roles/imports/tasks/main.yml",
+                "- import_role: {name: base}\n",
+            ),
+            (
+                "roles/again/tasks/main.yml",
+                "- import_role: {name: base}\n- command: again\n",
+            ),
+            (
+                "roles/imports-fixed/tasks/main.yml",
+                "- import_role: {name: fixed}\n",
+            ),
+            (
+                "roles/hides-fixed/tasks/main.yml",
+                "- import_role: {name: fixed, public: false}\n",
+            ),
+            ("roles/needs/meta/main.yml", "dependencies: [base]\n"),
+            ("roles/needs/tasks/main.yml", "- command: needs\n"),
+            (
+                "roles/gives/meta/main.yml",
+                "dependencies: [{role: own, v: dependency}]\n",
+            ),
+            ("roles/gives/tasks/main.yml", "- command: gives\n"),
+            ("roles/deep/meta/main.yml", "dependencies: [imports]\n"),
+            ("roles/deep/tasks/main.yml", "- command: deep\n"),
+            ("roles/system/defaults/main.yml", "v: system\n"),
+            (
+                "roles/system/tasks/main.yml",
+                &sets("Debian.yml", "ansible_os_family == 'Debian'"),
+            ),
+            ("roles/system/vars/Debian.yml", "v: debian\n"),
+            ("file.yml", "- include_role: {name: fixed}\n"),
+            ("roles/facts/defaults/main.yml", "v: facts\n"),
+            (
+                "roles/facts/tasks/main.yml",
+                &sets("Debian.yml", "ansible_facts['os_family'] == 'Debian'"),
+            ),
+            ("roles/facts/vars/Debian.yml", "v: debian\n"),
+            ("roles/tests/defaults/main.yml", "v: true\n"),
+            (
+                "roles/tests/tasks/main.yml",
+                "- command: tests\n  when: v | default(false)\n",
+            ),
+            (
+                "roles/wraps/tasks/main.yml",
+                "- import_role: {name: tests}\n",
+            ),
+            (
+                "roles/reads/tasks/main.yml",
+                "- debug: {msg: \"{{ v | default('none') }}\"}\n",
+            ),
+            ("roles/lends/defaults/main.yml", "v: lent\n"),
+            ("roles/lends-far/defaults/main.yml", "v: far\n"),
+            (
+                "roles/lends-far/tasks/main.yml",
+                "- include_role: {name: calls-reads}\n",
+            ),
+            (
+                "roles/calls-reads/tasks/main.yml",
+                "- include_role: {name: reads}\n",
+            ),
+            ("roles/lists/defaults/main.yml", "v: [1, 2]\n"),
+            (
+                "roles/lists/tasks/main.yml",
+                "- include_role: {name: own}\n",
+            ),
+            (
+                "roles/computes/defaults/main.yml",
+                "v: 'x-{{ w }}'\nw: outer\n",
+            ),
+            (
+                "roles/computes/tasks/main.yml",
+                "- include_role: {name: reads-w}\n",
+            ),
+            ("roles/reads-w/defaults/main.yml", "w: inner\n"),
+            (
+                "roles/reads-w/tasks/main.yml",
+                "- debug: {msg: \"{{ v }} {{ w }}\"}\n",
+            ),
+            (
+                "roles/computed/defaults/main.yml",
+                "v: '{{ w }}-x'\nw: word\n",
+            ),
+            (
+                "roles/computed/tasks/main.yml",
+                "- debug: {msg: \"{{ v }} {{ u | default('none') }}\"}\n",
+            ),
+            (
+                "roles/lends/tasks/main.yml",
+                "- include_role: {name: reads}\n",
+            ),
+            (
+                "roles/passes/tasks/main.yml",
+                "- include_role: {name: gives}\n",
+            ),
+            ("roles/element/defaults/main.yml", "v: element\n"),
+            (
+                "roles/element/tasks/main.yml",
+                &sets("one.yml", "item == 1"),
+            ),
+            ("roles/element/vars/one.yml", "v: one\n"),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let (code, text) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        match report {
+            Some(report) => {
+                assert_eq!(code, 1, "{name}: {text}");
+                assert!(text.contains(report), "{name}: {text}");
+            }
+            None => assert_eq!(code, 0, "{name}: {text}"),
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Ansible has a fixed order for the values of a variable. A role or a file
+/// gets `v` from its caller, and a task inside gives it another value.
+#[test]
+fn a_given_variable_wins_as_in_ansible() {
+    let play = |body: &str| format!("- hosts: all\n  gather_facts: false\n{body}");
+    // The call, and whether it wins over the vars of a task and over those of
+    // include_role in the role.
+    let calls = [
+        (
+            "a parameter",
+            play("  roles: [{role: r, v: given}]\n"),
+            true,
+            true,
+        ),
+        (
+            "vars of a role",
+            play("  roles: [{role: r, vars: {v: given}}]\n"),
+            false,
+            false,
+        ),
+        (
+            "a parameter of a dependency",
+            play("  roles: [needs]\n"),
+            true,
+            true,
+        ),
+        (
+            "include_role",
+            play("  tasks:\n    - include_role: {name: r}\n      vars: {v: given}\n"),
+            true,
+            false,
+        ),
+        (
+            "import_role",
+            play("  tasks:\n    - import_role: {name: r}\n      vars: {v: given}\n"),
+            false,
+            false,
+        ),
+        (
+            "include_tasks",
+            play("  tasks:\n    - include_tasks: roles/r/tasks/main.yml\n      vars: {v: given}\n"),
+            true,
+            false,
+        ),
+        (
+            "import_tasks",
+            play("  tasks:\n    - import_tasks: roles/r/tasks/main.yml\n      vars: {v: given}\n"),
+            false,
+            false,
+        ),
+    ];
+    let show = "- debug: {msg: \"{{ v }}\"}\n";
+    let inside = [
+        ("a task", format!("{}  vars: {{v: inner}}\n", show), true),
+        (
+            "a block",
+            format!("- block:\n    {show}  vars: {{v: inner}}\n"),
+            true,
+        ),
+        (
+            "import_role",
+            "- import_role: {name: show}\n  vars: {v: inner}\n".into(),
+            true,
+        ),
+        (
+            "include_role",
+            "- include_role: {name: show}\n  vars: {v: inner}\n".into(),
+            false,
+        ),
+    ];
+    for (i, (call, site, strong, over_role)) in calls.iter().enumerate() {
+        for (k, (what, tasks, weak)) in inside.iter().enumerate() {
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("precedence-{i}-{k}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            for (path, text) in [
+                ("a.yml", site.as_str()),
+                ("roles/r/tasks/main.yml", tasks.as_str()),
+                ("roles/show/tasks/main.yml", show),
+                ("roles/needs/tasks/main.yml", "- command: needs\n"),
+                (
+                    "roles/needs/meta/main.yml",
+                    "dependencies: [{role: r, v: given}]\n",
+                ),
+            ] {
+                let path = dir.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+            let out: String = tree(&dir.join("out"))
+                .into_values()
+                .map(|bytes| String::from_utf8(bytes).unwrap())
+                .collect();
+            let given = if *weak { *strong } else { *over_role };
+            // Tasks that stand in the play can take the right value.
+            let placed = out.contains("message \"given\"");
+            assert_eq!(
+                code,
+                i32::from(given && !placed),
+                "{call}, {what}: {report}\n{out}"
+            );
+            if code == 1 {
+                let text = "Ansible takes the given one there";
+                assert!(report.contains(text), "{call}, {what}: {report}");
+            } else {
+                assert_eq!(out.contains("\"inner\""), !given, "{call}, {what}: {out}");
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_variable_with_the_name_of_a_fact_is_never_ignored() {
-    let gives = "has a value here, and the module";
     let twice = |name: &str| {
         format!("  roles:\n    - {{role: b, n: 1}}\n    - {{role: b, n: 2, {name}: custom}}\n")
     };
@@ -14598,8 +15349,8 @@ fn a_variable_with_the_name_of_a_fact_is_never_ignored() {
     let manager = read("ansible_pkg_mgr");
     let family = "- debug: {msg: '{{ n }}'}\n  when: ansible_os_family == 'Debian'\n";
     let cases: [(&str, String, &str, &str, Option<&str>); 9] = [
-        ("manager", twice("ansible_pkg_mgr"), &manager, "", Some(gives)),
-        ("family", twice("ansible_os_family"), family, "", Some(gives)),
+        ("manager", twice("ansible_pkg_mgr"), &manager, "", None),
+        ("family", twice("ansible_os_family"), family, "", None),
         ("other", twice("unrelated"), &manager, "", None),
         (
             "both",
@@ -14613,14 +15364,14 @@ fn a_variable_with_the_name_of_a_fact_is_never_ignored() {
             "  vars: {n: 1}\n  tasks:\n    - include_role: {name: b}\n    - set_fact: {ansible_pkg_mgr: custom}\n    - include_role: {name: b}\n".into(),
             &manager,
             "",
-            Some(gives),
+            None,
         ),
         (
             "nested",
             "  roles:\n    - {role: a, n: 1}\n    - {role: a, n: 2, ansible_os_family: custom}\n".into(),
             family,
             "",
-            Some(gives),
+            None,
         ),
         (
             "default",

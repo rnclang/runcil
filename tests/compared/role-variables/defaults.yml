@@ -1,0 +1,14 @@
+# A default that a role gives to the play loses against every other value.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - include_role: {name: imports}
+    - include_role: {name: again}
+    - include_role: {name: imports}
+    - include_role: {name: own}
+    - include_role: {name: own}
+      vars: {v: given}
+    - shell: "echo play {{ v }} >> {{ out }}/log"
+      vars: {v: task}
+    - include_role: {name: needs}

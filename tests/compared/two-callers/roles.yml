@@ -1,0 +1,17 @@
+# A role and a file of tasks run with a value, and again without it.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - include_role: {name: reads}
+      vars: {h: role, n: role-with}
+    - include_role: {name: reads}
+      vars: {n: role-without}
+    - include_role: {name: around}
+      vars: {h: inner, n: inner-with}
+    - include_role: {name: around}
+      vars: {n: inner-without}
+    - include_tasks: reads.yml
+      vars: {h: file, n: file-with}
+    - include_tasks: reads.yml
+      vars: {n: file-without}

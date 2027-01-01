@@ -1,0 +1,11 @@
+# Only the second call gives a value for the default of a role inside.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - include_role: {name: outer}
+      vars: {n: first}
+    - include_role: {name: outer}
+      vars: {n: second, word: given}
+    - include_role: {name: outer}
+      vars: {n: third}

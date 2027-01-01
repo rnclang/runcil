@@ -3,6 +3,8 @@
 //! only its parameters, so this module also decides what each one takes and
 //! what its callers give.
 
+mod imported;
+pub(crate) mod precedence;
 mod shared;
 
 use std::cell::RefCell;
@@ -203,6 +205,10 @@ impl Project {
         let place = |file: &str| inputs.iter().position(|i| i == file);
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
+        // A file that became several modules says the same in each.
+        let mut said = HashSet::new();
+        out.report
+            .retain(|l| said.insert((l.file.clone(), l.line, l.text.clone())));
         // These hold for every such task, so the first place is enough.
         for text in GENERAL {
             let mut seen = false;
@@ -784,6 +790,10 @@ pub struct Module {
     pub sets: Vec<String>,
     /// See [`crate::plays::Early`].
     pub(crate) early: crate::plays::Early,
+    /// See [`Play::stale`].
+    stale: HashSet<String>,
+    /// See [`Play::protects`].
+    protects: BTreeSet<String>,
     /// See [`crate::plays::Changes`].
     pub(crate) changes: crate::plays::Changes,
     /// What was set around the first run of each role in it.
@@ -798,6 +808,11 @@ pub struct Module {
     pub(crate) nested: BTreeSet<String>,
     /// The names in the `vars` of the role.
     pub(crate) vars: Vec<String>,
+    /// The variables of the role and of those on which it depends. Its caller
+    /// can give them to the whole play.
+    exports: precedence::Published,
+    /// The variables that it gives to the whole play itself.
+    published: precedence::Published,
     /// Those of them that it sets also where its caller gives them.
     pub(crate) replaces: Vec<String>,
     /// Its defaults that are values, because they read a secret.
@@ -841,6 +856,13 @@ pub struct Module {
     /// The defaults that became secrets for the caller for which it was
     /// converted.
     pub(crate) sealed: Vec<String>,
+    /// The variables that it needs, because the caller for which it was
+    /// converted has them, and that a filter `default` or a test in it reads.
+    /// A caller without them gets another module.
+    relied: Vec<String>,
+    /// All variables that such a filter or test reads, each with whether the
+    /// caller for which the module was converted could not give it.
+    asked: Vec<(String, bool)>,
     /// A task of it, or of a module that it invokes, is not converted.
     pub(crate) gaps: bool,
     /// It has a step, so it can be invoked.
@@ -989,6 +1011,8 @@ pub struct Outer {
     open: HashMap<String, Ty>,
     /// The variables that it cannot give, and why.
     foreign: HashMap<String, Reason>,
+    /// The words of the roles that the module runs.
+    below: HashSet<String>,
     /// The variables that win over the default of a role, also those that only
     /// a role inside the module reads.
     wins: HashSet<String>,
@@ -1131,6 +1155,7 @@ fn task_entry(dir: &Path, arg: &Arg) -> Result<PathBuf, Reason> {
 
 /// A call followed while looking up handlers and variables. Keep the task
 /// selector here too, so looking ahead never substitutes another entry.
+#[derive(Clone)]
 pub(crate) struct RoleCall {
     name: String,
     selector: Option<Arg>,
@@ -1516,6 +1541,29 @@ fn duplicates(project: &Project, key: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The type of a value that reads no variable, and of a list of such values.
+fn plain_type(value: &Arg) -> Option<Ty> {
+    match value {
+        Arg::Scalar { value, .. } => match value {
+            Scalar::Int(_) => Some(Ty::Int),
+            Scalar::Bool(_) => Some(Ty::Bool),
+            Scalar::Float(_) => Some(Ty::Float),
+            Scalar::Str(_) => Some(Ty::Str),
+            _ => None,
+        },
+        Arg::List(items) => {
+            let mut types = items.iter().map(plain_type);
+            let first = types.next().unwrap_or(Some(Ty::Empty))?;
+            let element = types.try_fold(first, |all, ty| all.common(&ty?))?;
+            Some(match element {
+                Ty::Empty => Ty::Empty,
+                element => Ty::List(Box::new(element)),
+            })
+        }
+        Arg::Map(_) => None,
+    }
+}
+
 /// Whether a parameter of the type `take` accepts a value of the type `ty`.
 fn fits(take: &Ty, ty: &Ty) -> bool {
     ty == take
@@ -1766,12 +1814,16 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
     let mut p = Play::new(project, input, &role.dir, out);
     p.known = outer.known(project);
+    p.withheld = outer.foreign.keys().cloned().collect();
     p.outer = outer;
     p.st.manager_source = crate::package_manager::Source::FromCaller;
     p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
     p.role_dirs = dirs_of(&role.dir);
+    let vars = role.vars.iter().filter_map(|(_, node)| node.entries());
+    let vars = vars.flatten().filter_map(|(k, _)| k.text());
+    p.role_vars = vars.map(str::to_owned).collect();
     let defaults = role.defaults.iter().filter_map(|(_, node)| node.entries());
     for name in defaults.flatten().filter_map(|(k, _)| k.text()) {
         if crate::expr::is_fact(name) {
@@ -1814,7 +1866,13 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         p.outer.listeners = p.listeners(own, roles_of(project, role), &[]);
     }
     p.st.task_names.extend(sets.iter().cloned());
+    // A role that a task of this one runs sees the defaults of this one.
+    let defaults = role.defaults.iter().filter_map(|(_, node)| node.entries());
+    let defaults = defaults.flatten().filter_map(|(name, _)| name.text());
+    let inner = defaults.filter(|name| p.outer.below.contains(*name));
+    read.extend(inner.map(str::to_owned));
     let file = p.role(role, &read);
+    p.exports = p.exports(role);
     let defaults = role.defaults.as_ref().map(|(_, node)| node);
     let own = |take: &&mut Take| take.default.is_some() && !take.assumed && take.origin.is_none();
     for take in p.st.takes.iter_mut().filter(own) {
@@ -1869,6 +1927,8 @@ fn close(
     (sets, vars): (Vec<String>, Vec<String>),
     handlers: Option<Vec<(String, String)>>,
 ) -> Rc<Module> {
+    let published = std::mem::take(&mut p.published);
+    let exports = std::mem::take(&mut p.exports);
     p.project.report(&mut p.st.lines);
     for (file, bytes) in p.st.embedded.drain(..) {
         if let Err(e) = p.project.add(p.out.join(file), bytes) {
@@ -1902,6 +1962,20 @@ fn close(
             }
         }
     }
+    let needs = |take: &&Take| {
+        let value = matches!(take.give, Give::Value) && !take.nullable;
+        value && take.default.is_none() && p.asked.contains(&take.name)
+    };
+    let relied = p.st.takes.iter().filter(needs);
+    let relied = relied.map(|take| take.name.clone()).collect();
+    // The module has its own value for these, whatever its caller has.
+    let settled = |name: &String| {
+        let mut takes = p.st.takes.iter();
+        vars.contains(name) || takes.any(|t| t.name == *name && t.default.is_some() && !t.assumed)
+    };
+    let asked = p.asked.iter().filter(|name| !settled(name));
+    let asked = asked.map(|name| (name.clone(), p.withheld.contains(name)));
+    let asked = asked.collect();
     let passes = p.st.passes || crate::play::fails_later(&file.steps, true);
     let loses = p.st.loses || crate::play::fails_later(&file.steps, false) || passes && !gives;
     let offers = if handlers.is_some() && p.st.flushes && !gives {
@@ -1923,6 +1997,8 @@ fn close(
         replaces,
         sets,
         early: std::mem::take(&mut p.early),
+        protects: std::mem::take(&mut p.protects),
+        stale: std::mem::take(&mut p.stale),
         changes: p.changed(&vars),
         runs: std::mem::take(&mut p.runs),
         direct: std::mem::take(&mut p.direct),
@@ -1936,6 +2012,8 @@ fn close(
         ran: std::mem::take(&mut p.st.ran),
         key,
         dir: crate::roles::key(&p.dir),
+        exports,
+        published,
         inner: std::mem::take(&mut p.st.took),
         known: std::mem::take(&mut p.known),
         run: std::mem::take(&mut p.outer.run),
@@ -1954,6 +2032,8 @@ fn close(
         chosen: std::mem::take(&mut p.chosen),
         observed: std::mem::take(&mut p.observed),
         sealed: std::mem::take(&mut p.sealed),
+        relied,
+        asked,
         gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
         never: p.st.never,
@@ -1982,7 +2062,8 @@ impl Module {
     /// An error if a second run of the module in a loop reads what the first
     /// one has set. Each item gets the value of the caller here.
     fn starts_anew(&self) -> Result<(), Reason> {
-        let mut read: Vec<_> = self.early.iter().collect();
+        let stale = |(name, _): &(&String, &bool)| self.stale.contains(*name);
+        let mut read: Vec<_> = self.early.iter().filter(stale).collect();
         read.sort();
         let again = |(name, included): &(&String, &bool)| self.changes.sets(name, **included);
         match read.into_iter().find(again) {
@@ -2653,6 +2734,10 @@ impl Play<'_> {
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
         let given = self.given_outside(name, line);
+        if given.is_some() && crate::expr::is_fact(name) {
+            // For a caller without the variable, the name is that of the fact.
+            self.asked.insert(name.to_owned());
+        }
         if given.is_none() && self.project.is_vaulted(name) {
             return Some(Ok(self.vaulted(name, line)));
         }
@@ -2680,8 +2765,8 @@ impl Play<'_> {
     /// The reason if the caller of this module or an inventory cannot give
     /// `name`.
     pub(crate) fn foreign(&self, name: &str) -> Option<Reason> {
-        let outer = self.outer.foreign.get(name).cloned();
-        outer.or_else(|| {
+        let outer = self.outer.foreign.get(name).or(self.under.get(name));
+        outer.cloned().or_else(|| {
             let given = self.outer.hints.contains_key(name);
             (!given).then(|| self.project.vaulted_part(name)).flatten()
         })
@@ -2793,6 +2878,31 @@ impl Play<'_> {
         }
     }
 
+    /// The words in the roles `names` and in those that they run, each without
+    /// the variables of the role itself: its own default or value wins there.
+    fn lent_below(&self, names: Vec<(RoleCall, Vec<PathBuf>)>) -> HashSet<String> {
+        let mut todo = names;
+        let mut seen = HashSet::new();
+        let mut out = HashSet::new();
+        while let Some((call, dirs)) = todo.pop() {
+            self.project.ahead(|| {
+                if let Some(role) = call.follow(self, &dirs, &mut seen) {
+                    let mut words = HashSet::new();
+                    words_of_role(&role, self.outer.sources.book.as_deref(), &mut words);
+                    let own = role.defaults.iter().chain(&role.vars);
+                    let own = own.filter_map(|(_, node)| node.entries()).flatten();
+                    for name in own.filter_map(|(name, _)| name.text()) {
+                        words.remove(name);
+                    }
+                    out.extend(words);
+                    let next = roles_of(self.project, &role);
+                    todo.extend(next.into_iter().map(|call| (call, dirs_of(&role.dir))));
+                }
+            });
+        }
+        out
+    }
+
     /// Whether `name` has a value here that wins over the default of a role.
     fn wins(&self, name: &str) -> bool {
         match self.lookup(name) {
@@ -2824,7 +2934,9 @@ impl Play<'_> {
         };
         let all = read.union(below);
         outer.wins = all.filter(|name| self.wins(name)).cloned().collect();
-        let inner = below.difference(read).filter(|n| outer.wins.contains(*n));
+        // A role further inside also sees the defaults around it.
+        let passed = |n: &&String| outer.wins.contains(*n) || self.has_default_for(n);
+        let inner = below.difference(read).filter(passed);
         let inner: Vec<&String> = inner.collect();
         for name in read.iter().chain(inner) {
             if let Some(reason) = self.clash.get(name) {
@@ -2835,7 +2947,7 @@ impl Play<'_> {
                 None => {
                     if let Some(h) = self.outer.hints.get(name) {
                         outer.hints.insert(name.clone(), h.clone());
-                    } else if let Some(r) = self.outer.foreign.get(name) {
+                    } else if let Some(r) = self.outer.foreign.get(name).or(self.under.get(name)) {
                         outer.foreign.insert(name.clone(), r.clone());
                     } else if let Some(ty) = self.outer.open.get(name) {
                         outer.open.insert(name.clone(), ty.clone());
@@ -2978,9 +3090,11 @@ impl Play<'_> {
             "ignore_errors",
             "no_log",
         ];
+        self.st.quiet = false;
         self.st.expansions = 0;
         self.st.depth = 0;
         let mut inh = inh.clone();
+        let mut params: Vec<(String, Arg)> = Vec::new();
         let name = match node.text() {
             Some(name) => name.to_owned(),
             None => {
@@ -3003,10 +3117,11 @@ impl Play<'_> {
                     // Every other key is a variable for the role.
                     let value = Arg::of(v);
                     match crate::local::connection(key, &value, self.project.is_here()) {
-                        None => inh.vars.push((key.to_owned(), value)),
+                        None => params.push((key.to_owned(), value)),
                         Some(lost) => lost?,
                     }
                 }
+                inh.vars.extend(params.iter().cloned());
                 let name = node.get("role").or(node.get("name"));
                 name.map(Arg::of)
                     .as_ref()
@@ -3016,6 +3131,11 @@ impl Play<'_> {
             }
         };
         let when = self.include_keywords(node, &mut inh)?;
+        // A parameter wins over the same name in `vars`.
+        let again = own_names(node);
+        params.retain(|(name, _)| again.contains(name));
+        inh.vars.extend(params);
+        self.st.vars.clone_from(&inh.vars);
         let role = self.role_dir(&name, dependency)?;
         let mut shape = shape(node);
         // Ansible tells the roles of a collection apart by their names.
@@ -3024,6 +3144,11 @@ impl Play<'_> {
         }
         let given = (key(&role), shape);
         if self.st.ran.contains(&given) && !duplicates(self.project, &role) {
+            if self.imports_role(&name, &role) {
+                return Err(format!(
+                    "the role {name} stands here again with the same variables: Ansible leaves out its tasks, and runs the roles again that it imports. Write import_role here in its place"
+                ));
+            }
             self.note(
                 node.line,
                 format!(
@@ -3042,6 +3167,9 @@ impl Play<'_> {
             .chain(own_names(node))
             .collect();
         self.changes.weak.extend(own_names(node));
+        if dependency {
+            self.changes.params.extend(names.iter().cloned());
+        }
         let out = self.role_step(&name, &role, None, &names, &inh, node, None, &when, None)?;
         if let Some(last) = self.st.notified.last_mut()
             && let Waiting::Included(_, _, late) = last
@@ -3073,7 +3201,8 @@ impl Play<'_> {
     ) -> Result<Typed, Reason> {
         if let Some(v) = node.get("vars") {
             let here = self.project.is_here();
-            inh.vars.extend(crate::play::own_vars(v, &inh.reads, here)?);
+            let vars = crate::play::own_vars(v, &inh.reads, here)?;
+            inh.vars.extend(self.winning(node, vars));
         }
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
@@ -3167,12 +3296,14 @@ impl Play<'_> {
             ));
         }
         let key = key(entry.unwrap_or(dir));
-        let before = self.project.facts();
+        let before = self.set_before();
         let made = self.project.modules(&key, entry.is_some());
         let scope = self.outer.sources.in_role(name, dir);
-        let fits = |p: &Self, m: &Module| scope.accepts(m) && p.can_reuse(m);
+        let fits =
+            |p: &Self, m: &Module| scope.accepts(m) && p.can_reuse(m) && p.has_values_for(m, names);
         let module = match made.first().filter(|m| fits(self, m)) {
             Some(m) => Rc::clone(m),
+            None if made.len() >= MODULES => return Err(too_many(name)),
             None => {
                 if !self.project.open(&key) {
                     return Err(format!("the role {name} depends on itself"));
@@ -3182,16 +3313,23 @@ impl Play<'_> {
                 made?
             }
         };
+        self.knows_the_same(&module)?;
+        self.keeps_around(&module, names, inh)?;
         self.take(&module);
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
-        self.takes_changes(&module);
+        self.takes_changes(&module, crate::play::include_of(node).is_none());
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         self.st
             .role_handlers
             .include(&module, Some(dir), node, inh, when)?;
         let runs = Self::always_runs(inh, when, each.is_some());
+        if !module.steps && module.flushes {
+            return Err(format!(
+                "the role {name} has only flush_handlers: write meta: flush_handlers in its place"
+            ));
+        }
         if !module.steps && (module.outputs.is_empty() || !runs) {
             let text = match module.sets.is_empty() {
                 true => format!("the role {name} has no tasks, so nothing invokes its module"),
@@ -3201,6 +3339,7 @@ impl Play<'_> {
             };
             self.note(node.line, text);
             self.keeps(&module, runs);
+            self.publishes(&module, node, runs);
             return Ok(Vec::new());
         }
         if let Some(name) = module.vars.iter().find(|n| self.loses(n, &module, &before)) {
@@ -3226,6 +3365,8 @@ impl Play<'_> {
         }
         let looped = each.is_some();
         let step = self.invoke(&module, names, inh, node, title, when, each)?;
+        self.publishes(&module, node, runs);
+        self.note_last_call(&module, names, node.line);
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
         }
@@ -3314,6 +3455,94 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// Whether the module was converted for a caller that has the same
+    /// variables as this one, where that decides what the module reads: a
+    /// value or its own default, a value or a fact, a value of another type.
+    /// `names` are given here.
+    fn has_values_for(&self, module: &Module, names: &[String]) -> bool {
+        let given = |name: &String| names.contains(name) || self.has_outside(name);
+        let secret = |name: &String| {
+            let bound = matches!(self.lookup(name), Some(Found::Bound(b)) if b.secret);
+            bound || self.outer.wins.contains(name)
+        };
+        let typed = |take: &&Take| matches!(take.give, Give::Value | Give::Omitted);
+        !module.kept.iter().any(|name| self.wins(name))
+            && !module.observed.iter().any(given)
+            && module.sealed.iter().all(secret)
+            && module.relied.iter().all(|name| self.always_has(name))
+            && (module.asked.iter()).all(|(name, out)| self.cannot_give(name) == *out)
+            && (module.takes.iter())
+                .filter(|t| t.assumed || t.nullable)
+                .all(|t| !self.has_default_for(&t.name))
+            && module
+                .takes
+                .iter()
+                .filter(typed)
+                .all(|t| self.has_type_for(t))
+    }
+
+    /// Whether this file has `name` as a default. `forward args` leaves it out,
+    /// and a module without the variable would take its own fallback.
+    fn has_default_for(&self, name: &str) -> bool {
+        let Some(Found::Bound(b)) = self.lookup(name) else {
+            return false;
+        };
+        let mut takes = self.st.takes.iter();
+        takes.any(|t| t.ident == b.ident && t.default.is_some() && !t.assumed)
+    }
+
+    /// Whether `name` has a value here in every run.
+    fn always_has(&self, name: &str) -> bool {
+        match self.lookup(name) {
+            Some(Found::Bound(b)) => {
+                let absent = self.bound(&b).absent;
+                !self.can_miss(&b.ident) && !matches!(absent, Absent::Undefined(_))
+            }
+            Some(Found::Value(_) | Found::Hidden(_)) => true,
+            None => match self.outer.hints.get(name) {
+                Some(hint) => !hint.nullable,
+                None => self.outer.foreign.contains_key(name),
+            },
+        }
+    }
+
+    /// Whether `name` has a value in Ansible that this file cannot give.
+    fn cannot_give(&self, name: &str) -> bool {
+        self.clash.contains_key(name)
+            || match self.lookup(name) {
+                Some(Found::Hidden(_)) => true,
+                Some(_) => false,
+                None => {
+                    !self.outer.hints.contains_key(name)
+                        && (self.outer.foreign.contains_key(name) || self.under.contains_key(name))
+                }
+            }
+    }
+
+    /// Whether the value that this file has for a parameter can have its type.
+    fn has_type_for(&self, take: &Take) -> bool {
+        let ty = match self.lookup(&take.name) {
+            Some(Found::Bound(b)) => b.ty,
+            Some(Found::Value(v)) if let Some(ty) = plain_type(&v) => ty,
+            Some(_) => return true,
+            None => match self.outer.hints.get(&take.name) {
+                Some(hint) => hint.ty.clone(),
+                None => return true,
+            },
+        };
+        let text = take.ty == Ty::Str && ty.is_scalar();
+        let map = matches!((&take.ty, &ty), (Ty::Map(_), Ty::Record(_)));
+        text || map || fits(&take.ty, &ty)
+    }
+
+    /// Whether `name` has a value here or around this file.
+    fn has_outside(&self, name: &str) -> bool {
+        self.lookup(name).is_some()
+            || self.outer.hints.contains_key(name)
+            || self.outer.foreign.contains_key(name)
+            || self.under.contains_key(name)
+    }
+
     /// Whether `module` has a source file for each value that this call gives
     /// to a variable in the name of one. It was made for another call.
     fn has_files_of(&self, module: &Module) -> bool {
@@ -3393,10 +3622,12 @@ impl Play<'_> {
         words_of_role(&role, self.outer.sources.book.as_deref(), &mut read);
         let mut below = HashSet::new();
         let names = roles_of(self.project, &role).into_iter();
-        let names = names.map(|name| (name, dirs_of(dir))).collect();
+        let names: Vec<_> = names.map(|name| (name, dirs_of(dir))).collect();
+        let lent = self.lent_below(names.clone());
         self.words_below(names, &mut below);
         let mut outer = self.known_to(&read, &below, inh, line);
         outer.previous = Rc::clone(&self.st.previous);
+        outer.below = lent;
         if let Some(module) = self.older(made, || outer.known(self.project), fits) {
             return Ok(module);
         }
@@ -3735,11 +3966,14 @@ impl Play<'_> {
         // The file finds its sources in the directory of the role or of the
         // playbook that includes it.
         let fits = |p: &Self, m: &Module| {
-            let here = m.dir == crate::roles::key(&p.dir);
-            here && p.outer.sources.accepts(m) && p.can_reuse(m)
+            m.dir == crate::roles::key(&p.dir)
+                && p.outer.sources.accepts(m)
+                && p.can_reuse(m)
+                && p.has_values_for(m, &own_names(node))
         };
         let module = match made.first().filter(|m| fits(self, m)) {
             Some(m) => Rc::clone(m),
+            None if made.len() >= MODULES => return Err(too_many(&files[0].0.path)),
             None => {
                 let mut words = HashSet::new();
                 let mut names = Vec::new();
@@ -3758,11 +3992,18 @@ impl Play<'_> {
                 }
             }
         };
+        self.knows_the_same(&module)?;
+        // The vars of an import are as weak as those of a block.
+        let given = match crate::play::evaluated_once(node) {
+            true => own_names(node),
+            false => Vec::new(),
+        };
+        self.keeps_around(&module, &given, inh)?;
         self.take(&module);
-        let before = self.project.facts();
+        let before = self.set_before();
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
-        self.takes_changes(&module);
+        self.takes_changes(&module, false);
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
         self.st
@@ -3773,10 +4014,12 @@ impl Play<'_> {
         let runs = Self::always_runs(inh, when, each.is_some());
         if !module.steps && (module.outputs.is_empty() || !runs) {
             self.keeps(&module, runs);
+            self.publishes(&module, node, runs);
             return Ok(Vec::new());
         }
         let looped = each.is_some();
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
+        self.publishes(&module, node, runs);
         self.has_run(&module, &module.name, &earlier, looped, node.line);
         Ok(vec![Item::Step(step)])
     }
@@ -3796,6 +4039,7 @@ impl Play<'_> {
         let path = self.project.source(&self.out, &ident(&stem));
         let mut p = Play::new(self.project, input.clone(), &self.dir, &self.out);
         p.known = known;
+        p.withheld = outer.foreign.keys().cloned().collect();
         p.outer = outer;
         p.st.manager_source = crate::package_manager::Source::FromCaller;
         p.uses.clone_from(&self.uses);
@@ -3857,16 +4101,30 @@ impl Play<'_> {
     }
 
     /// Notes what the tasks of a module change.
-    fn takes_changes(&mut self, module: &Module) {
+    /// Takes over what the tasks of `module` change. `needed` says that this
+    /// role depends on it.
+    fn takes_changes(&mut self, module: &Module, needed: bool) {
         self.scoped_source |= module.sources.is_some();
         self.by_caller |= module.by_caller;
         for find in &module.finds {
             self.finds_role(find.clone());
         }
         self.project.sets(&module.changes.facts);
+        let within = self.changes.within.clone();
         self.changes.add(&module.changes);
+        if module.role {
+            self.changes.within = within;
+        }
+        // The parameters of this role also win over those of a dependency in
+        // a role that a task of it calls.
+        if !needed {
+            let params = module.changes.params.iter().cloned();
+            self.changes.within.extend(params);
+        }
         self.sets_since(&module.changes.setters);
         self.nested.extend(module.sets_anyway().cloned());
+        self.asked
+            .extend(module.asked.iter().map(|(name, _)| name.clone()));
     }
 
     /// An error if the module sets what a handler reads that still waits.
@@ -3974,6 +4232,21 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// Whether a role that `module` is has a default for `name`, and not the
+    /// one that this file has.
+    fn has_other_default(&self, module: &Module, name: &str) -> bool {
+        if !module.role || !precedence::has_default(&module.exports, name) {
+            return false;
+        }
+        let Some(Found::Bound(b)) = self.lookup(name) else {
+            return true;
+        };
+        let here = self.st.takes.iter().find(|t| t.ident == b.ident);
+        let here = here.and_then(|t| t.default.as_ref());
+        let mut takes = module.takes.iter();
+        !takes.any(|t| t.name == name && t.constant && t.default.as_ref() == here)
+    }
+
     /// An error if a value that this file gives to `module` reads a variable
     /// with another value inside of it.
     fn stays(&self, module: &Module) -> Result<(), Reason> {
@@ -3988,6 +4261,15 @@ impl Play<'_> {
             }
             let read = self.reached(vec![take.name.clone()]);
             let mut read = read.iter().filter(|n| **n != take.name);
+            // Ansible reads the default of the role there, and not the one of
+            // this file.
+            let other = |n: &&String| !self.wins(n) && self.has_other_default(module, n);
+            if let Some(name) = read.clone().find(other) {
+                return Err(format!(
+                    "the value of {} reads {name}, which is a default of a role in {}: Ansible takes this one there. Give {name} a value in the vars of the play",
+                    take.name, module.name
+                ));
+            }
             if let Some(name) = read.find(|n| module.changes.reach(n, &take.name)) {
                 return Err(format!(
                     "the value of {} reads {name}, which has another value inside {}: Ansible evaluates it again for every task. Give one of the variables {name} another name",
@@ -4031,15 +4313,27 @@ impl Play<'_> {
             } else if let Some(reason) =
                 lost(&self.outer.listeners, call.role.as_deref(), &call.name)
             {
-                return Err(format!("a task of {}: {reason}", module.name));
+                let what = format!("a task of {}: {reason}", module.name);
+                // The failure stands in this module now, and holds only for
+                // a play with these handlers.
+                self.calls.push(Call {
+                    reported: Some(reason),
+                    ..call.clone()
+                });
+                return Err(what);
             }
         }
         for (name, included) in &module.early {
+            let stale = module.stale.contains(name) || self.stale.contains(name);
             self.read_before(name, *included);
+            if !stale {
+                self.stale.remove(name);
+            }
             self.read_late(name.clone());
         }
         self.settled(names, &module.replaces, &module.name)?;
         self.keeps_given(module.sets_anyway(), &module.name)?;
+        self.keeps_strong(module, names, node)?;
         // A module inside it sets the name, and the given value wins there.
         // So does the name of a loop, also over the tasks of the module.
         let item = each.as_ref().and_then(|_| loop_name(node));
@@ -4067,12 +4361,7 @@ impl Play<'_> {
             ));
         }
         // The module was converted for a caller without a value for them.
-        let given = |name: &&String| {
-            names.contains(name)
-                || self.lookup(name).is_some()
-                || self.outer.hints.contains_key(*name)
-                || self.outer.foreign.contains_key(*name)
-        };
+        let given = |name: &&String| names.contains(name) || self.has_outside(name);
         if let Some(name) = module.observed.iter().find(given) {
             return Err(format!(
                 "{name} has a value here, and the module {} reads the fact with this name: give the variable another name",
@@ -4296,11 +4585,23 @@ impl Play<'_> {
         }
         let mut forward = embed || !same.is_empty();
         let mut kept = Vec::new();
+        let mut left = Vec::new();
         for take in rest {
             if let Some(default) = take.default.as_ref().filter(|_| module.role) {
                 let inventory = self.project.in_inventory(&take.name);
                 if !inventory && !self.outer.wins.contains(&take.name) {
                     kept.push(take.name.as_str());
+                    if take.constant || stands_alone(default) {
+                        let key = match PROPERTIES.contains(&take.ident.as_str()) {
+                            true => format!("args.{}", take.ident),
+                            false => take.ident.clone(),
+                        };
+                        left.push((take.ident.clone(), key, default.clone()));
+                        self.left.insert(take.name.clone(), take.ty.clone());
+                    } else {
+                        self.computed_in
+                            .insert(take.name.clone(), module.name.clone());
+                    }
                 } else if take.constant {
                     // `forward args` gives it only if somebody outside does.
                     let default = Some(default.clone());
@@ -4436,6 +4737,8 @@ impl Play<'_> {
                 self.order_note(line);
             }
         }
+        step.left = left;
+        self.note_protected(module, &given, &same, inh, line);
         if forward {
             step.props.push(Prop {
                 key: if module.role {
@@ -4850,6 +5153,50 @@ fn imported_roles(node: &Node) -> Vec<RoleCall> {
     roles_in(node, &["import_role"])
 }
 
+/// A role or a file of tasks gets no more modules than this. Callers that each
+/// know other variables can double their number at every level.
+const MODULES: usize = 64;
+
+fn too_many(name: &str) -> Reason {
+    format!(
+        "{name} is called with too many different sets of variables: give it all of them in each call, or write them into the vars of the play"
+    )
+}
+
+/// Whether the expression `code` reads no name, so that it means the same in
+/// another file.
+fn stands_alone(code: &str) -> bool {
+    let mut chars = code.chars().peekable();
+    let mut word = String::new();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        let literal = matches!(&*word, "" | "true" | "false" | "null")
+            || word.starts_with(|c: char| c.is_ascii_digit());
+        if !literal {
+            return false;
+        }
+        word.clear();
+        match c {
+            '\'' => while chars.next().is_some_and(|c| c != '\'') {},
+            '"' => loop {
+                match chars.next() {
+                    Some('"') | None => break,
+                    Some('\\') => drop(chars.next()),
+                    // `$$` is a dollar sign, and another `$` an insertion.
+                    Some('$') if chars.next() != Some('$') => return false,
+                    Some(_) => {}
+                }
+            },
+            _ => {}
+        }
+    }
+    matches!(&*word, "" | "true" | "false" | "null")
+        || word.starts_with(|c: char| c.is_ascii_digit())
+}
+
 /// Why the play cannot read a default that it has in Ansible.
 fn default_of(name: &str, role: &str) -> Reason {
     format!(
@@ -5020,6 +5367,32 @@ pub(crate) fn is_true(node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_without_names_means_the_same_everywhere() {
+        for code in [
+            "5",
+            "-5",
+            "1.5",
+            "true",
+            r#""a $$b \"c\"""#,
+            "'$x y'",
+            r#"["a", 2]"#,
+            "[]",
+        ] {
+            assert!(super::stands_alone(code), "{code}");
+        }
+        for code in [
+            "q",
+            r#""$q-x""#,
+            r#""$(q)""#,
+            "[a]",
+            r#"len("x")"#,
+            "args.v ?? 1",
+        ] {
+            assert!(!super::stands_alone(code), "{code}");
+        }
+    }
 
     #[test]
     fn paths_of_imports_start_at_the_file() {
