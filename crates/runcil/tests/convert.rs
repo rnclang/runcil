@@ -18244,6 +18244,151 @@ fn the_files_that_describe_a_collection_are_inputs() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A later static role can replace a pending handler even when none of
+/// its tasks runs. A skipped dynamic include never loads that declaration.
+#[test]
+fn conditional_role_handlers_cannot_replace_an_earlier_notification() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-queue-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    let play = "- hosts: all\n  gather_facts: false\n  vars: {first: true}\n";
+    let import = "- import_role: {name: service}\n  when: not first\n";
+    let named = "  roles: [wrapper]\n";
+    let notify = "- command: configure\n  notify: restart\n";
+    put(
+        "roles/service/handlers/main.yml",
+        "- name: restart\n  command: restart\n",
+    );
+    put("roles/wrapper/tasks/more.yml", import);
+    put(
+        "roles/wrapper/tasks/plain.yml",
+        "- import_role: {name: service}\n",
+    );
+    put("roles/inner/tasks/main.yml", import);
+    let needs = "dependencies: [{role: service, when: first}]\n";
+    let twice = "  roles: [{role: service, when: first}, {role: service, when: not first}]\n";
+    let cases = [
+        ("import", named, needs, import, notify, true),
+        (
+            "builtin",
+            named,
+            needs,
+            "- ansible.builtin.import_role: {name: service}\n  when: false\n",
+            notify,
+            true,
+        ),
+        (
+            "legacy",
+            named,
+            needs,
+            "- ansible.legacy.import_role: {name: service}\n  when: not first\n",
+            notify,
+            true,
+        ),
+        (
+            "block",
+            named,
+            needs,
+            "- block:\n    - import_role: {name: service}\n  when: not first\n",
+            notify,
+            true,
+        ),
+        (
+            "file",
+            named,
+            needs,
+            "- import_tasks: more.yml\n",
+            notify,
+            true,
+        ),
+        (
+            "guarded-file",
+            named,
+            needs,
+            "- import_tasks: plain.yml\n  when: not first\n",
+            notify,
+            true,
+        ),
+        (
+            "nested",
+            named,
+            needs,
+            "- import_role: {name: inner}\n",
+            notify,
+            true,
+        ),
+        ("roles", twice, needs, import, notify, true),
+        (
+            "meta",
+            named,
+            "dependencies: [{role: service, when: first}, {role: service, when: not first}]\n",
+            "- command: finish\n",
+            notify,
+            true,
+        ),
+        (
+            "include",
+            named,
+            needs,
+            "- include_role: {name: service}\n  when: not first\n",
+            notify,
+            false,
+        ),
+        (
+            "included-file",
+            named,
+            needs,
+            "- include_tasks: plain.yml\n  when: not first\n",
+            notify,
+            false,
+        ),
+        (
+            "same",
+            named,
+            needs,
+            "- import_role: {name: service}\n  when: first\n",
+            notify,
+            false,
+        ),
+        (
+            "unconditional",
+            named,
+            needs,
+            "- import_role: {name: service}\n",
+            notify,
+            false,
+        ),
+        (
+            "no-notification",
+            named,
+            needs,
+            import,
+            "- command: configure\n",
+            false,
+        ),
+        ("one", named, "dependencies: []\n", import, notify, false),
+    ];
+    for (name, site, meta, tasks, service, conflict) in cases {
+        put("site.yml", &format!("{play}{site}"));
+        put("roles/wrapper/meta/main.yml", meta);
+        put("roles/wrapper/tasks/main.yml", tasks);
+        put("roles/service/tasks/main.yml", service);
+        let reason = "can replace a handler notified by an earlier call";
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", name]);
+        assert_eq!(code, i32::from(conflict), "{name}: {log}");
+        assert_eq!(log.contains(reason), conflict, "{name}: {log}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, if conflict { 3 } else { 0 }, "{name}: {log}");
+        assert_eq!(log.contains(reason), conflict, "{name}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn roles_with_a_shared_handler_keep_the_modules_of_their_collection() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))

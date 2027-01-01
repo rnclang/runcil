@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use crate::args::Arg;
 use crate::flush::Known;
-use crate::play::{Input, Play, Reason, notified_names, tags_of};
+use crate::play::{Inherit, Input, Play, Reason, evaluated_once, notified_names, tags_of};
 use crate::roles::{
-    Role, RoleCall, dirs_of, includes, key, role_names, roles_of, run_roles, shape,
+    Module, Role, RoleCall, dirs_of, includes, key, role_names, roles_of, run_roles, shape,
 };
+use crate::typed::Typed;
 use crate::yaml::Node;
 
 /// A handler that a notification can reach.
@@ -49,6 +50,85 @@ pub(crate) struct Call {
     pub told: bool,
     /// The literal action copied from a role that drained its own queue.
     pub copied: Option<String>,
+}
+
+/// A static role registers its handlers even when its tasks will be
+/// skipped. Ansible checks the last declaration when it drains the queue.
+#[derive(Clone, Debug, PartialEq)]
+struct Declaration {
+    role: PathBuf,
+    name: String,
+    guarded: bool,
+}
+
+/// The declarations a caller inherits and the role notifications an
+/// import could still replace. Keep each play and its modules separate.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RoleHandlers {
+    declarations: Vec<Declaration>,
+    notified: Vec<(PathBuf, Option<String>)>,
+}
+
+impl RoleHandlers {
+    /// Include the handlers of a role or task file. An outer guard on a
+    /// static import applies to its handlers too. A dynamic include loads
+    /// the file only if it runs.
+    pub(crate) fn include(
+        &mut self,
+        module: &Module,
+        dir: Option<&Path>,
+        node: &Node,
+        inh: &Inherit,
+        when: &Typed,
+    ) -> Result<(), Reason> {
+        let dynamic = evaluated_once(node);
+        let never = when.constant() == Some(false);
+        if dynamic && never {
+            return Ok(());
+        }
+        let guarded = !dynamic && (inh.conditional || when.constant() != Some(true));
+        let own = dir
+            .filter(|_| !dynamic && !module.handlers.is_empty())
+            .map(|dir| Declaration {
+                role: key(dir),
+                name: module.name.clone(),
+                guarded: false,
+            });
+        let inner = module.role_handlers.declarations.iter().cloned();
+        for mut handler in inner.chain(own) {
+            // Compare guards only when both expressions belong to this
+            // caller. A name inside another module can mean another value.
+            if (guarded || handler.guarded)
+                && self.notified.iter().any(|(role, guard)| {
+                    *role == handler.role
+                        && (handler.guarded
+                            || inh.conditional
+                            || guard.as_ref() != Some(&when.code))
+                })
+            {
+                return Err(format!(
+                    "the condition on the role {} can replace a handler notified by an earlier call: give the calls the same condition or put the handler in the play",
+                    handler.name
+                ));
+            }
+            handler.guarded |= guarded;
+            if (!dynamic || handler.guarded) && !self.declarations.contains(&handler) {
+                self.declarations.push(handler);
+            }
+        }
+        if !never {
+            for call in &module.calls {
+                if let Some(role) = &call.role {
+                    let guard = (!inh.conditional).then(|| when.code.clone());
+                    let source = (role.clone(), guard);
+                    if !self.notified.contains(&source) {
+                        self.notified.push(source);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Only a literal action has the same meaning outside its declaring role.

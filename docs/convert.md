@@ -731,6 +731,13 @@ exec "curl -fsS http://localhost:8080/health"
   in a run with `--tags` that does not select it. A note says so in a playbook
   with tags.
 
+Ansible registers the handlers of a static role even if a condition skips
+its tasks. A later `import_role`, entry in `roles`, or dependency in `meta`
+can therefore change which handler runs for an earlier notification.
+Runcil reports a conditional redeclaration when it cannot keep the earlier
+call's handler behavior. The diagnostic also applies to static imports in
+a task file or another role. A skipped `include_role` loads no handlers.
+
 Ansible runs handlers in the order in which the playbook defines them, and so
 does Runcil. A list in `notify` is written in this order. A handler of a scenario
 runs once, so it stands behind each one that notifies it, and a note says so

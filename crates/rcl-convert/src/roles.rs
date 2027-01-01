@@ -761,6 +761,8 @@ pub struct Module {
     pub handlers: Vec<(String, String)>,
     /// The roles that it runs, itself included, each with its variables.
     pub ran: Vec<(PathBuf, String)>,
+    /// Roles that declare or notify handlers in this module.
+    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// The `become` and `become_user` around the place for which it was
     /// converted.
     pub(crate) run: Elevation,
@@ -1791,6 +1793,7 @@ fn close(
         role,
         handlers: handlers.unwrap_or_default(),
         ran: std::mem::take(&mut p.st.ran),
+        role_handlers: std::mem::take(&mut p.st.role_handlers),
         run: std::mem::take(&mut p.outer.run),
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
@@ -3017,6 +3020,9 @@ impl Play<'_> {
                 made?
             }
         };
+        self.st
+            .role_handlers
+            .include(&module, Some(dir), node, inh, when)?;
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();
         self.takes_changes(&module);
@@ -3535,6 +3541,9 @@ impl Play<'_> {
                     self.make_tasks(key, files, outer)
                 }
             };
+        self.st
+            .role_handlers
+            .include(&module, None, node, inh, when)?;
         let before = self.project.facts();
         let earlier = self.changes.setters.clone();
         let ran = self.runs.clone();

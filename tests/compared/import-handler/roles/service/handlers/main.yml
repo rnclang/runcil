@@ -1,0 +1,2 @@
+- name: restart
+  copy: {dest: "{{ out }}/handler", content: restarted, mode: "0600"}

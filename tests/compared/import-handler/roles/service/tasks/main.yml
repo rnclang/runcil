@@ -1,0 +1,2 @@
+- copy: {dest: "{{ out }}/task", content: configured, mode: "0600"}
+  notify: restart
