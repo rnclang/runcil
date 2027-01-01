@@ -1,0 +1,12 @@
+- name: Retire the last APT source
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Drop the last source and update the index
+      apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/old.gpg] file:///obsolete stable main
+        state: absent
+      register: edit
+    - name: Confirm that the edit reached the next task
+      debug:
+        msg: "edited={{ edit.changed }}"

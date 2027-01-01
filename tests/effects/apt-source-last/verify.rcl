@@ -1,0 +1,6 @@
+import "std/apt"
+
+apt.refresh as refreshed:
+    maxAge: 1h
+
+output: refreshed.changed

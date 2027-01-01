@@ -1,0 +1,3 @@
+# Only Runcil records the outcome of an update. See docs/convert.md.
+runcil,direct 1 /var/lib/apt/runcil-refresh: exists
+runcil,direct 2 /var/lib/apt/runcil-refresh: exists
