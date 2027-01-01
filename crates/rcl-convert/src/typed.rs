@@ -365,6 +365,22 @@ impl Given {
         }
     }
 
+    /// The entries of a mapping with these fields, each with `key` and `value`.
+    pub fn entries(&self) -> Given {
+        let entry = |(key, value): &(String, Given)| {
+            Given::record(vec![
+                ("key".into(), Given::text(key)),
+                ("value".into(), value.clone()),
+            ])
+        };
+        let entries: Vec<Given> = self.fields.iter().map(entry).collect();
+        let list = Given::list(&entries);
+        Given {
+            all: list.all && self.all,
+            ..list
+        }
+    }
+
     /// The exact key order can be lost when a loop joins two records or
     /// when a caller can replace a default.
     pub fn keys(&self) -> Option<impl Iterator<Item = &str>> {

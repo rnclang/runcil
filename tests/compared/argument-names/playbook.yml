@@ -1,0 +1,27 @@
+# The role reads variables whose names mean something else in a step.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - set_fact:
+        always: "v0"
+        concurrency: "v1"
+        deferHandlers: "v2"
+        each: "v3"
+        env: "v4"
+        forward: "v5"
+        host: "v6"
+        maxFailures: "v7"
+        notify: "v8"
+        output: "v9"
+        outputs: "v10"
+        policy: "v11"
+        sensitive: "v12"
+        sharedLimit: "v13"
+        steps: "v14"
+        title: "v15"
+        using: "v16"
+        values: "v17"
+        when_it: "v18"
+        args_of: "v19"
+    - include_role: {name: reads}

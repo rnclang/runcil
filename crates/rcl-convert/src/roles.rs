@@ -6,7 +6,7 @@
 mod shared;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -550,6 +550,15 @@ impl Project {
         let count = self.shared.borrow().inputs.len();
         let out = f();
         self.shared.borrow_mut().inputs.truncate(count);
+        out
+    }
+
+    /// As `ahead`, for files that may never have a turn: an error in one
+    /// counts only when something uses the file.
+    pub(crate) fn aside<T>(&self, f: impl FnOnce() -> T) -> T {
+        let error = self.shared.borrow_mut().error.take();
+        let out = self.ahead(f);
+        self.shared.borrow_mut().error = error;
         out
     }
 
@@ -1484,13 +1493,14 @@ fn relative(from: &Path, to: &Path) -> String {
 
 /// The names that a property of an invocation has: an argument with such a
 /// name is written with `args`.
-const PROPERTIES: [&str; 19] = [
+const PROPERTIES: [&str; 20] = [
     "title",
     "sensitive",
     "when",
     "each",
     "concurrency",
     "maxFailures",
+    "sharedLimit",
     "policy",
     "args",
     "env",
@@ -2112,6 +2122,51 @@ impl Play<'_> {
         if let Some(vars) = node.get("vars") {
             self.flow_types(&[vars]);
         }
+    }
+
+    /// The names that the tasks of the play set, also in its files and its
+    /// roles. A value that reads one of them is evaluated where a task uses it.
+    pub(crate) fn set_by_tasks(&mut self, node: &Node) -> HashSet<String> {
+        fn add((set, included): (Vec<String>, Vec<String>), names: &mut HashSet<String>) {
+            names.extend(set);
+            names.extend(included);
+        }
+        let mut names = HashSet::new();
+        let (mut files, mut calls) = (HashSet::new(), roles_of_play(node));
+        let sections = ["pre_tasks", "tasks", "post_tasks", "handlers"];
+        let mut todo: VecDeque<_> = sections
+            .iter()
+            .filter_map(|key| Some((self.input.clone(), node.get(key)?.clone())))
+            .collect();
+        while let Some((input, node)) = todo.pop_front() {
+            add(self.reading(&input, |p| p.names_below(&node)), &mut names);
+            calls.extend(run_roles(&node));
+            for name in includes(&node) {
+                let path = self.reading(&input, |p| p.find_tasks(&name));
+                if let Some(path) = path.filter(|path| files.insert(path.clone())) {
+                    todo.extend(self.load_tasks(&path));
+                }
+            }
+        }
+        let mut todo: VecDeque<_> = calls
+            .into_iter()
+            .map(|call| (call, self.role_dirs.clone()))
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some((call, dirs)) = todo.pop_front() {
+            let Some(role) = call.follow(self, &dirs, &mut seen) else {
+                continue;
+            };
+            for path in role.task_files() {
+                if let Some((input, node)) = self.project.load_tasks(&path, &task_dirs(&role.dir)) {
+                    add(self.reading(&input, |p| p.names_below(&node)), &mut names);
+                }
+            }
+            let dirs = dirs_of(&role.dir);
+            let calls = roles_of(self.project, &role).into_iter();
+            todo.extend(calls.map(|call| (call, dirs.clone())));
+        }
+        names
     }
 
     /// The steps for a task that includes a role or a file of tasks.
@@ -4151,12 +4206,14 @@ impl Play<'_> {
                 value: Value::Bare,
             });
         }
-        for (name, value) in given {
-            if PROPERTIES.contains(&name.as_str()) {
-                step.prop(&format!("args.{name}"), value);
-            } else {
-                step.prop(&name, value);
-            }
+        // The fields of `args` stand together.
+        let property = |(name, _): &(String, String)| PROPERTIES.contains(&name.as_str());
+        let (named, plain): (Vec<_>, Vec<_>) = given.into_iter().partition(property);
+        for (name, value) in plain {
+            step.prop(&name, value);
+        }
+        for (name, value) in named {
+            step.prop(&format!("args.{name}"), value);
         }
         if !using.is_empty() {
             step.props.push(Prop {
@@ -4243,7 +4300,7 @@ impl Play<'_> {
         let mut vars: Vec<(String, Reason)> = Vec::new();
         let mut given: HashMap<String, (String, String)> = HashMap::new();
         let mut seen = HashSet::new();
-        let mut todo: std::collections::VecDeque<_> = names
+        let mut todo: VecDeque<_> = names
             .into_iter()
             .map(|n| (n, self.role_dirs.clone()))
             .collect();

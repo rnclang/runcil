@@ -46,6 +46,7 @@ mod sources;
 mod subelements;
 mod system_vars;
 mod template;
+mod throttle;
 mod tls;
 mod tree;
 mod typed;

@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/values"
+    mode: "0600"
+    content: "{{ always }} {{ concurrency }} {{ deferHandlers }} {{ each }} {{ env }} {{ forward }} {{ host }} {{ maxFailures }} {{ notify }} {{ output }} {{ outputs }} {{ policy }} {{ sensitive }} {{ sharedLimit }} {{ steps }} {{ title }} {{ using }} {{ values }} {{ when_it }} {{ args_of }}"
