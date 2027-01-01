@@ -1,0 +1,14 @@
+# Only some of the plays have the variable that the role reads.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {h: play}
+  roles: [{role: reads, n: one}]
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [{role: reads, n: two}]
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [gives, {role: reads, n: three}]

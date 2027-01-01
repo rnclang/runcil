@@ -103,7 +103,7 @@ Nothing of the result stays then, so the command can run again.
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
-| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it |
+| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it. See [Secrets](#secrets) for the effect on a call around the task. |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible. If a role in the block fails after one of its tasks has notified a handler of the role, this handler does not run, and Ansible runs it at the end of the play. The same holds for a task before `flush_handlers` in the block. A note says so where it can happen, and the run lists such a handler as pending |
@@ -511,6 +511,20 @@ reported, because a run shows the option. That holds for the `line` of
 `lineinfile` and the `block` of `blockinfile`: write such a file as a whole,
 with `copy` or `template`.
 
+If a task with `no_log` reads or sets a value passed as an ordinary
+argument, the converter marks the enclosing module call `sensitive: true`.
+This holds for forwarded arguments and for a value that the caller passes
+under another name. A note names the affected arguments. It explains that
+the call hides **all** its arguments and its result, including in
+`--events json`. A secret bound with `using` already has its own protection.
+
+A later step can still use the result in a protected place such as the
+content of a file. The converter reports a public use, such as a message
+or a command line, at that step. To publish an unrelated result, move the
+protected task into a separate module. Keep actual secrets out of the
+source files. Visibility during a run does not encrypt the input or the
+generated source.
+
 #### SOPS files
 
 For one play, the first pre-task can be `community.sops.load_vars` with
@@ -916,6 +930,21 @@ elements shows its fields itself, and gets the optional ones that the role reads
 and the default does not have. A key that a mapping does not have is no value:
 `is defined` is `false` and `default(d)` is `d`.
 
+**Several callers.** A role or a file of tasks becomes one module for all
+places that run it. A place gets a module of its own, such as `web_2.rcl`,
+where the first one would read something else there than Ansible does:
+
+- the role reads a variable with `default(...)` or `is defined`, and only one of
+  the places has the variable. This can also be two plays, or two calls in one
+  play. A default that another role gives to one of them counts too;
+- a place gives a variable with the name of a fact, such as
+  `ansible_os_family`, or a default of a role inside the role;
+- a place gives a variable another type, such as a list and not a text;
+- a name in the role means another role for a playbook in another directory.
+
+A role or a file gets at most 64 modules. A call that needs one more is
+reported.
+
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
 
@@ -927,6 +956,19 @@ because Ansible shares the names of a role with the whole play:
   parameter like any other;
 - a variable is given to a role that also sets it, unless the role sets it only
   where it is not defined;
+- a parameter of a role, or a variable of `include_role` or `include_tasks`, has
+  another value in the `vars` of a task, a block or an import inside, or from
+  `include_vars`. In Ansible the given value wins there. So does a variable of
+  `include_role` or `include_tasks` over a parameter of a dependency inside;
+- the `vars` of a block or an import give a variable another value than
+  `vars/main.yml` of a role inside. In Ansible the value from outside wins;
+- `include_vars` sets a variable, and a later role gives it another value in the
+  `vars` of a task. In Ansible the file wins;
+- a play reads a default or a variable of `vars/main.yml` that it gets from a
+  role inside another role, also if the outer one stands in `include_role`, or a
+  default of a role with `public: true` that runs only under a condition or that
+  another such role has too. A role with its own default of this name, and a
+  call that gives the variable, are converted;
 - the value of a variable for a role reads another one, which has a new value
   in the role: from `set_fact`, `register` or `include_vars`, from the vars of
   the role, or in the `vars` of a task that reads the first one. Ansible
@@ -934,8 +976,6 @@ because Ansible shares the names of a role with the whole play:
 - the condition of a role, an import or a block reads a variable that has a new
   value inside, also as the name of a loop. Ansible asks the condition again for
   every task;
-- a role runs at two places, only one of them has a value for a default of a
-  role inside it, and the module was converted for the other one;
 - a role and the play, or two roles, have different handlers with one name:
   Ansible runs only the last one;
 - a task notifies a topic or a name, and a handler of another role or of the
@@ -1381,7 +1421,7 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
-| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. If a role reads a fact by such a name, a later call that gives the name another value is reported, and so is a default of the role with the name of a fact |
+| `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |

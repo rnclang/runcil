@@ -1,0 +1,8 @@
+# A task behind the role tests a variable for which the role has a default.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [{role: reads, w: given}]
+  tasks:
+    - shell: "echo play >> {{ out }}/log"
+      when: v is defined

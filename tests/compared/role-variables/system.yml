@@ -1,0 +1,7 @@
+# In a loop, a file of variables for the system has the same answer each time.
+- hosts: localhost
+  connection: local
+  gather_facts: true
+  tasks:
+    - include_role: {name: system}
+      loop: [1, 2]

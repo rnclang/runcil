@@ -1,0 +1,8 @@
+# A role inside another one reads the defaults around it, and keeps its own.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - include_role: {name: lends}
+    - include_role: {name: wraps}
+    - include_role: {name: reads}

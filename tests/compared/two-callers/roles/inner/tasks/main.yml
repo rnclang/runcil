@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/{{ n }}", content: "{{ word }}", mode: "0600"}

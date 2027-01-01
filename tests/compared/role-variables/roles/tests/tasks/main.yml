@@ -1,0 +1,2 @@
+- shell: "echo tests >> {{ out }}/log"
+  when: flag | default(false)

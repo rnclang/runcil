@@ -1,0 +1,8 @@
+# The default of a dependency and the vars of a private import stay in the role.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles: [hides-fixed]
+  tasks:
+    - include_role: {name: needs}
+    - shell: "echo play {{ v | default('none') }} >> {{ out }}/log"

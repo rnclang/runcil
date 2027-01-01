@@ -99,6 +99,12 @@ pub(crate) struct Changes {
     /// give. In Ansible the value of `set_fact` and `register` wins over
     /// them, but not over the `vars` of `include_role` and `include_tasks`.
     pub weak: HashSet<String>,
+    /// Those in the `vars` of an `include_role` in a file of the role itself.
+    /// Only the parameters of this role win over them.
+    pub within: HashSet<String>,
+    /// The parameters of the roles on which a role depends. Only the `vars` of
+    /// an include around it win over them.
+    pub params: HashSet<String>,
     pub setters: Setters,
 }
 
@@ -127,6 +133,8 @@ impl Changes {
         self.facts.add(&other.facts);
         self.vars.extend(other.vars.iter().cloned());
         self.weak.extend(other.weak.iter().cloned());
+        self.within.extend(other.within.iter().cloned());
+        self.params.extend(other.params.iter().cloned());
         for (name, words) in &other.inside {
             self.hides(name, words);
         }
@@ -144,7 +152,7 @@ impl Changes {
     }
 
     /// Whether `name` gets a value here that a fact of the caller replaces.
-    fn yields(&self, name: &str) -> bool {
+    pub(crate) fn yields(&self, name: &str) -> bool {
         self.facts.included.contains(name) || self.vars.contains(name) || self.weak.contains(name)
     }
 
@@ -249,9 +257,18 @@ impl Play<'_> {
             Some(Found::Hidden(_)) => before.reaches(name, true),
             _ => false,
         };
+        // include_vars wins over the vars of a task, and over no others.
+        let included = |name: &str| match self.lookup(name) {
+            Some(Found::Bound(b)) => b.fact && self.st.included.contains(&b.ident),
+            Some(Found::Hidden(_)) => before.included.contains(name),
+            _ => false,
+        };
         let mut names: Vec<&String> = module.early.keys().collect();
         names.sort();
-        let lost = |name: &&String| module.changes.yields(name) && fact(name);
+        let changes = &module.changes;
+        let lost = |name: &&String| {
+            changes.yields(name) && fact(name) || changes.weak.contains(*name) && included(name)
+        };
         match names.into_iter().find(lost) {
             Some(name) => Err(format!(
                 "a task before {} sets {name}, and {name} has another value in vars or include_vars there: in Ansible the value of the task wins. Give one of them another name",
@@ -292,6 +309,11 @@ impl Play<'_> {
             }
             _ => false,
         };
+        let steady =
+            matches!(self.lookup(name), Some(Found::Bound(b)) if self.st.steady.contains(&b.ident));
+        if !steady {
+            self.stale.insert(name.to_owned());
+        }
         let all = self.early.entry(name.to_owned()).or_insert(true);
         *all &= included || own;
     }

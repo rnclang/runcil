@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check file effects and diagnostics using inert inputs instead of decryption."""
 from pathlib import Path
+import json
 import os
 import shutil
 import stat
@@ -204,6 +205,110 @@ def check(binary, work):
     print(f"Rejected {index} unsupported configurations without disclosing any values")
 
 
+def call_visibility(binary, work):
+    """The module and its callers need their own event policy."""
+    play = work / "site.yml"
+    report = work / "roles/report/tasks"
+    wrapper = work / "roles/wrapper/tasks"
+    for folder in (report, wrapper):
+        folder.mkdir(parents=True)
+    (wrapper / "main.yml").write_text("- include_role: {name: report}\n")
+    marker = "protected-argument-fixture"
+    other = "other-argument-fixture"
+    tasks = """- copy:
+    dest: "{{ out }}/first"
+    content: "{{ first }}"
+    mode: '0600'
+  no_log: true
+- copy:
+    dest: "{{ out }}/second"
+    content: "{{ second }}"
+    mode: '0644'
+"""
+
+    def run(*args, expected=0, protected=True):
+        result = subprocess.run([binary, *args], cwd=work, capture_output=True,
+                                env=dict(os.environ, RUNCIL_HISTORY="off"), timeout=120)
+        output = result.stdout + result.stderr
+        if protected and marker.encode() in output:
+            raise AssertionError("an event or diagnostic disclosed a protected argument")
+        assert result.returncode == expected, output.decode(errors="replace")[-800:]
+        return output
+
+    for kind in ("public", "local", "forwarded", "nested", "imported", "renamed"):
+        private = kind != "public"
+        params = [] if kind != "forwarded" else ["--first", marker, "--second", other]
+        role = "wrapper" if kind in ("nested", "renamed") else "report"
+        name = "outer" if kind == "renamed" else "first"
+        values = "" if params else f"  vars: {{{name}: {marker}, second: {other}}}\n"
+        play.write_text("- hosts: localhost\n  gather_facts: false\n" + values + f"  roles: [{role}]\n")
+        body = tasks if private else tasks.replace("no_log: true", "no_log: false")
+        if kind == "imported":
+            (report / "extra.yml").write_text(body)
+            body = "- import_tasks: extra.yml\n"
+        if kind == "renamed":
+            # Only the renamed value can make the outer call sensitive.
+            body = tasks.replace("{{ out }}/first", str(work / "renamed-value"))
+            (wrapper / "main.yml").write_text(
+                '- include_role: {name: report}\n  vars: {first: "{{ outer }}"}\n')
+        (report / "main.yml").write_text(body)
+        exported = work / kind
+        log = run("convert", play, "-o", exported, protected=private)
+        assert (b"hides all arguments and the result" in log) == private
+        entry = exported / "site.rcl"
+        assert ("sensitive: true" in entry.read_text()) == private
+        for source in (play, entry):
+            out = work / f"{kind}-{source.suffix}"
+            out.mkdir()
+            log = run("run", source, "--out", out, *params, "--events", "json", protected=private)
+            events = [json.loads(row) for row in log.splitlines() if row.startswith(b"{")]
+            calls = [e for e in events if e["event"] == "started" and "module" in e]
+            assert len(calls) == (2 if kind in ("nested", "imported", "renamed") else 1), kind
+            if private:
+                assert all(other not in json.dumps(e) for e in calls)
+            else:
+                assert calls[0]["args"]["first"] == marker and calls[0]["args"]["second"] == other
+            value = (work / "renamed-value") if kind == "renamed" else (out / "first")
+            assert value.read_text() == marker
+            value.unlink()
+            assert (out / "second").read_text() == other
+    # A private call must not suppress a different argument with the same
+    # local name. Passing the same protected input again still hides it.
+    for role, quiet in (("hide", "true"), ("show", "false")):
+        path = work / "roles" / role / "tasks"
+        path.mkdir(parents=True)
+        (path / "main.yml").write_text(
+            '- copy:\n    dest: "' + str(work / role) + '"\n'
+            '    content: "{{ arg }}"\n    mode: "0600"\n  no_log: ' + quiet + '\n')
+    for kind, first, second, shared in (
+        ("literal", marker, other, False),
+        ("distinct", "{{ one }}", "{{ two }}", False),
+        ("repeated", "{{ one }}", "{{ one }}", True),
+    ):
+        play.write_text(
+            "- hosts: localhost\n  gather_facts: false\n"
+            f"  vars: {{one: {marker}, two: {other}}}\n  tasks:\n"
+            '    - include_role: {name: hide}\n      vars: {arg: "' + first + '"}\n'
+            '    - include_role: {name: show}\n      vars: {arg: "' + second + '"}\n')
+        exported = work / kind
+        log = run("convert", play, "-o", exported)
+        assert log.count(b"hides all arguments and the result") == (2 if shared else 1)
+        for source in (play, exported / "site.rcl"):
+            log = run("run", source, "--events", "json")
+            events = [json.loads(row) for row in log.splitlines() if row.startswith(b"{")]
+            calls = [e for e in events if e["event"] == "started" and "module" in e]
+            assert len(calls) == 2, kind
+            if not shared:
+                assert calls[1]["args"]["arg"] == other
+            for role, value in (("hide", marker), ("show", marker if shared else other)):
+                assert (work / role).read_text() == value
+                (work / role).unlink()
+
+    print("Checked module events and file contents for direct and exported calls")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as path:
         check(Path(sys.argv[1]).resolve(), Path(path).resolve())
+    with tempfile.TemporaryDirectory() as path:
+        call_visibility(Path(sys.argv[1]).resolve(), Path(path).resolve())

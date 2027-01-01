@@ -185,6 +185,11 @@ pub struct State {
     pub(crate) used: HashSet<String>,
     pub(crate) vars: Vec<(String, Arg)>,
     pub(crate) item: Option<(String, Binding)>,
+    /// The task has `no_log`.
+    pub(crate) quiet: bool,
+    /// The values of `include_vars` that only facts of the system choose. They
+    /// are the same for each item of a loop.
+    pub(crate) steady: HashSet<String>,
     /// Template loops inside the task. Their names take precedence even over
     /// the task item. Other names still see the enclosing task.
     local_depth: usize,
@@ -915,6 +920,38 @@ pub struct Play<'a> {
     pub(crate) sealed: Vec<String>,
     /// For a module, what its caller knows: see [`crate::roles::Outer`].
     pub(crate) known: String,
+    /// The variables that a filter `default` or a test for a value reads, also
+    /// in the modules that it invokes.
+    pub(crate) asked: HashSet<String>,
+    /// The defaults of roles that the play gets from the calls in this file.
+    pub(crate) published: crate::roles::precedence::Published,
+    /// The roles with handlers that this file calls, each with the variables
+    /// that the calls give.
+    pub(crate) called: HashMap<PathBuf, HashSet<String>>,
+    /// The variables of this role and of those on which it depends.
+    pub(crate) exports: crate::roles::precedence::Published,
+    /// The variables that a task with `no_log` reads or sets, also in the
+    /// modules that this file invokes.
+    pub(crate) protects: BTreeSet<String>,
+    /// The types of the variables for which an invoked role has a default, and
+    /// this file had no value.
+    pub(crate) left: HashMap<String, Ty>,
+    /// The roles that compute their default for a variable from others, where
+    /// this file had no value.
+    pub(crate) computed_in: HashMap<String, String>,
+    /// The variables that the caller of this module has and cannot give.
+    pub(crate) withheld: HashSet<String>,
+    /// The names in the `vars` of this role.
+    pub(crate) role_vars: HashSet<String>,
+    /// The variables in [`Early`] whose first read can get the value of the
+    /// last item, where the file runs in a loop.
+    pub(crate) stale: HashSet<String>,
+    /// Why the play has no value for a variable that Ansible takes from the
+    /// `vars` of a role. They win over the variables of the play.
+    pub(crate) over: HashMap<String, Reason>,
+    /// The same for the defaults of roles, which lose against every other
+    /// value.
+    pub(crate) under: HashMap<String, Reason>,
 }
 
 impl<'a> Play<'a> {
@@ -970,6 +1007,18 @@ impl<'a> Play<'a> {
             results: HashSet::new(),
             sealed: Vec::new(),
             known: String::new(),
+            asked: HashSet::new(),
+            published: BTreeMap::new(),
+            exports: BTreeMap::new(),
+            protects: BTreeSet::new(),
+            left: HashMap::new(),
+            computed_in: HashMap::new(),
+            withheld: HashSet::new(),
+            role_vars: HashSet::new(),
+            stale: HashSet::new(),
+            over: HashMap::new(),
+            under: HashMap::new(),
+            called: HashMap::new(),
             chosen: Vec::new(),
             by_caller: false,
             observed: BTreeSet::new(),
@@ -1317,6 +1366,9 @@ impl<'a> Play<'a> {
         if let Some((_, v)) = self.st.vars.iter().rev().find(|(k, _)| k == name) {
             return Some(Found::Value(v.clone()));
         }
+        if let Some(reason) = self.over.get(name) {
+            return Some(Found::Hidden(reason.clone()));
+        }
         let b = bound?;
         if let Some(value) = self.st.deferred.get(&b.ident) {
             return Some(Found::Value(value.clone()));
@@ -1343,6 +1395,7 @@ impl<'a> Play<'a> {
             for (name, was) in &lazy.reads {
                 let now = self.st.scopes.iter().rev().find_map(|s| s.get(name));
                 if self.st.hidden.contains_key(name)
+                    || self.over.contains_key(name)
                     || self.st.vars.iter().any(|(k, _)| k == name)
                     || self.st.item.as_ref().is_some_and(|(n, _)| n == name)
                     || now.is_some_and(|b| b.fact && b.ident != *was)
@@ -1381,6 +1434,9 @@ impl<'a> Play<'a> {
     /// What `name` means here, or `None` if nothing defines it. The caller
     /// puts the value of a variable in.
     pub(crate) fn var(&mut self, name: &str) -> Result<Option<Found>, Reason> {
+        if self.st.quiet {
+            self.protects.insert(name.to_owned());
+        }
         self.read_early(name);
         let found = self.lookup(name);
         if let Some(inputs) = self.project.sops.borrow().as_ref() {
@@ -1952,8 +2008,8 @@ impl<'a> Play<'a> {
         let outer = inh;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
-            inh.vars
-                .extend(own_vars(v, &inh.reads, self.project.is_here())?);
+            let vars = own_vars(v, &inh.reads, self.project.is_here())?;
+            inh.vars.extend(self.winning(node, vars));
         }
         if let Some(r) = node.get("register").and_then(Node::text) {
             not_read("register sets", r, &inh.reads)?;
@@ -1966,6 +2022,12 @@ impl<'a> Play<'a> {
         }
         self.st.conditional = !(self.st.tests.is_empty() && inh.when.is_empty()) || inh.conditional;
         self.keywords(node, &mut inh)?;
+        self.st.quiet = inh.hidden;
+        if inh.hidden && short == "set_fact" {
+            let mut names = Vec::new();
+            names_set(node, &mut names);
+            self.protects.extend(names);
+        }
         let check_lines = self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
             && let Some(mut tasks) =
@@ -2081,6 +2143,7 @@ impl<'a> Play<'a> {
                 each.map(|e| e.clause),
             );
             self.st.item = None;
+            self.st.quiet = false;
             return items;
         }
         if short == "find"
@@ -2140,6 +2203,7 @@ impl<'a> Play<'a> {
         // item stays bound for when and environment.
         let items = self.finish_steps(node, short, ops, &inh, title, &when, each, delegate);
         self.st.item = None;
+        self.st.quiet = false;
         items
     }
 
@@ -3315,7 +3379,8 @@ impl<'a> Play<'a> {
         let mut inner = inh.clone();
         if let Some(v) = node.get("vars") {
             let here = self.project.is_here();
-            inner.vars.extend(own_vars(v, &inner.reads, here)?);
+            let vars = own_vars(v, &inner.reads, here)?;
+            inner.vars.extend(self.winning(node, vars));
         }
         self.st.vars = inner.vars.clone();
         self.st.known.clone_from(&inner.known);
@@ -3617,6 +3682,8 @@ impl<'a> Play<'a> {
             values.extend(self.play_vars(vars));
         }
         self.st.hidden.extend(shared);
+        let inner = self.share_inner(node);
+        self.over.extend(inner);
         if node.get("environment").is_some() {
             self.note(
                 node.line,
@@ -4671,7 +4738,7 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
 }
 
 /// The conditions of a list, or the only one.
-fn condition_texts(a: &Arg, out: &mut Vec<String>) {
+pub(crate) fn condition_texts(a: &Arg, out: &mut Vec<String>) {
     match a {
         Arg::Scalar { raw, .. } => out.push(raw.clone()),
         Arg::List(items) => items.iter().for_each(|i| condition_texts(i, out)),

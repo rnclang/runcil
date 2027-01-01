@@ -1,0 +1,3 @@
+- include_vars: Debian.yml
+  when: ansible_os_family == "Debian"
+- shell: "echo system {{ v }} {{ item }} >> {{ out }}/log"

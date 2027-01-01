@@ -1,0 +1,1 @@
+- shell: "echo reads {{ v | default('none') }} {{ w | default('none') }} >> {{ out }}/log"

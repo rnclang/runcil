@@ -783,7 +783,9 @@ impl Play<'_> {
                     (Some(a), Some(b)) => crate::uses::joined(&a, b),
                     (Some(ty), None) => ty,
                     (None, Some(ty)) => ty.clone(),
+                    // A role before this place can say more than a test.
                     (None, None) => crate::uses::record(name, &self.uses)
+                        .or_else(|| self.left.get(name).cloned())
                         .unwrap_or_else(|| want.unwrap_or(&Ty::Str).clone()),
                 };
                 let default = match use_.defaults.as_slice() {
@@ -793,6 +795,12 @@ impl Play<'_> {
                     _ => None,
                 };
                 let nullable = use_.tested || (default.is_none() && !use_.defaults.is_empty());
+                // `forward args` would give the role null for its default.
+                if nullable && let Some(role) = self.computed_in.get(name) {
+                    return Err(format!(
+                        "{name} has a default in the role {role} that reads other variables, and this place asks whether it has a value: give {name} a value in the vars of the play"
+                    ));
+                }
                 let ty = match &default {
                     Some(d) if d.ty == Ty::Empty => Ty::strings(),
                     Some(d) => d.ty.clone(),
@@ -2743,6 +2751,7 @@ impl Play<'_> {
         if local.is_some_and(|render| render.locals.iter().any(|l| l == name)) {
             return None;
         }
+        self.asked.insert(name.to_owned());
         let Some(Found::Bound(b)) = self.lookup(name) else {
             return None;
         };

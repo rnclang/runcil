@@ -1,0 +1,8 @@
+# A parameter wins over the vars that an imported role gives to the play.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - imports-fixed
+    - {role: own, v: given}
+    - {role: own, v: parameter, vars: {v: vars}}
