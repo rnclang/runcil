@@ -80,6 +80,24 @@ inside() {
     if [ -n "$box" ]; then $docker exec "$box" "$@"; else sudo "$@"; fi
 }
 
+prepare_system() {
+    inside mkdir /runcil
+    case $1 in
+        rockylinux:8 | rockylinux:9)
+            # Use Rocky's own base URLs over HTTPS. The mirror service can
+            # fail even when the packages are available. Keep a copy so an
+            # upgrade of rocky-repos cannot switch the second run back.
+            inside sh -ec '
+                cp -r /etc/yum.repos.d /runcil/repos
+                sed -Ei -e "s/^(mirrorlist|metalink)=/#&/" \
+                    -e "s|^#baseurl=https?://dl[.]rockylinux[.]org/|baseurl=https://dl.rockylinux.org/|" \
+                    /runcil/repos/*.repo
+                echo "reposdir=/runcil/repos" >>/etc/dnf/dnf.conf
+            '
+            ;;
+    esac
+}
+
 # want TEXT ACTUAL EXPECTED
 want() {
     [ ! -e "$dir/failed" ] || exit 1
@@ -267,7 +285,7 @@ machine() {
     box=$prefix-machine-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
     programs=/runcil
     $docker run --detach --privileged --name "$box" "$image" sleep 3600 >/dev/null
-    inside mkdir /runcil
+    prepare_system "$image"
     $docker cp --quiet "$work/machine" "$box:/runcil/machine"
     case $image in
         debian* | ubuntu*) inside sh -c 'apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install iptables netbase tzdata' ;;
@@ -322,7 +340,7 @@ system() {
     machine "$image"
     box=$prefix-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
     $docker run --detach --name "$box" "$image" sleep 3600 >/dev/null
-    inside mkdir /runcil
+    prepare_system "$image"
     for name in package upgrade users service; do
         $docker cp --quiet "$work/$name" "$box:/runcil/$name"
     done
