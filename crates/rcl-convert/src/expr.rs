@@ -683,6 +683,12 @@ impl Play<'_> {
         if name == "ansible_check_mode" {
             return Ok(Typed::new("run.dryRun".to_owned(), Ty::Bool, level::ATOM));
         }
+        if matches!(name, "role_name" | "ansible_role_name")
+            && (self.role.is_some() || self.outer.sources.role.is_some())
+            && self.local_binding(name).is_none()
+        {
+            return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
+        }
         let found = self.var(name)?;
         if found.is_none() && name == "ansible_pkg_mgr" && self.project.in_inventory(name) {
             return Err("the inventory also defines ansible_pkg_mgr. Use an explicit variable for the intended package manager".into());
@@ -717,9 +723,6 @@ impl Play<'_> {
                 Found::Bound(b) => Ok(self.bound(&b)),
                 Found::Hidden(reason) => Err(reason),
             };
-        }
-        if let ("role_name" | "ansible_role_name", Some(_)) = (name, &self.role) {
-            return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
             // Another caller of the module can have a variable with the name.

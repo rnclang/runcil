@@ -7983,11 +7983,11 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "content: \"web acme.tools.web\"",
-            "# acme.tools.web\n",
+            "content: \"web web\"",
+            "# web\n",
             "a.yml:5: not converted: the variable role_name of Ansible is not converted",
         ],
-        lacks: &["param role", "\nno\n"],
+        lacks: &["param role", "\nno\n", "acme.tools.web"],
     },
     Row {
         name: "filters that write data and words of a shell",
@@ -20397,6 +20397,218 @@ fn a_call_takes_an_earlier_module_only_for_the_same_values() {
         assert_eq!(code, 0, "{name}: {log}");
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn each_declared_role_name_keeps_its_own_calls_and_values() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("declared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put("roles/x/meta/main.yml", "dependencies: [u]\n");
+    put("roles/x/tasks/main.yml", "- debug: {msg: owner}\n");
+    put(
+        "roles/u/tasks/main.yml",
+        "- debug: {msg: 'read {{ role_name }} {{ ansible_role_name }}'}\n",
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("u", dir.join("roles/link")).unwrap();
+    for (calls, expected) in [
+        ("x, ../roles/u", &["u", "../roles/u"][..]),
+        ("../roles/u, x", &["../roles/u", "u"]),
+        (
+            "u, ./u, u, {role: u}, roles/u, u/",
+            &["u", "./u", "roles/u", "u/"],
+        ),
+        ("../roles/u, ../roles/u", &["../roles/u"]),
+        #[cfg(unix)]
+        ("u, link, link", &["u", "link"]),
+    ] {
+        put(
+            "site.yml",
+            &format!("- hosts: localhost\n  gather_facts: false\n  roles: [{calls}]\n"),
+        );
+        let (code, log) = runcil(
+            &dir,
+            &["check", "--project-root", ".", "--os", "linux", "site.yml"],
+        );
+        assert_eq!(code, 0, "{calls}: {log}");
+        let (code, log) = runcil(
+            &dir,
+            &["convert", "--project-root", ".", "site.yml", "-o", "out"],
+        );
+        assert_eq!(code, 0, "{calls}: {log}");
+        let files = tree(&dir.join("out"));
+        let text = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".rcl"))
+            .map(|(_, bytes)| std::str::from_utf8(bytes).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for name in expected {
+            let message = format!("message \"read {name} {name}\"");
+            assert!(text.contains(&message), "{calls}: {text}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+        assert_eq!(code, 0, "{calls}: {log}");
+        fs::remove_dir_all(dir.join("out")).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_a_declared_collection_qualifies_the_role_name() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("qualify-{}", std::process::id()));
+    let project = dir.join("ansible_collections/fresh/site");
+    let _ = fs::remove_dir_all(&dir);
+    for role in ["web", "web/a", "author.nginx"] {
+        let tasks = project.join("roles").join(role).join("tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        fs::write(
+            tasks.join("main.yml"),
+            "- debug: {msg: 'read {{ role_name }} {{ ansible_role_name }}'}\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        project.join("galaxy.yml"),
+        "namespace: fresh\nname: site\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [web, web/a, author.nginx]\n",
+    )
+    .unwrap();
+    for (out, options, prefix) in [
+        ("named", &["--collection", "."][..], "fresh.site."),
+        ("plain", &[][..], ""),
+    ] {
+        let mut args = vec!["convert", "--project-root", "."];
+        args.extend_from_slice(options);
+        args.extend(["site.yml", "-o", out]);
+        let (code, log) = runcil(&project, &args);
+        assert_eq!(code, 0, "{out}: {log}");
+        let text = tree(&project.join(out))
+            .into_values()
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for role in ["web", "web/a", "author.nginx"] {
+            let prefix = if role.contains('.') { "" } else { prefix };
+            let expected = format!("message \"read {role} {prefix}{role}\"");
+            assert!(text.contains(&expected), "{out}: {expected}: {text}");
+        }
+        let (code, log) = runcil(&project.join(out), &["check", "--os", "linux", "site.rcl"]);
+        assert_eq!(code, 0, "{out}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_loop_variable_can_shadow_the_role_name_in_a_source_path() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-src-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/writer");
+    fs::create_dir_all(role.join("tasks")).unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [writer]\n",
+    )
+    .unwrap();
+    for word in ["x", "y", "writer"] {
+        let files = role.join("files").join(word);
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("static"), format!("data-{word}")).unwrap();
+    }
+    for (out, items, want) in [("fixed", "[x, y]", 0), ("computed", "\"{{ names }}\"", 1)] {
+        let task = r#"- copy:
+    src: "{{ role_name }}/static"
+    dest: "{{ out }}/{{ role_name }}"
+    mode: '0600'
+  loop: ITEMS
+  loop_control: {loop_var: role_name}
+"#;
+        fs::write(role.join("tasks/main.yml"), task.replace("ITEMS", items)).unwrap();
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", out]);
+        assert_eq!(status, want, "{log}");
+        let files = tree(&dir.join(out));
+        assert!(!files.values().any(|v| v == b"data-writer"), "{log}");
+        if want == 0 {
+            for word in ["data-x", "data-y"] {
+                assert!(
+                    files.values().any(|v| v == word.as_bytes()),
+                    "{word}: {log}"
+                );
+            }
+        } else {
+            assert!(log.contains("a local variable hides role_name"), "{log}");
+        }
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(status, if want == 0 { 0 } else { 3 }, "{log}");
+        let (status, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", &format!("{out}/site.rcl")],
+        );
+        assert_eq!(status, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_role_argument_cannot_replace_the_declared_role_name() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-magic-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/u");
+    fs::create_dir_all(role.join("tasks")).unwrap();
+    for name in ["u", "other"] {
+        fs::create_dir_all(role.join("files").join(name)).unwrap();
+        fs::write(role.join("files").join(name).join("f"), name).unwrap();
+    }
+    for (call, name, task) in [
+        (
+            "{role: u, vars: {role_name: other}}",
+            "role_name",
+            "copy: {src: '{{ role_name }}/f', dest: /srv/f}",
+        ),
+        (
+            "{role: u, role_name: other}",
+            "role_name",
+            "debug: {msg: '{{ role_name }}'}",
+        ),
+        (
+            "{role: u, vars: {ansible_role_name: other}}",
+            "ansible_role_name",
+            "debug: {msg: '{{ ansible_role_name }}'}",
+        ),
+    ] {
+        fs::write(
+            dir.join("site.yml"),
+            format!("- hosts: localhost\n  gather_facts: false\n  roles: [{call}]\n"),
+        )
+        .unwrap();
+        fs::write(role.join("tasks/main.yml"), format!("- {task}\n")).unwrap();
+        for (command, code) in [
+            (&["convert", "site.yml", "-o", "out"][..], 1),
+            (&["check", "--os", "linux", "site.yml"], 3),
+        ] {
+            let (got, log) = runcil(&dir, command);
+            assert_eq!(got, code, "{call}: {log}");
+            assert!(
+                log.contains(&format!("Ansible supplies {name}")),
+                "{call}: {log}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir.join("out"));
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

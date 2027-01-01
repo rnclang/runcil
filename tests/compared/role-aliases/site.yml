@@ -1,0 +1,4 @@
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  roles: [owner, writer, ./writer, roles/writer, writer/, {role: writer}]
