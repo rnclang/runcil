@@ -143,6 +143,55 @@ With four gaps this yields three committed and one stretch. With 20 it
 yields 14, four, one and one. Run `python3 -B tests/deployments/check.py
 --allocate 20` to see the allocation for a given count.
 
+### Reproduce the pinned upgrade
+
+For **p0445** the [capture command](../tests/deployments/capture_upgrade.py)
+runs the unchanged playbook from the manifest on a synthetic server. The
+Ansible target and the four Runcil targets start in separate Debian 12
+amd64 containers. Each uses the same local APT archive, with no network
+and no mounted host directory. The programs use `sudo` inside the container.
+The test packages have no scripts or executables.
+
+Before running the command, inspect the pinned playbook and prepare these
+inputs on a machine that can build Runcil programs for `linux/amd64`.
+
+- Copy `playbooks/upgrade.yml` from the revision of
+  `ReekenX/ansible-playbooks` listed in `projects.tsv`. No inventory or
+  configuration from the public repository is needed.
+- Have the image named by `IMAGE` in the capture command available in the
+  chosen Docker context. Use the specified digest of `python:3.13-slim-bookworm`.
+- Put the 22 Debian packages and nine Python wheels listed in
+  [files.sha256](../tests/deployments/upgrade/files.sha256) in one directory.
+  The Debian packages are the amd64 and all packages for Bookworm, including
+  `apt-utils`, `python3-apt` and `sudo`. The wheels install `ansible-core`
+  2.22.1 and its dependencies on CPython 3.13 for Linux amd64. Use the exact
+  filenames and digests, including the versions of the dependencies.
+- Use the CLI from the tree under review and its pinned kit and pack.
+  Choose a new output directory outside the repository.
+
+```sh
+python3 -B tests/deployments/capture_upgrade.py \
+    --context "$context" --cli "$cli" --playbook "$source/playbooks/upgrade.yml" \
+    --packages "$packages" --out "$results"
+```
+
+The controller checks the playbook blob and package digests, converts the
+playbook and builds the programs offline. The containers perform every
+package operation. One installed tool has an upgrade. It keeps its required
+dependency. An unused package and a residual kernel configuration need
+purging. The fresh APT index satisfies the age check. The upgrade itself
+requests an index update and ends before `autoclean`. A change to either
+conversion note requires review.
+
+Inspect `conversion.log`, the export, `ansible.log`, both pairs of logs
+under `merged/` and `objects/`, and the build identifiers in `run.json`.
+The state includes the installed package database, automatic package
+marks, index contents, release and configuration files, their owners and
+modes, and the reboot marker. Only two matching comparisons produce the
+candidate `p0445.json`. Keep it with the original logs for review. The
+command leaves the release report untouched. CI runs only the synthetic
+tests of the reader.
+
 ## Verification
 
 Stage all source, fixtures and observations before computing `--inputs`.
