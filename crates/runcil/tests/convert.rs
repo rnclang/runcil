@@ -11168,6 +11168,87 @@ fn a_secret_stands_only_where_a_run_protects_it() {
 }
 
 #[test]
+fn an_include_keeps_its_scope_under_every_builtin_name() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("include-scope-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("roles/demo/tasks")).unwrap();
+    fs::create_dir(dir.join("os")).unwrap();
+    for path in ["more.yml", "roles/demo/tasks/main.yml", "os/Debian.yml"] {
+        fs::write(
+            dir.join(path),
+            "- command: echo first\n- command: echo second\n",
+        )
+        .unwrap();
+    }
+
+    let check = |task: &str, reason: Option<&str>| {
+        let play = format!("- hosts: all\n  gather_facts: false\n  tasks:\n    - {task}\n");
+        fs::write(dir.join("site.yml"), &play).unwrap();
+        let _ = fs::remove_dir_all(dir.join("out"));
+        for (args, failure) in [
+            (["convert", "site.yml", "-o", "out"], 1),
+            (["check", "--os", "linux", "site.yml"], 3),
+        ] {
+            let (code, text) = runcil(&dir, &args);
+            assert_eq!(
+                code,
+                if reason.is_some() { failure } else { 0 },
+                "{args:?}\n{play}{text}"
+            );
+            if let Some(reason) = reason {
+                assert!(text.contains(reason), "{args:?}\n{play}{text}");
+            }
+        }
+        if reason.is_none() {
+            let (code, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "site.rcl"]);
+            assert_eq!(code, 0, "{play}{text}");
+        }
+    };
+
+    for prefix in ["", "ansible.builtin.", "ansible.legacy."] {
+        let file = "os/{{ ansible_os_family }}.yml";
+        check(&format!("{prefix}include_tasks: '{file}'"), None);
+        let site = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(site.contains("system.os.family == \"debian\""), "{site}");
+        for (module, arg) in [
+            ("include_tasks", "file: more.yml"),
+            ("import_tasks", "file: more.yml"),
+            ("include_role", "name: demo"),
+            ("import_role", "name: demo"),
+        ] {
+            let call = format!("{prefix}{module}: {{{arg}}}");
+            let dynamic = module.starts_with("include");
+            check(
+                &format!("{call}\n      tags: more"),
+                dynamic.then_some("Ansible gives these tags to the include"),
+            );
+            if dynamic {
+                check(
+                    &format!(
+                        "{prefix}{module}:\n        {arg}\n        apply: {{tags: more}}\n      tags: more"
+                    ),
+                    None,
+                );
+            }
+            // A single limit around the module would hold a slot across both tasks.
+            check(&format!("{call}\n      throttle: 1"), Some("throttle"));
+            check(
+                &format!("throttle: 1\n      block:\n        - {call}"),
+                Some("throttle"),
+            );
+        }
+    }
+    for prefix in ["other.tools.", "ansible.legacy.ansible.builtin."] {
+        check(
+            &format!("{prefix}include_tasks: more.yml"),
+            Some("not in the basic subset"),
+        );
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_import_keeps_numbered_play_names_distinct_in_either_order() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("import-numbered-{}", std::process::id()));

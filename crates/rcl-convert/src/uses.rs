@@ -369,7 +369,7 @@ fn keys(
 ) {
     for (k, v) in entries {
         let key = k.text().unwrap_or_default();
-        let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);
+        let short = crate::modules::builtin_name(key);
         if let ("assert", Some(args)) = (short, v.entries()) {
             for (k, v) in args {
                 if k.text() == Some("that") {

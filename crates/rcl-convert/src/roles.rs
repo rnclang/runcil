@@ -16,7 +16,7 @@ use crate::by_system;
 use crate::disk;
 use crate::flush::{DEFER, Flushing, Waiting};
 use crate::listeners::{Call, Listener, drained, lost, portable};
-use crate::modules::GENERAL;
+use crate::modules::{GENERAL, builtin_name};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, param_ident};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
@@ -3227,8 +3227,10 @@ impl Play<'_> {
                 {
                     name = v.text()
                 }
-                Some("import_tasks" | "ansible.builtin.import_tasks")
-                    if file.is_none() && Arg::of(v).literal_text().is_some() =>
+                Some(key)
+                    if builtin_name(key) == "import_tasks"
+                        && file.is_none()
+                        && Arg::of(v).literal_text().is_some() =>
                 {
                     file = v.text()
                 }
@@ -3308,8 +3310,9 @@ impl Play<'_> {
     /// file with nothing else.
     pub(crate) fn only_asserts(&self, node: &Node) -> bool {
         let module = |node: &Node, name: &str| {
-            let full = format!("ansible.builtin.{name}");
-            node.get(name).or(node.get(&full)).cloned()
+            node.entries()?
+                .iter()
+                .find_map(|(k, v)| (builtin_name(k.text()?) == name).then(|| v.clone()))
         };
         if module(node, "assert").is_some() {
             return true;
@@ -4595,8 +4598,7 @@ pub(crate) fn includes(node: &Node) -> Vec<String> {
         todo.extend(n.items().unwrap_or_default());
         for (k, v) in n.entries().unwrap_or_default() {
             let key = k.text().unwrap_or_default();
-            let key = key.strip_prefix("ansible.builtin.").unwrap_or(key);
-            if matches!(key, "include_tasks" | "import_tasks") {
+            if matches!(builtin_name(key), "include_tasks" | "import_tasks") {
                 let file = v.text().or_else(|| v.get("file").and_then(Node::text));
                 out.extend(file.map(str::to_owned));
             }
@@ -4688,7 +4690,7 @@ fn roles_in(node: &Node, modules: &[&str]) -> Vec<RoleCall> {
         todo.extend(n.items().unwrap_or_default());
         for (k, v) in n.entries().unwrap_or_default() {
             let key = k.text().unwrap_or_default();
-            if modules.contains(&key.strip_prefix("ansible.builtin.").unwrap_or(key)) {
+            if modules.contains(&builtin_name(key)) {
                 let name = v.get("name").or(v.get("role")).and_then(Node::text);
                 if let Some(name) = name {
                     let selector = v

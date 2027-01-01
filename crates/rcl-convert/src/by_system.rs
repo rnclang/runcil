@@ -867,7 +867,7 @@ pub(crate) fn rename_include(node: &mut Node, lines: &mut Vec<usize>) {
 fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     let (key, value) = node.entries()?.iter().find(|(k, _)| {
         let key = k.text().unwrap_or_default();
-        key.strip_prefix("ansible.builtin.").unwrap_or(key) == "include_tasks"
+        crate::modules::builtin_name(key) == "include_tasks"
     })?;
     let name = value.get("file").unwrap_or(value);
     let file = Arg::of(name);
