@@ -276,6 +276,8 @@ pub struct State {
     pub(crate) mixed: HashSet<String>,
     /// The handlers that were notified and did not run yet.
     pub(crate) notified: Vec<Waiting>,
+    /// What a later static role can change about a pending notification.
+    pub(crate) role_handlers: crate::listeners::RoleHandlers,
     /// Literal handlers available to the next static role only.
     pub(crate) previous: Rc<[Known]>,
     /// The modules with `flush_handlers` before which handlers wait.
