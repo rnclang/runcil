@@ -16129,6 +16129,106 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn replace_uses_one_checked_module_for_all_matches() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - ansible.builtin.replace:
+        path: /etc/tool.conf
+        regexp: '^(option=)old($|[ \t]+#)'
+        replace: '\g<1>new$\2'
+      register: edit
+    - replace:
+        name: /etc/another
+        regexp: '^remove.*\n'
+      when: edit.changed
+    - replace: {dest: /etc/third, regexp: '(?m)^label:\s+old$', replace: 'updated'}
+    - replace: {destfile: /etc/fourth, regexp: '\\s', replace: '\\'}
+"#;
+    let (dir, status, scenario, report) = convert_text("replace-all", play);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(
+        scenario
+            .matches("import \"./generated/replace.rcl\"")
+            .count(),
+        1
+    );
+    assert_eq!(
+        scenario.matches("sudo.replaceText ").count(),
+        4,
+        "{scenario}"
+    );
+    for text in [
+        r"(?m)^(option=)old($|[ \t]+#)",
+        r"$1new$$$2",
+        r"(?m)^remove.*\n",
+        r#"replacement: """#,
+        "edit.changed",
+        r"(?m)\\s",
+    ] {
+        assert!(scenario.contains(text), "{text}\n{scenario}");
+    }
+    for args in [
+        &["check", "--os", "linux", "out/a.rcl"][..],
+        &["fmt", "--check", "out/a.rcl", "out/generated/replace.rcl"],
+    ] {
+        let (code, log) = runcil(&dir, args);
+        assert_eq!(code, 0, "{log}\n{scenario}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replace_stops_before_an_unfaithful_substitution() {
+    for (i, body) in [
+        r"regexp: 'a', before: end",
+        r"regexp: 'a', after: start",
+        r"regexp: 'a', backup: true",
+        r"regexp: 'a', validate: 'check %s'",
+        r"regexp: 'a', encoding: latin-1",
+        r"regexp: 'a', mode: '0640'",
+        r"regexp: 'a', owner: root",
+        r"regexp: 'a', unsafe_writes: true",
+        r"regexp: 'a', dest: /etc/also",
+        r"regexp: 'a', replace: '\1'",
+        r"regexp: '(a)', replace: '\g<word>'",
+        r"regexp: 'a', replace: '{{ substitution }}'",
+        r"regexp: '{{ pattern }}'",
+        r"regexp: '(?i)abc'",
+        r"regexp: 'a(?!b)'",
+        r"regexp: '(a)\1'",
+        r"regexp: 'a*'",
+        r"regexp: '(^|b)'",
+        r"regexp: '\bX'",
+        r"regexp: '\w+'",
+        r"regexp: '\d+'",
+        r"regexp: '\x{41}'",
+        r"regexp: '[\S]'",
+        r"replace: 'x'",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - replace: {{path: /etc/tool, {body}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("replace-stop-{i}"), &play);
+        assert_eq!(status, 1, "{body}\n{report}\n{scenario}");
+        assert!(report.contains("not converted:"), "{body}\n{report}");
+        assert!(
+            scenario
+                .lines()
+                .any(|line| line.starts_with("fail ") && line.contains("Not converted:")),
+            "{body}\n{scenario}"
+        );
+        assert!(!scenario.contains("replaceText"), "{body}\n{scenario}");
+        assert!(!dir.join("out/generated/replace.rcl").exists(), "{body}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn architecture_lookup_keeps_the_fallback_and_exact_spelling() {
     for (i, fact) in [
         "ansible_architecture",

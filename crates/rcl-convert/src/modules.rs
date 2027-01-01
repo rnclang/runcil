@@ -120,6 +120,7 @@ const MODULES: &[&str] = &[
     "file",
     "lineinfile",
     "blockinfile",
+    "replace",
     "command",
     "shell",
     "user",
@@ -245,6 +246,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "file" => file(p, args, line)?,
         "lineinfile" => lineinfile(p, args, line)?,
         "blockinfile" => blockinfile(p, args, line)?,
+        "replace" => replace_text(p, args, line)?,
         "command" => command(p, args, line, false)?,
         "shell" => command(p, args, line, true)?,
         "user" => user(p, args, line)?,
@@ -2138,6 +2140,91 @@ pub(crate) fn check_lines(
     };
     p.note(line, "check_mode of lineinfile reports whether any lines would be removed. It reads a regular UTF-8 file and never edits it. A missing file reports no change".into());
     Ok(vec![probe, inspect])
+}
+
+/// Convert a whole-file substitution. The helper owns the read, preview
+/// and write so a condition, notification or retry covers them together.
+fn replace_text(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
+    let regexp = args.get(&["regexp"]).ok_or("replace needs regexp")?;
+    let (pattern, groups) = substitution_pattern(
+        regexp
+            .literal_text()
+            .ok_or("a computed regexp of replace is not converted")?,
+    )?;
+    let replacement = match args.get(&["replace"]) {
+        Some(value) => crate::expr::replacement(
+            value
+                .literal_text()
+                .ok_or("a computed replacement of replace is not converted")?,
+            groups,
+        )?,
+        None => String::new(),
+    };
+    args.finish()?;
+    let name = p.generated("replace.rcl", "replaceText", include_bytes!("replace.rcl"))?;
+    let mut step = Step::new(&name, Some(path));
+    step.prop("pattern", source::string(&pattern));
+    step.prop("replacement", source::string(&replacement));
+    Ok(vec![Op::host(step)])
+}
+
+/// Python uses Unicode character classes and multiline anchors here.
+/// Validate the source before expanding any escape. In particular a range
+/// cannot end in a class and an escaped backslash quotes no letter.
+fn substitution_pattern(source: &str) -> Result<(String, usize), Reason> {
+    // All the characters for which Python str.isspace() is true.
+    const SPACE: &str = r"\x09-\x0d\x1c-\x20\x85\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}";
+    let source = source.strip_prefix("(?m)").unwrap_or(source);
+    checked_pattern(source)?;
+    let mut pattern = String::from("(?m)");
+    let mut class = false;
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            match c {
+                '[' => class = true,
+                ']' => class = false,
+                _ => {}
+            }
+            pattern.push(c);
+            continue;
+        }
+        let escape = chars
+            .next()
+            .ok_or("an incomplete escape in regexp of replace")?;
+        match escape {
+            's' if class => pattern.push_str(SPACE),
+            's' | 'S' if !class => {
+                pattern.push('[');
+                if escape == 'S' {
+                    pattern.push('^');
+                }
+                pattern.push_str(SPACE);
+                pattern.push(']');
+            }
+            'w' | 'W' | 'b' | 'B' | 'd' | 'D' | 'S' => {
+                return Err(format!(
+                    "the Unicode escape \\{escape} in this regexp of replace is not converted"
+                ));
+            }
+            'x' if chars.peek() == Some(&'{') => {
+                return Err(
+                    "Python does not accept a braced hexadecimal escape in regexp of replace"
+                        .into(),
+                );
+            }
+            _ => {
+                pattern.push('\\');
+                pattern.push(escape);
+            }
+        }
+    }
+    let checked = checked_pattern(&pattern)?;
+    if found(&pattern, "") {
+        return Err("a regexp of replace that can match empty text is not converted".into());
+    }
+    Ok(checked)
 }
 
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {

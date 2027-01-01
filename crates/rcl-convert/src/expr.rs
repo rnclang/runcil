@@ -4491,7 +4491,7 @@ pub(crate) fn checked_pattern(s: &str) -> Result<(String, usize), Reason> {
 }
 
 /// The replacement of `re.sub` in the form of `regex.replace`.
-fn replacement(s: &str, groups: usize) -> Result<String, Reason> {
+pub(crate) fn replacement(s: &str, groups: usize) -> Result<String, Reason> {
     let mut out = String::new();
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
