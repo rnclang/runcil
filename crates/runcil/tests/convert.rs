@@ -2811,15 +2811,39 @@ other: "{{ {} | combine({true: 'a'}) }}"
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "a.yml:3: note: a task with no_log reads or sets p, and here it is an argument of r",
-            "a.yml:7: note: a task with no_log reads or sets z, and here it is an argument of s",
+            "a.yml:3: note: a task with no_log reads or sets these arguments of r: p.",
+            "a.yml:7: note: a task with no_log reads or sets these arguments of s: z.",
+            "Adding sensitive: true hides all arguments and the result of this call",
         ],
         lacks: &[
             "a.yml:9: note: a task with no_log",
             "a.yml:11: note: a task with no_log",
-            "sets q",
+            "arguments of r: q",
             "not converted",
         ],
+    },
+    Row {
+        name: "a protected call keeps a protected use and reports a public use of the same result",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  roles: [writer]\n  tasks:\n    - copy: {dest: /srv/b, content: '{{ greeting }}'}\n    - debug: {msg: '{{ greeting }}'}\n    - command: 'echo {{ greeting }}'\n",
+            ),
+            (
+                "roles/writer/tasks/main.yml",
+                "- copy: {dest: /srv/a, content: '{{ first }}'}\n  no_log: true\n- set_fact: {greeting: hello}\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 1,
+        has: &[
+            "site.yml:2: note: a task with no_log reads or sets these arguments of writer: first.",
+            "writer as writer_result:",
+            "content: writer_result.output.greeting",
+            "site.yml:5: not converted: a secret in a message",
+            "site.yml:6: not converted: a secret in a command",
+        ],
+        lacks: &["site.yml:4: not converted", "expose("],
     },
     Row {
         name: "a default of a role and a later test of the variable",

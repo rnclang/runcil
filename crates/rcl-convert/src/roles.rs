@@ -4444,7 +4444,7 @@ impl Play<'_> {
         let mut given = Vec::new();
         let mut using = Vec::new();
         // The parameters that `forward` can take from this file.
-        let mut same = Vec::new();
+        let mut forward = embed;
         let mut rest = Vec::new();
         for take in module.takes.iter().filter(|_| !embed) {
             match take.give {
@@ -4561,7 +4561,7 @@ impl Play<'_> {
                                         || o.default.is_none())
                             });
                             if fits {
-                                same.push(take);
+                                forward = true;
                             } else if let Some(o) = own
                                 && module.role
                                 && !local
@@ -4583,7 +4583,6 @@ impl Play<'_> {
                 }
             }
         }
-        let mut forward = embed || !same.is_empty();
         let mut kept = Vec::new();
         let mut left = Vec::new();
         for take in rest {
@@ -4668,10 +4667,11 @@ impl Play<'_> {
         }
         self.settle_defaults(module);
         let runs = Self::always_runs(inh, when, each.is_some());
+        let hidden = self.protect_call(module, inh, line);
         self.keeps(module, runs);
         let mut step = Step::new(&alias, None);
         if runs {
-            self.receives(module, &mut step);
+            self.receives(module, &mut step, hidden);
         }
         step.session = self.seat(inh, line)?;
         self.ask_for(module, inh);
@@ -4738,7 +4738,6 @@ impl Play<'_> {
             }
         }
         step.left = left;
-        self.note_protected(module, &given, &same, inh, line);
         if forward {
             step.props.push(Prop {
                 key: if module.role {
@@ -4764,7 +4763,7 @@ impl Play<'_> {
                 value: Value::Block(using),
             });
         }
-        if inh.hidden {
+        if hidden {
             step.prop("sensitive", "true");
         }
         Ok(step)

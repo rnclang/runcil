@@ -135,37 +135,46 @@ impl Play<'_> {
         }
     }
 
-    /// Notes the arguments of a call that a task with `no_log` protects: the
-    /// events of a run show those of a module.
-    pub(super) fn note_protected(
-        &mut self,
-        module: &Module,
-        given: &[(String, String)],
-        same: &[&Take],
-        inh: &Inherit,
-        line: usize,
-    ) {
-        let here = |name: &String| {
-            let read = self.reached(vec![name.clone()]);
-            read.iter().any(|name| self.protects.contains(name))
+    /// The call has its own events. A protected task inside the module cannot
+    /// hide arguments there. Check forwarded parameters and defaults too.
+    pub(super) fn protect_call(&mut self, module: &Module, inh: &Inherit, line: usize) -> bool {
+        // A task can give a parameter a literal or bind it to a variable
+        // with a different name. Only the inputs of that local binding
+        // belong to the enclosing scope.
+        let inputs_of = |names| {
+            let mut read = self.reached(names);
+            read.retain(|name| {
+                !self.st.vars.iter().any(|(local, _)| local == name)
+                    || !matches!(self.lookup(name), Some(Found::Value(_)))
+            });
+            read
         };
-        let named = |take: &&Take| {
-            given.iter().any(|(ident, _)| *ident == take.ident)
-                || same.iter().any(|other| other.ident == take.ident)
+        let protected = |take: &&Take| {
+            take.give != Give::Secret
+                && (module.protects.contains(&take.name)
+                    || !self.protects.is_empty()
+                        && inputs_of(vec![take.name.clone()])
+                            .iter()
+                            .any(|name| self.protects.contains(name)))
         };
-        let takes = module.takes.iter().filter(named);
-        let shown = takes.filter(|take| module.protects.contains(&take.name) || here(&take.name));
-        let mut names: Vec<&str> = shown.map(|take| take.name.as_str()).collect();
-        names.dedup();
-        if !names.is_empty() && !inh.hidden {
-            let text = format!(
-                "a task with no_log reads or sets {}, and here it is an argument of {}: a run with --events json shows the arguments of a module. A secret of the module hides it",
-                names.join(", "),
-                module.name
-            );
-            self.note(line, text);
+        let mut names: Vec<_> = module
+            .takes
+            .iter()
+            .filter(protected)
+            .map(|t| t.name.as_str())
+            .collect();
+        let inputs = inputs_of(module.protects.iter().cloned().collect());
+        self.protects.extend(inputs);
+        if inh.hidden || names.is_empty() {
+            return inh.hidden;
         }
-        self.protects.extend(module.protects.iter().cloned());
+        names.dedup();
+        self.note(line, format!(
+            "a task with no_log reads or sets these arguments of {}: {}. Adding sensitive: true hides all arguments and the result of this call",
+            module.name,
+            names.join(", ")
+        ));
+        true
     }
 
     /// An error if `module`, which was converted for this call, reads a

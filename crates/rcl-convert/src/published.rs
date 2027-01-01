@@ -223,14 +223,17 @@ impl Play<'_> {
 
     /// Binds the outputs of `module` to the names that they have in Ansible.
     /// They win over other variables, as every value that a task sets.
-    pub(crate) fn receives(&mut self, module: &Module, step: &mut Step) {
+    pub(crate) fn receives(&mut self, module: &Module, step: &mut Step, hidden: bool) {
         if module.outputs.is_empty() {
             return;
         }
         let result = self.free_ident(&format!("{}_result", ident(&module.name)));
         for output in &module.outputs {
             let code = format!("{result}.output.{}", output.field);
+            // A sensitive invocation protects every output. Let the usual
+            // checks reject a public use where it actually occurs.
             let value = Typed {
+                secret: hidden,
                 given: output.given.clone(),
                 ..Typed::new(code.clone(), output.ty.clone(), level::ATOM)
             };

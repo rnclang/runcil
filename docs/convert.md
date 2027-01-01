@@ -103,7 +103,7 @@ Nothing of the result stays then, so the command can run again.
 | `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `check_mode: true` of `lineinfile` | For `state: absent`, `fs.stat` and a sensitive `fs.read` check whether at least one line matches. They never remove lines or create a missing file. The predicted change can notify a handler on every run, in preview too. Use one literal `line`, `search_string` or simple `regexp` without escapes or mode flags. Regex matches include the normalized line ending when present. A missing file reports unchanged. An existing target must be a regular UTF-8 file. Additional policies and fields such as `found` need manual work. The registered flags are available in the same scope |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
-| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it. A variable that such a task reads is an ordinary argument of a module around it, and a run with `--events json` shows it: a note names these arguments |
+| `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it. See [Secrets](#secrets) for the effect on a call around the task. |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible. If a role in the block fails after one of its tasks has notified a handler of the role, this handler does not run, and Ansible runs it at the end of the play. The same holds for a task before `flush_handlers` in the block. A note says so where it can happen, and the run lists such a handler as pending |
@@ -510,6 +510,20 @@ and the password of a request. A task with a secret in any other option is
 reported, because a run shows the option. That holds for the `line` of
 `lineinfile` and the `block` of `blockinfile`: write such a file as a whole,
 with `copy` or `template`.
+
+If a task with `no_log` reads or sets a value passed as an ordinary
+argument, the converter marks the enclosing module call `sensitive: true`.
+This holds for forwarded arguments and for a value that the caller passes
+under another name. A note names the affected arguments. It explains that
+the call hides **all** its arguments and its result, including in
+`--events json`. A secret bound with `using` already has its own protection.
+
+A later step can still use the result in a protected place such as the
+content of a file. The converter reports a public use, such as a message
+or a command line, at that step. To publish an unrelated result, move the
+protected task into a separate module. Keep actual secrets out of the
+source files. Visibility during a run does not encrypt the input or the
+generated source.
 
 #### SOPS files
 
