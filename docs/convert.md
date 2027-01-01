@@ -788,10 +788,12 @@ export that role, the converter processes the role on its own.
 `roles:`, `import_role` and `include_role` with a literal name become an
 invocation. The role is searched in `roles/` next to the playbook and next to
 the playbook itself. A role in the `dependencies` of another one is searched
-next to this one in between. Where `include_role` and `import_role` of a role
-find nothing in these places, Ansible reports an error, and the converter still
-looks next to the calling role. As in Ansible, a
-directory `roles/` inside a role is not searched. A role that is not there,
+next to this one in between. In a playbook, `include_role` and `import_role`
+do not add the calling role's parent directory to the search. If
+`more/wrapper` calls `leaf` and the only copy is `more/leaf`, give
+`--role-dir more`. Without it the call is reported. A dependency on `leaf`
+in `more/wrapper/meta/main.yml` can still find `more/leaf`.
+A directory `roles/` inside a role is not searched. A role that is not there,
 such as one of Ansible Galaxy, is reported.
 
 If the project keeps its playbooks in a subdirectory, specify the root.
@@ -819,9 +821,9 @@ runcil convert --project-root . --role-dir services --role-dir shared playbooks/
 
 These commands look for `web` in `playbooks/roles/web`, then `services/web`,
 then `shared/web`, and finally in `playbooks/web`. A dependency of a role is
-searched beside this role before the last place, and a role of `include_role`
-or `import_role` after it. Dependencies and nested calls keep the search of the
-playbook. The first matching directory wins, even if the role has an error.
+searched beside this role before the last place. Dependencies and nested
+calls keep the search of the playbook. The first matching directory wins,
+even if the role has an error.
 To include the project's top-level `roles/`, give `--role-dir roles` at
 the desired position. The exported files need no search option.
 

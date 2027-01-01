@@ -19105,6 +19105,69 @@ fn roles_with_one_name_keep_their_files_apart() {
 }
 
 #[test]
+fn a_playbook_must_name_a_sibling_role_directory_for_calls_but_not_dependencies() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-sibling-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let put = |name: &str, data: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    };
+    put(
+        "site.yml",
+        "- hosts: all\n  gather_facts: false\n  roles: [more/wrapper]\n",
+    );
+    put("more/leaf/tasks/main.yml", "- debug: {msg: sibling-only}\n");
+    fs::create_dir(dir.join("other")).unwrap();
+    let verify = |directories: &[&str], accepted: bool| {
+        let _ = fs::remove_dir_all(dir.join("out"));
+        for (mut args, failure) in [
+            (vec!["convert", "site.yml", "-o", "out"], 1),
+            (vec!["check", "--os", "linux", "site.yml"], 3),
+        ] {
+            for name in directories {
+                args.extend(["--role-dir", *name]);
+            }
+            let (code, report) = runcil(&dir, &args);
+            assert_eq!(
+                code,
+                if accepted { 0 } else { failure },
+                "{args:?}: {report}"
+            );
+            if !accepted {
+                assert!(
+                    report.contains("leaf") && report.contains("--role-dir"),
+                    "{report}"
+                );
+            }
+        }
+        let exported = dir.join("out");
+        let selected = exported.is_dir()
+            && tree(&exported)
+                .values()
+                .any(|b| String::from_utf8_lossy(b).contains("sibling-only"));
+        assert_eq!(selected, accepted, "{directories:?}");
+    };
+    for action in ["include_role", "import_role"] {
+        for prefix in ["", "ansible.builtin.", "ansible.legacy."] {
+            put(
+                "more/wrapper/tasks/main.yml",
+                &format!("- {prefix}{action}: {{name: leaf}}\n"),
+            );
+            verify(&[], false);
+            verify(&["other"], false);
+            verify(&["other", "more"], true);
+        }
+    }
+    put("more/wrapper/tasks/main.yml", "- debug: {msg: wrapper}\n");
+    put("more/wrapper/meta/main.yml", "dependencies: [leaf]\n");
+    verify(&[], true);
+    verify(&["other"], true);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_role_does_not_find_a_role_inside_itself() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("inner-role-{}", std::process::id()));

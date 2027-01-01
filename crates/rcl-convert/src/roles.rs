@@ -1287,9 +1287,9 @@ pub(crate) fn key(path: &Path) -> PathBuf {
 /// the caller and around it, and `book` is that of the playbook. Ansible goes
 /// through `roles` of the playbook, the configured directories, for a role
 /// that another one needs (`needed`) the directory around the caller, and then
-/// the directory of the playbook. Where Ansible finds nothing, the directory
-/// around the caller and `roles` of the project follow. `place` says in the
-/// error where the role should be.
+/// the directory of the playbook. A sibling of the caller is a place for a
+/// dependency, not an implicit search path for a task in the playbook.
+/// `roles` of the project can follow. `place` describes a missing role.
 pub(crate) fn find_role(
     name: &str,
     dirs: &[PathBuf],
@@ -1319,14 +1319,10 @@ pub(crate) fn find_role(
         // A role on its own stands in the directory for roles.
         None => around.clone().next(),
     };
-    let (before, after) = match needed {
-        true => (Some(around), None),
-        false => (None, Some(around)),
-    };
+    let beside = (needed || book.is_none()).then_some(around);
     let searched = (first.into_iter().chain(configured))
-        .chain(before.into_iter().flatten())
+        .chain(beside.into_iter().flatten())
         .chain(book.map(Path::to_owned))
-        .chain(after.into_iter().flatten())
         .chain(disk::project_roles().filter(|_| plain && !explicit));
     let found = searched
         .filter_map(|dir| match (explicit, plain) {
@@ -1339,8 +1335,8 @@ pub(crate) fn find_role(
         .transpose()
         .map_err(|error| format!("the role {name}: {error}"))?;
     let found = found.ok_or_else(|| match explicit {
-        true => format!("the role {name} is missing from the role search directories"),
-        false => format!("the role {name} is not {place}: put it there and convert again"),
+        true => format!("the role {name} is missing from the role search directories: add its directory with --role-dir"),
+        false => format!("the role {name} is not {place}"),
     })?;
     // Ansible runs it as a role without a collection, which finds other roles
     // and has another name.
@@ -3078,12 +3074,14 @@ impl Play<'_> {
     /// The directory of the role `name`, on which the caller depends if it is
     /// `needed`.
     fn role_dir(&mut self, name: &str, needed: bool) -> Result<PathBuf, Reason> {
-        let place = if self.tasks_dir.is_some() {
-            "next to this role"
-        } else {
-            "in roles/ next to the playbook"
-        };
         let book = self.outer.sources.book.as_deref();
+        let place = if self.tasks_dir.is_none() {
+            "in roles/ next to the playbook: put it there and convert again"
+        } else if book.is_some() && !needed {
+            "in the playbook's search path: add its directory with --role-dir"
+        } else {
+            "next to this role: put it there and convert again"
+        };
         let found = find_role(name, &self.role_dirs, book, needed, place);
         self.finds_role(Find {
             name: name.to_owned(),
