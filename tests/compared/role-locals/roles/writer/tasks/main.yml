@@ -1,0 +1,10 @@
+- shell: 'echo "{{ role_name }}|{{ ansible_role_name }}" >> "{{ out }}/calls"'
+  loop: [a, b]
+  loop_control: {loop_var: role_name}
+- shell: 'echo "{{ role_name }}|{{ ansible_role_name }}" >> "{{ out }}/calls"'
+  loop: [c, d]
+  loop_control: {loop_var: ansible_role_name}
+- template:
+    src: names.j2
+    dest: "{{ out }}/names"
+    mode: '0644'

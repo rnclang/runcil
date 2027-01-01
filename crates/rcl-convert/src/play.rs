@@ -1282,23 +1282,25 @@ impl<'a> Play<'a> {
         result
     }
 
-    /// What `name` means here, in the order of precedence of Ansible: the
-    /// loop variable, what `register` and `set_fact` gave, the `vars` of the
-    /// task and its blocks, and the variables of the play.
-    pub(crate) fn lookup(&self, name: &str) -> Option<Found> {
-        if let Some(b) = self
-            .st
+    /// Template locals and the task loop variable can shadow a role name.
+    pub(crate) fn local_binding(&self, name: &str) -> Option<&Binding> {
+        self.st
             .scopes
             .iter()
             .rev()
             .take(self.st.local_depth)
             .find_map(|s| s.get(name))
-        {
-            return Some(Found::Bound(b.clone()));
-        }
-        if let Some((n, b)) = &self.st.item
-            && n == name
-        {
+            .or_else(|| {
+                let (item, binding) = self.st.item.as_ref()?;
+                (item == name).then_some(binding)
+            })
+    }
+
+    /// What `name` means here, in the order of precedence of Ansible: the
+    /// locals, what `register` and `set_fact` gave, the `vars` of the task
+    /// and its blocks, and the variables of the play.
+    pub(crate) fn lookup(&self, name: &str) -> Option<Found> {
+        if let Some(b) = self.local_binding(name) {
             return Some(Found::Bound(b.clone()));
         }
         if let Some(reason) = self.st.hidden.get(name) {

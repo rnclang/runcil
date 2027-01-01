@@ -19396,6 +19396,57 @@ fn only_a_declared_collection_qualifies_the_role_name() {
 }
 
 #[test]
+fn a_loop_variable_can_shadow_the_role_name_in_a_source_path() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-src-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let role = dir.join("roles/writer");
+    fs::create_dir_all(role.join("tasks")).unwrap();
+    fs::write(
+        dir.join("site.yml"),
+        "- hosts: localhost\n  gather_facts: false\n  roles: [writer]\n",
+    )
+    .unwrap();
+    for word in ["x", "y", "writer"] {
+        let files = role.join("files").join(word);
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("static"), format!("data-{word}")).unwrap();
+    }
+    for (out, items, want) in [("fixed", "[x, y]", 0), ("computed", "\"{{ names }}\"", 1)] {
+        let task = r#"- copy:
+    src: "{{ role_name }}/static"
+    dest: "{{ out }}/{{ role_name }}"
+    mode: '0600'
+  loop: ITEMS
+  loop_control: {loop_var: role_name}
+"#;
+        fs::write(role.join("tasks/main.yml"), task.replace("ITEMS", items)).unwrap();
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", out]);
+        assert_eq!(status, want, "{log}");
+        let files = tree(&dir.join(out));
+        assert!(!files.values().any(|v| v == b"data-writer"), "{log}");
+        if want == 0 {
+            for word in ["data-x", "data-y"] {
+                assert!(
+                    files.values().any(|v| v == word.as_bytes()),
+                    "{word}: {log}"
+                );
+            }
+        } else {
+            assert!(log.contains("a local variable hides role_name"), "{log}");
+        }
+        let (status, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(status, if want == 0 { 0 } else { 3 }, "{log}");
+        let (status, log) = runcil(
+            &dir,
+            &["check", "--os", "linux", &format!("{out}/site.rcl")],
+        );
+        assert_eq!(status, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_role_argument_cannot_replace_the_declared_role_name() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-magic-{}", std::process::id()));

@@ -1,0 +1,8 @@
+{{ role_name }}|{{ ansible_role_name }}
+{% for role_name in ['admin', 'ops'] %}
+{{ role_name }}|{{ ansible_role_name }}
+{% endfor %}
+{% for ansible_role_name in ['web', 'db'] %}
+{{ role_name }}|{{ ansible_role_name }}
+{% endfor %}
+{{ role_name }}|{{ ansible_role_name }}

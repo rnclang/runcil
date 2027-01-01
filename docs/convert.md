@@ -1037,9 +1037,11 @@ such as `../roles/web` keeps that spelling. Only an explicit `--collection`
 adds a collection prefix to `ansible_role_name`. Neither `galaxy.yml` nor
 an `ansible_collections/` directory alone adds one. A directory such as
 `author.nginx` is an ordinary role even in a declared collection. It keeps
-that name for both variables. The converter reports a role
-argument that tries to replace either name. Use another variable for an
-input. This rule does not allow paths in [sources with a computed name](#sources-with-a-computed-name).
+that name for both variables. A task loop variable or a template local can
+shadow either name within its own scope. The name of the role is visible
+again outside that scope. The converter reports a role argument that tries
+to replace either name. Use another variable for an input. These rules do
+not allow paths in [sources with a computed name](#sources-with-a-computed-name).
 
 A literal `tasks_from` on `import_role` or `include_role` selects a file under
 the role's `tasks/` directory. For example, `tasks_from: setup/network` tries

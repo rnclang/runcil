@@ -677,6 +677,7 @@ impl Play<'_> {
         }
         if matches!(name, "role_name" | "ansible_role_name")
             && (self.role.is_some() || self.outer.sources.role.is_some())
+            && self.local_binding(name).is_none()
         {
             return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }

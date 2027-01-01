@@ -216,6 +216,9 @@ fn resolve(
             Ok(file)
         }
         "role_name" => {
+            if p.local_binding("role_name").is_some() {
+                return Err("a local variable hides role_name in this source path".into());
+            }
             let (role, dir) = scope
                 .role
                 .as_ref()
