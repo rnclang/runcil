@@ -1,0 +1,12 @@
+import "./out/site.rcl"
+
+param recorder: string
+
+group "Send":
+    each: device in ["one", "two", "three"]
+    concurrency: 3
+
+    steps:
+        site:
+            recorder: recorder
+            unit: device

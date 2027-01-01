@@ -1,0 +1,8 @@
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: Send both files
+      ansible.builtin.command:
+        argv: ["python3", "{{ recorder }}", "{{ unit }}", "{{ item }}"]
+      loop: ["a", "b"]
+      throttle: 1
