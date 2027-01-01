@@ -368,11 +368,7 @@ directory, so it has none.
 On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
 Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
 fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
-directory that BusyBox creates has the mode `2755`, so a new file in it gets the
-group of the directory. `useradd` gives `755`. A system account without `group`
-gets the group `nogroup` from BusyBox, and one of its own from `useradd`. The
-report has a note about this, because it does not know the system. If files in
-the home directory need its group, add a `directory` step with `mode: 0o2755`.
+directory that BusyBox creates has the mode `2755`.
 
 ### APT source entries with a keyring
 

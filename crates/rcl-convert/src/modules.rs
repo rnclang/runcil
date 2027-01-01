@@ -1523,7 +1523,7 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 13] = [
+pub(crate) const GENERAL: [&str; 12] = [
     FOLLOWS_LINKS,
     CREATES_NOTHING,
     ONLY_ASCII,
@@ -1533,7 +1533,6 @@ pub(crate) const GENERAL: [&str; 13] = [
     ENDS_EARLY,
     SEVERAL_LINES,
     NOTHING_FOUND,
-    MADE_BY_BUSYBOX,
     TRIES_AGAIN,
     WITH_THEIR_BLOCK,
     WRITES_NOTHING,
@@ -1568,10 +1567,6 @@ pub(crate) const WRITES_NOTHING: &str = "a string that is only an {% if %} witho
 
 /// The note about the letters that `lower` and `upper` change.
 pub(crate) const ONLY_ASCII: &str = "lower and upper change only the letters of ASCII, and in Ansible those of every language: this holds for every lower and upper";
-
-/// The note about a new account on Alpine. Measured with the images of
-/// `tests/effects/`.
-pub(crate) const MADE_BY_BUSYBOX: &str = "on Alpine, Ansible makes a new account with adduser of BusyBox, and the step with useradd. Ansible gives the home directory the mode 0o2755, so that new files in it get its group, and the step 0o755. A system account without group gets the group nogroup there, and here one of its own: this holds for every user";
 
 /// The note about the directories above one that a task creates.
 pub(crate) const ONLY_THE_LAST: &str = "mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory";
@@ -2681,9 +2676,6 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             "Ansible makes the home directory of a system account, and user does not: add a directory step if the account needs it"
                 .into(),
         );
-    }
-    if !removes(args) {
-        p.note(line, MADE_BY_BUSYBOX.into());
     }
     crate::accounts::steps(p, args, step, line)
 }

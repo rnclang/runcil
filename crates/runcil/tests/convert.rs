@@ -4581,24 +4581,6 @@ e: from-r
         lacks: &[],
     },
     Row {
-        name: "new accounts on Alpine",
-        files: &[(
-            "a.yml",
-            r#"- hosts: all
-  tasks:
-    - user: {name: former, state: absent}
-    - user:
-        name: "{{ item }}"
-      loop: [fixturea, fixtureb]
-    - user: {name: third}
-"#,
-        )],
-        paths: &["a.yml"],
-        status: 0,
-        has: &["a.yml:4: note: on Alpine, Ansible makes a new account with adduser"],
-        lacks: &["a.yml:3: note: on Alpine", "a.yml:7: note: on Alpine"],
-    },
-    Row {
         name: "an account that goes with its home directory",
         files: &[(
             "a.yml",

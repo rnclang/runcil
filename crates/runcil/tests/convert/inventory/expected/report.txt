@@ -1,5 +1,4 @@
 hosts.ini:22: note: ansible_python_interpreter is left out: Runcil needs no Python
-site.yml:5: note: on Alpine, Ansible makes a new account with adduser of BusyBox, and the step with useradd. Ansible gives the home directory the mode 0o2755, so that new files in it get its group, and the step 0o755. A system account without group gets the group nogroup there, and here one of its own: this holds for every user
 site.yml:10: note: the variable admins became the parameter admins
 site.yml:11: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 site.yml:11: note: the variable ntp_servers became the parameter ntp_servers

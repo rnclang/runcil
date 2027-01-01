@@ -1,1 +1,0 @@
-on Alpine, Ansible makes a new account with adduser of BusyBox, and the step with useradd
