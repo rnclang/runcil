@@ -1074,6 +1074,72 @@ fn a_program_of_cases_has_one_table_of_programs() {
 }
 
 #[test]
+fn the_inventory_reader_depends_on_all_case_entries() {
+    use rcl_llvm::{Case, generate_cases};
+
+    let mut next = pack();
+    let add_parameter = |pack: &mut Pack, entry: &str, param: &str| {
+        let f = pack
+            .abi
+            .functions
+            .iter_mut()
+            .find(|f| f.name == entry)
+            .unwrap();
+        f.params.push(param.to_owned());
+    };
+    add_parameter(&mut next, "rcl_run_case", "ptr");
+    next.abi_ll = next.abi_ll.replace(
+        "@rcl_run_case(i32, ptr, ptr, i64)",
+        "@rcl_run_case(i32, ptr, ptr, i64, ptr)",
+    );
+    let plain = plan("param hosts: string\noutput: hosts\n");
+    let inventory = plan("param hosts: Inventory\noutput: hosts.hosts\n");
+    let store = rcl_plan::ResourceStore::default();
+    let generate = |pack: &Pack, plans: [&Plan; 2]| {
+        let cases = plans.map(|plan| Case {
+            plan,
+            store: &store,
+        });
+        generate_cases(&cases, pack)
+    };
+    let old = pack();
+    for (plans, operand) in [
+        ([&plain, &plain], "null"),
+        ([&plain, &inventory], "@rcl_library_hosts"),
+        ([&inventory, &plain], "@rcl_library_hosts"),
+        ([&inventory, &inventory], "@rcl_library_hosts"),
+    ] {
+        for (pack, tail) in [(&old, ")".to_owned()), (&next, format!(", ptr {operand})"))] {
+            let ir = generate(pack, plans).expect("a program of cases");
+            let call = ir
+                .lines()
+                .find(|s| s.contains("call i32 @rcl_run_case("))
+                .unwrap();
+            assert!(
+                call.ends_with(&format!("ptr @programs, i64 2{tail}")),
+                "{call}"
+            );
+            assemble(&llvm_as(), "case-inventory", &ir).expect("the program assembles");
+        }
+    }
+
+    let mut wrong = next.clone();
+    add_parameter(&mut wrong, "rcl_library_hosts", "ptr");
+    let err = generate(&wrong, [&plain, &inventory]).unwrap_err();
+    assert!(err.to_string().contains("rcl_library_hosts"), "{err}");
+
+    next.abi.functions.retain(|f| f.name != "rcl_library_hosts");
+    generate(&next, [&plain, &plain]).expect("no reader is needed");
+    let err = generate(&next, [&inventory, &plain]).unwrap_err();
+    assert!(err.to_string().contains("rcl_library_hosts"), "{err}");
+
+    let mut wrong = pack();
+    add_parameter(&mut wrong, "rcl_run_case", "i64");
+    let err = generate(&wrong, [&plain, &plain]).unwrap_err();
+    assert!(err.to_string().contains("rcl_run_case"), "{err}");
+}
+
+#[test]
 fn resources_require_the_exact_contents_and_text_requires_utf8() {
     use rcl_llvm::generate_with_resources;
     use rcl_plan::{ExprKind, ResourceStore, Type};

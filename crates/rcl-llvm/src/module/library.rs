@@ -27,15 +27,29 @@ pub fn generate_library(
     symbol: &str,
 ) -> Result<String, Error> {
     let g = scenario(plan, pack, store)?;
-    let hosts = match takes_inventory(plan) {
-        true => g.exported("rcl_library_hosts")?,
-        false => "null".to_owned(),
-    };
+    let hosts = g.host_reader(takes_inventory(plan))?;
     let entry = g.library(symbol, &hosts)?;
     Ok(finish(g, &entry))
 }
 
 impl Gen<'_> {
+    /// A library or a program of cases names the inventory reader only if
+    /// an entry can bind a file of hosts.
+    pub(super) fn host_reader(&self, needed: bool) -> Result<String, Error> {
+        if !needed {
+            return Ok("null".to_owned());
+        }
+        let name = "rcl_library_hosts";
+        match self.pack.function(name) {
+            Some(f) if f.result == "void" && f.params == ["ptr"] => Ok(format!("@{name}")),
+            Some(_) => Err(Error(format!(
+                "the pack {} has an unsupported signature for {name}",
+                self.pack.name
+            ))),
+            None => Err(self.unknown("the function rcl_library_hosts")),
+        }
+    }
+
     /// The address of a function of the runtime.
     fn exported(&self, name: &str) -> Result<String, Error> {
         match self.pack.function(name) {

@@ -14,7 +14,9 @@
 //! [`generate_library`] writes the module of a shared library, which has a
 //! function with the table of spec/library.md in the place of `main`.
 //! [`generate_cases`] writes the program that holds the conformance cases
-//! of a file. Its entry point calls `rcl_run_case`.
+//! of a file. Its entry point calls `rcl_run_case`. When the pack lets
+//! the caller choose the inventory reader, the program includes it if
+//! at least one entry has a parameter of type `Inventory`.
 //! It keeps the positions of map keys for diagnostics, joins the parts of
 //! a command that spreads lists, and uses the result layout of the pack
 //! for field reads, including fields reached through a step's output.
