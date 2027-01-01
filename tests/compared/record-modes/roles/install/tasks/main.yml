@@ -1,0 +1,21 @@
+- name: Create the directory
+  file:
+    path: "{{ out }}/{{ folder }}"
+    state: directory
+    mode: "{{ rights.directory }}"
+- name: Write the exact spelling
+  copy:
+    content: "{{ rights.file }}"
+    dest: "{{ out }}/{{ folder }}/mode"
+    mode: "{{ rights.file }}"
+- name: Set the permissions below a directory
+  file:
+    path: "{{ out }}/{{ folder }}/tree"
+    state: directory
+    recurse: true
+    mode: "{{ rights.directory }}"
+- name: Render the original string
+  template:
+    src: info.j2
+    dest: "{{ out }}/{{ folder }}/info"
+    mode: "{{ rights.file }}"

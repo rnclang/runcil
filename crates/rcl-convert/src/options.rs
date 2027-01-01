@@ -368,21 +368,32 @@ pub(crate) fn mode_table(
 ) -> Result<String, Reason> {
     let mut entries = Vec::new();
     for mode in modes {
-        let n = text_mode(&mode)?;
-        if n > 0o7777 {
-            return Err(format!(
-                "the mode {mode} in the loop is outside 0o0 to 0o7777"
-            ));
-        }
-        if module != "directory" && n > 0o777 {
-            return Err("a mode with special bits in a loop is not converted".into());
-        }
-        if matches!(module, "copy" | "template") && n & 0o400 == 0 {
-            return Err("a mode in the loop gives the owner no read permission: the next run may fail to read the file".into());
-        }
+        let n = field_mode(module, &mode, "loop")?;
         entries.push(format!("{}: 0o{n:o}", source::string(&mode)));
     }
     Ok(format!("(map[int] {{{}}})", entries.join(", ")))
+}
+
+/// A record or loop field supplies text to other options, but the
+/// permission must be exact and allow a later run to read the file.
+pub(crate) fn field_mode(module: &str, mode: &str, source: &str) -> Result<i64, Reason> {
+    let n = text_mode(mode)?;
+    if n > 0o7777 {
+        return Err(format!(
+            "the mode {mode} in the {source} is outside 0o0 to 0o7777"
+        ));
+    }
+    if module != "directory" && n > 0o777 {
+        return Err(format!(
+            "a mode with special bits in a {source} is not converted"
+        ));
+    }
+    if matches!(module, "copy" | "template") && n & 0o400 == 0 {
+        return Err(format!(
+            "a mode in the {source} gives the owner no read permission: the next run may fail to read the file"
+        ));
+    }
+    Ok(n)
 }
 
 /// Only explicit assignments to all three classes give one mode without

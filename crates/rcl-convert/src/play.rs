@@ -515,7 +515,7 @@ pub(crate) fn dict_items(node: &Node) -> Result<Expr, Reason> {
     ))
 }
 
-/// Read a loop that consists of one insertion, without text or statements.
+/// Read a value that consists of one insertion, without text or statements.
 fn loop_input(node: &Node) -> Result<Option<Expr>, Reason> {
     let Some(Scalar::Template(text)) = value::scalar(node) else {
         return Ok(None);
@@ -930,6 +930,8 @@ pub struct Play<'a> {
     pub(crate) results: HashSet<String>,
     /// See [`crate::roles::Chosen`].
     pub(crate) chosen: Vec<crate::roles::Chosen>,
+    /// Permissions in this module or one it calls depend on the caller's values.
+    pub(crate) caller_modes: BTreeSet<String>,
     /// A source file stands beside the tasks of a role, so the roles that
     /// call it matter.
     pub(crate) by_caller: bool,
@@ -1061,6 +1063,7 @@ impl<'a> Play<'a> {
             waits: BTreeMap::new(),
             inner_values: HashSet::new(),
             chosen: Vec::new(),
+            caller_modes: BTreeSet::new(),
             by_caller: false,
             observed: BTreeSet::new(),
         }
@@ -2168,25 +2171,26 @@ impl<'a> Play<'a> {
             self.types_of(node.get(module).unwrap_or(node), node.line);
         }
 
+        let permission = match short {
+            "file" | "copy" | "template" => [module, "args"]
+                .into_iter()
+                .find_map(|k| node.get(k)?.get("mode"))
+                .map(|mode| {
+                    let directory = short == "file"
+                        && args.get(&["state"]).as_ref().and_then(Arg::literal_text)
+                            == Some("directory");
+                    (mode, if directory { "directory" } else { short })
+                }),
+            _ => None,
+        };
         // The loop binds item while the arguments are converted.
         let each = match binding {
             Some((keyword, l)) => {
                 let name = loop_name(node.get("loop_control"))?;
                 not_read("the loop sets", &name, &inh.reads)?;
-                if matches!(short, "file" | "copy" | "template")
-                    && let Some(mode) = [module, "args"]
-                        .into_iter()
-                        .find_map(|key| node.get(key)?.get("mode"))
+                if let Some((mode, target)) = permission
                     && let Some(modes) = item_modes(l, &name, mode)
                 {
-                    let target = if short == "file"
-                        && args.get(&["state"]).as_ref().and_then(Arg::literal_text)
-                            == Some("directory")
-                    {
-                        "directory"
-                    } else {
-                        short
-                    };
                     args.mode_table = Some(crate::options::mode_table(target, modes)?);
                 }
                 Some(self.each(l, keyword, &name, node.get("when"), &inh.when)?)
@@ -2270,6 +2274,12 @@ impl<'a> Play<'a> {
         if short == "assert" {
             not_asserted(node, &inh)?;
         }
+        let mode_check = match permission {
+            Some((mode, target)) if args.mode_table.is_none() => {
+                self.record_mode(mode, target, &mut args)?
+            }
+            _ => None,
+        };
         let out = if check_lines {
             if inh.ignore_errors.is_some()
                 || ["failed_when", "changed_when", "until", "retries"]
@@ -2292,7 +2302,12 @@ impl<'a> Play<'a> {
             modules::Out::File(file) => {
                 return self.include_vars(node, &file, &inh, &when, each.is_some());
             }
-            modules::Out::Ops(ops) => ops,
+            modules::Out::Ops(mut ops) => {
+                if let Some(check) = mode_check {
+                    ops.insert(0, check);
+                }
+                ops
+            }
         };
         let always = node.get("when").is_none() && inh.when.is_empty() && each.is_none();
         if always && matches!(short, "apt" | "package") {
@@ -2310,6 +2325,86 @@ impl<'a> Play<'a> {
         self.st.quiet = false;
         self.st.repeated = None;
         items
+    }
+
+    /// A fixed record can supply permissions without changing the text read by
+    /// other options. A role parameter can also be supplied by another caller,
+    /// so the role checks its input before the operation.
+    fn record_mode(
+        &mut self,
+        mode: &Node,
+        target: &str,
+        args: &mut Args,
+    ) -> Result<Option<Op>, Reason> {
+        let Some(expr) = loop_input(mode)? else {
+            return Ok(None);
+        };
+        let Expr::Attr(base, field) = &expr else {
+            return Ok(None);
+        };
+        let Expr::Name(name) = base.as_ref() else {
+            return Ok(None);
+        };
+        if self.st.item.as_ref().is_some_and(|(item, _)| item == name) {
+            return Ok(None);
+        }
+        let value = self.expr(&expr, Some(&Ty::Int), mode.line)?;
+        if value.ty != Ty::Str || value.secret || value.absent != Absent::Never {
+            return Ok(None);
+        }
+        let Some(Found::Bound(b)) = self.lookup(name) else {
+            return Ok(None);
+        };
+        if !matches!(b.ty, Ty::Record(_)) {
+            return Ok(None);
+        }
+        let parameter = !value.given.only_literals();
+        let given = if parameter {
+            // A hint proves what a particular caller supplied, never what
+            // an arbitrary parameter, a shadowing name or a default holds.
+            let hint = self.hint_given(name);
+            let field = hint.field(field);
+            if !field.only_literals()
+                || b.given != hint.open()
+                || !self.st.takes.iter().any(|take| {
+                    take.name == *name
+                        && take.ident == b.ident
+                        && take.default.is_none()
+                        && !take.nullable
+                })
+            {
+                return Ok(None);
+            }
+            self.caller_modes.insert(name.clone());
+            field
+        } else {
+            value.given
+        };
+        let [text] = given.texts.as_slice() else {
+            return Ok(None);
+        };
+        let bits = crate::options::field_mode(target, text, "record")?;
+        let Some((_, arg)) = args.entries.iter_mut().find(|(k, _)| k == "mode") else {
+            return Ok(None);
+        };
+        // Keep the original value everywhere else. A canonical octal
+        // spelling also gives a recursive change the exact same bits.
+        *arg = Arg::string(&format!("0{bits:o}"));
+        if !parameter {
+            return Ok(None);
+        }
+        let expected = source::string(text);
+        let message = source::string(&format!("No converted mode for {name}.{field}"));
+        let mut op = Op::plain(Step::new("fail", Some(message)));
+        op.when = Some(Typed::test(
+            format!("{} != {expected}", value.code),
+            level::TEST,
+            format!("{} == {expected}", value.code),
+            level::TEST,
+        ));
+        op.required = true;
+        op.looks = true;
+        Ok(Some(op))
     }
 
     /// A true return value selects the read-only line check.
