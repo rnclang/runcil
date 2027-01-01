@@ -49,11 +49,17 @@ fn symbolic(text: &str) -> Option<Symbolic> {
             )
         })?;
         // `X` asks whether somebody can execute the file, which a clause
-        // before it can change.
+        // before it can change: it gives `x` to a file that has none, or it
+        // takes the last one away.
         if permissions.contains('X') && fixed {
             return None;
         }
-        fixed |= permissions.contains('x');
+        fixed |= permissions.contains('x')
+            || match sign {
+                "=" => !permissions.contains('X'),
+                "-" => permissions.contains('X'),
+                _ => false,
+            };
         for (bits, execute) in [(&mut all.executable, true), (&mut all.other, false)] {
             let named = permissions.chars().try_fold(0, |all, permission| {
                 Some(

@@ -3867,26 +3867,35 @@ impl Play<'_> {
     /// or `handlers/`. An include looks there first in the role, and an import
     /// in `tasks/` of the working directory, which often is that of the
     /// playbook, or in `handlers/` there. Measured with ansible-core 2.22.1.
-    fn same_file(&self, name: &str, import: bool) -> Result<(), Reason> {
+    fn same_file(&mut self, name: &str, import: bool) -> Result<(), Reason> {
         let book = self.outer.sources.book.as_ref();
         let (Some(tasks), Some(book)) = (&self.tasks_dir, book) else {
             return Ok(());
         };
         let file = Path::new(&*self.input.path);
         let beside = file.parent().unwrap_or(Path::new(""));
-        let handlers = key(&self.dir.join("handlers")) == key(beside);
+        let (place, home) = (key(beside), key(&self.dir.join("handlers")));
+        let handlers = place.starts_with(&home);
         // What the role itself runs has no such order.
         let main = file.file_stem().is_some_and(|stem| stem == "main")
             || self.entry.as_ref() == Some(&key(file));
-        if (handlers || key(tasks) == key(beside)) && (main || !import) {
+        if (place == home || place == key(tasks)) && (main || !import) {
             return Ok(());
         }
+        // Another playbook has other files beside it.
+        self.scoped_source = true;
         let part = if handlers { "handlers" } else { "tasks" };
         let (listed, own) = (book.join(part).join(name), book.join(name));
         let beside = beside.join(name);
         let places = match import {
             true => vec![listed, beside, own],
-            false => vec![tasks.join(name), listed, self.dir.join(name), own, beside],
+            false => vec![
+                self.dir.join(part).join(name),
+                listed,
+                self.dir.join(name),
+                own,
+                beside,
+            ],
         };
         let found = self.find_tasks(name).map(|path| key(&path));
         match places.into_iter().find(|path| disk::is_file(path)) {

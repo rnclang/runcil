@@ -1151,6 +1151,8 @@ impl<'a> Play<'a> {
             };
         }
         self.st.used.insert(candidate.clone());
+        // An earlier loop over results can have had the name.
+        self.st.origins.remove(&candidate);
         let place = (self.input.path.to_string(), line);
         self.st.names.insert(candidate.clone(), place);
         if candidate != name {
@@ -2518,8 +2520,29 @@ impl<'a> Play<'a> {
                 t => t.present()?,
             },
         };
+        // A step reads its list before its condition.
+        let guarded = |list: &Typed| {
+            let mut tests: Vec<String> = Vec::new();
+            for known in when.iter().flat_map(|w| &w.yes) {
+                let test = format!("{known} has value");
+                if reads_ident(&list.code, known) && !tests.contains(&test) {
+                    tests.push(test);
+                }
+            }
+            (!tests.is_empty())
+                .then(|| format!("{} if {} else []", list.at(level::OR), tests.join(" and ")))
+        };
         let list = match self.st.awaited.take() {
             Some(result) if !list.secret && !value::is_name(&list.code) => {
+                let list = match guarded(&list) {
+                    Some(code) => Typed {
+                        code,
+                        level: level::IF,
+                        parts: None,
+                        ..list
+                    },
+                    None => list,
+                };
                 self.named_list(&result, list, l.line)?
             }
             _ => list,
@@ -2534,18 +2557,7 @@ impl<'a> Play<'a> {
         };
         let ident = self.fresh(name, l.line, "loop variable");
         self.st.loops.insert(ident.clone());
-        // A step reads its list before its condition.
-        let mut tests: Vec<String> = Vec::new();
-        for known in when.iter().flat_map(|w| &w.yes) {
-            let test = format!("{known} has value");
-            if reads_ident(&list.code, known) && !tests.contains(&test) {
-                tests.push(test);
-            }
-        }
-        let code = match tests.is_empty() {
-            true => list.code.clone(),
-            false => format!("{} if {} else []", list.at(level::OR), tests.join(" and ")),
-        };
+        let code = guarded(&list).unwrap_or_else(|| list.code.clone());
         let (names, binding) = if let Some(source) = positions {
             let item = self.free_ident("element");
             self.st.loops.insert(item.clone());
@@ -2816,6 +2828,11 @@ impl<'a> Play<'a> {
             _ => None,
         };
         let judged = |c: &Typed| c.constant() != Some(false);
+        // Ansible judges the result of all the steps together.
+        let several = ops.len() > 1 && ops.iter().any(|op| op.looks);
+        if several && looked.is_none() && node.get("failed_when").is_some() && !never_fails {
+            return Err("failed_when of a task that becomes several steps is not converted".into());
+        }
         if looked.is_some()
             && (changed_when.as_ref().is_some_and(judged)
                 || node.get("failed_when").is_some() && !never_fails)
