@@ -952,3 +952,90 @@ fn an_idle_entry_for_an_inventory() {
         "runcil: runcil.yaml:3:12: ansible.accept: nothing of hosts needs it, so remove the entry";
     assert!(err.contains(message), "{err}");
 }
+
+/// A block of fields and braces mean the same where the parameter of a module
+/// is a record or a map (language.md, section 11.2).
+#[test]
+fn a_parameter_takes_a_record_as_a_block_of_fields() {
+    let module = "type Store:
+    key: string
+    bucket: string = \"files\"
+    labels?: map[string]
+
+param store: Store
+param other: Store? = null
+param tags: map[string]? = null
+param single stores: list[Store?] = []
+
+message \"$(store.key) $(store.bucket) $(json(tags ?? {}))\"
+
+message other.key:
+    when: other has value
+";
+    for (arguments, want) in [
+        ("    store:\n        key: \"k\"\n", ""),
+        ("    store: {key: \"k\"}\n", ""),
+        (
+            "    store:\n        key: \"k\"\n        labels:\n            a: \"1\"\n",
+            "",
+        ),
+        (
+            "    store: {key: \"k\"}\n    other:\n        key: \"o\"\n    tags:\n        a: \"1\"\n",
+            "",
+        ),
+        ("    args:\n        store:\n            key: \"k\"\n", ""),
+        (
+            "    store: {key: \"k\"}\n    stores:\n        key: \"s\"\n",
+            "",
+        ),
+        (
+            "    store:\n        bucket: \"b\"\n",
+            "main.rcl:5:9: error RCL2203:",
+        ),
+        (
+            "    store:\n        key: \"k\"\n        size: 1\n",
+            "main.rcl:6:9: error RCL2002:",
+        ),
+        (
+            "    store:\n        key: 1\n",
+            "main.rcl:5:14: error RCL2301:",
+        ),
+    ] {
+        let main = format!("import \"./store.rcl\" as store_\n\nstore_:\n{arguments}");
+        let dir = Temp::new("record", &[("store.rcl", module), ("main.rcl", &main)]);
+        let (status, err) = runcil(&dir.0, &["check", "main.rcl"]);
+        assert_eq!(status, if want.is_empty() { 0 } else { 3 }, "{main}\n{err}");
+        assert!(err.contains(want), "{main}\n{err}");
+    }
+}
+
+/// The export of a role call with a long mapping is a program.
+#[test]
+fn the_export_of_a_role_with_a_long_mapping_checks() {
+    let text = "a-value-that-makes-the-line-too-long";
+    let site = format!(
+        "- hosts: localhost
+  gather_facts: false
+  roles:
+    - role: store
+      place: {{first_key: {text}, second_key: {text}, third_key: {text}}}
+"
+    );
+    let task =
+        "- debug: {msg: '{{ place.first_key }} {{ place.second_key }} {{ place.third_key }}'}\n";
+    let defaults = "place: {first_key: a, second_key: b, third_key: c}\n";
+    let dir = Temp::new(
+        "long-mapping",
+        &[
+            ("site.yml", &site),
+            ("roles/store/tasks/main.yml", task),
+            ("roles/store/defaults/main.yml", defaults),
+        ],
+    );
+    let (status, err) = runcil(&dir.0, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{err}");
+    for source in ["site.yml", "out/site.rcl"] {
+        let (status, err) = runcil(&dir.0, &["check", "--os", "linux", source]);
+        assert_eq!(status, 0, "{source}: {err}");
+    }
+}
