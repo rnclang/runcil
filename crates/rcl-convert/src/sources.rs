@@ -224,7 +224,7 @@ fn resolve(
             // as its name. Do not turn it into the directory's last component.
             // A role of a collection has the name after the collection.
             let short = crate::roles::name_in_collection(role, dir).map(|(_, name)| name);
-            let known = short.is_some() || *role == crate::roles::name_of(p.project, dir, false);
+            let known = short.is_some() || *role == crate::roles::name_of(dir);
             let role = short.as_ref().unwrap_or(role);
             if role.is_empty()
                 || !role

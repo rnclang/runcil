@@ -1033,7 +1033,11 @@ when the first call is a dependency of another role. The converter cannot
 leave out a repeated dependency inside two other modules and writes a note.
 
 Inside a role, `role_name` and `ansible_role_name` come from the call. A path
-such as `../roles/web` keeps that spelling. The converter reports a role
+such as `../roles/web` keeps that spelling. Only an explicit `--collection`
+adds a collection prefix to `ansible_role_name`. Neither `galaxy.yml` nor
+an `ansible_collections/` directory alone adds one. A directory such as
+`author.nginx` is an ordinary role even in a declared collection. It keeps
+that name for both variables. The converter reports a role
 argument that tries to replace either name. Use another variable for an
 input. This rule does not allow paths in [sources with a computed name](#sources-with-a-computed-name).
 

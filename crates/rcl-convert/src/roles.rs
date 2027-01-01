@@ -1414,29 +1414,10 @@ pub(crate) fn role_names(list: &[Node]) -> Vec<String> {
         .collect()
 }
 
-/// The name of the role in `dir`. The `full` one of a role in a collection
-/// starts with the name of the collection.
-pub(crate) fn name_of(project: &Project, dir: &Path, full: bool) -> String {
-    let part = |dir: Option<&Path>| Some(dir?.file_name()?.to_string_lossy().into_owned());
-    // The directory of a role can be a link with another name.
-    let place = key(dir);
-    let name = part(Some(dir)).or_else(|| part(Some(&place)));
-    let name = name.unwrap_or_default();
-    let collection = || {
-        let home = place.parent().filter(|d| d.ends_with("roles"))?.parent()?;
-        let space = home.parent()?;
-        if space.parent()?.ends_with("ansible_collections") {
-            return Some(format!("{}.{}", part(Some(space))?, part(Some(home))?));
-        }
-        let file = disk::relative(&home.join("galaxy.yml"));
-        let (_, about) = disk::is_file(&file).then(|| project.load(&file))??;
-        let word = |key| Some(about.get(key)?.text()?.to_owned());
-        Some(format!("{}.{}", word("namespace")?, word("name")?))
-    };
-    match full.then(collection).flatten() {
-        Some(collection) => format!("{collection}.{name}"),
-        None => name,
-    }
+/// The local name of a role without a caller. Keep the name of a link.
+pub(crate) fn name_of(dir: &Path) -> String {
+    let part = |dir: &Path| Some(dir.file_name()?.to_string_lossy().into_owned());
+    part(dir).or_else(|| part(&key(dir))).unwrap_or_default()
 }
 
 /// The line and the reason why the metadata of a role changes what its short
@@ -1474,14 +1455,17 @@ impl Play<'_> {
     pub(crate) fn role_name(&mut self, full: bool) -> String {
         // A module that embeds this value belongs to the calling name.
         self.scoped_source = true;
-        let Some((called, dir)) = &self.outer.sources.role else {
-            return name_of(self.project, &self.dir, full);
+        let local;
+        let (called, dir) = match &self.outer.sources.role {
+            Some((called, dir)) => (called, dir),
+            None => {
+                local = name_of(&self.dir);
+                (&local, &self.dir)
+            }
         };
         match name_in_collection(called, dir) {
             Some((collection, name)) if full => format!("{collection}.{name}"),
             Some((_, name)) => name,
-            // A short name can also live in a project with a galaxy.yml.
-            None if full && !called.contains('/') => name_of(self.project, dir, true),
             None => called.clone(),
         }
     }
