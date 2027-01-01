@@ -1244,7 +1244,11 @@ impl<'a> Checker<'a> {
             (_, Type::List(item)) if arg.single => {
                 self.list_or_item(value, place, &ty, item, arg.required)
             }
-            (ArgValue::Fields(fields), _) => self.map(fields, &ty, place),
+            // The expected type decides whether it is a record or a map
+            // (language.md, section 11.2).
+            (ArgValue::Fields(fields), _) => self
+                .fields(fields, place, Some(&base))
+                .and_then(|value| self.fits(fields.span, value, Some(&ty))),
             // A value that can be missing leaves an argument that is not
             // required unbound (language.md, section 5.7).
             (ArgValue::Expr(expr), _) if !arg.required => self
@@ -1358,7 +1362,7 @@ impl<'a> Checker<'a> {
         let list = crate::expr::required(ty);
         let mut written = false;
         let mut value = match arg {
-            ArgValue::Fields(fields) => self.map(fields, item, place)?,
+            ArgValue::Fields(fields) => self.fields(fields, place, Some(item))?,
             ArgValue::Expr(expr) => {
                 let inner = crate::expr::ungroup(expr);
                 written = inner.elements().is_some();
