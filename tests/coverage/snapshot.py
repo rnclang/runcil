@@ -60,7 +60,19 @@ def additions(root, baseline):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("root", type=Path)
-    cli.add_argument("--baseline", type=Path)
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", type=Path)
+    mode.add_argument("--check", action="store_true", help="compare the pin with both release inventories")
     args = cli.parse_args()
+    if args.check:
+        from check import requirements, verify_inventory
+
+        try:
+            required = requirements()
+            verify_inventory(required, *inventory(args.root))
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            cli.error(f"{error}. Check conformance/additions.json as described in docs/conformance.md")
+        print(f"Inventory matches 4,235 original and {len(required['additions']):,} additional cases")
+        raise SystemExit(0)
     result = additions(args.root, args.baseline) if args.baseline else snapshot(*inventory(args.root))
     print(json.dumps(result, indent=2, sort_keys=True))

@@ -44,6 +44,14 @@ jobs:
       - name: Verify spec.lock against the archive of its commit
         run: cargo xtask spec check
 
+      - name: Compare the pinned cases with the release inventory
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/case-inventory"
+          python="$RUNNER_TEMP/case-inventory/bin/python"
+          "$python" -m pip install --only-binary=:all: PyYAML==6.0.5
+          "$python" -B tests/coverage/snapshot.py rnclang --check
+
       - name: Test the Linux deployment checks
         run: |
           python3 -B tests/deployments/test_check.py

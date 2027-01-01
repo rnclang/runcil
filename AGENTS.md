@@ -40,6 +40,9 @@ instructions. Treat violations as blocking review findings.
 - A change of the pin is a pull request that changes `spec.lock`, written by
   `cargo xtask spec update <tag, branch or commit>`, together with the code
   that the new files need. `cargo xtask spec check` verifies the lock.
+  Run `python3 tests/coverage/snapshot.py rnclang --check` with PyYAML.
+  Review additions as described in [the release checks](docs/conformance.md).
+  Keep the original inventory unchanged.
 - `RUNCIL_SPEC_DIR` points the build at another directory, such as a checkout
   of the specification, without verification. `RUNCIL_OFFLINE=1` turns
   downloads off. The archives are cached in `~/.cache/rnclang/spec/`.

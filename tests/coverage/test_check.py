@@ -4,7 +4,7 @@ import copy
 import hashlib
 import unittest
 
-from check import HOSTS, verify
+from check import HOSTS, verify, verify_inventory
 
 
 class Coverage(unittest.TestCase):
@@ -30,6 +30,36 @@ class Coverage(unittest.TestCase):
 
     def test_one_result_per_identity(self):
         self.assertEqual(self.score(reversed(self.reports)), 2)
+
+    def test_inventory_preserves_originals_and_requires_every_addition(self):
+        names = {name for name, _ in self.reports[0]["cases"]}
+        added = "run/new.yaml\tone more"
+        targets = self.required["targets"]
+        verify_inventory(self.required, {"run": names}, targets)
+        with self.assertRaises(ValueError):
+            verify_inventory(self.required, {"run": names | {added}}, targets)
+        self.required["additions"] = {added: None}
+        verify_inventory(self.required, {"run": names | {added}}, targets)
+        for observed in (names, (names - {"run/all.yaml\tordinary"}) | {added, "run/other.yaml\tother"}):
+            with self.subTest(observed=observed), self.assertRaises(ValueError):
+                verify_inventory(self.required, {"run": observed}, targets)
+        with self.assertRaises(ValueError):
+            verify_inventory(self.required, {"run": names | {added}, "new": set()}, targets)
+
+    def test_inventory_rejects_retargeting_an_original_or_an_addition(self):
+        original, ordinary = (name for name, _ in self.reports[0]["cases"])
+        added = "run/new.yaml\tone more"
+        self.required["additions"] = {added: "linux/arm64"}
+        stages = {"run": {original, ordinary, added}}
+        targets = {original: "darwin/arm64", added: "linux/arm64"}
+        verify_inventory(self.required, stages, targets)
+        for name in (original, ordinary, added):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                verify_inventory(self.required, stages, {**targets, name: "linux/amd64"})
+        with self.assertRaises(ValueError):
+            verify_inventory(self.required, stages, {original: "darwin/arm64"})
+        with self.assertRaises(ValueError):
+            self.score([])
 
     def test_absent_skipped_or_replayed_host(self):
         for reports in ([], self.reports[:-1], self.reports + self.reports[:1],

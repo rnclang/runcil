@@ -131,8 +131,18 @@ Its hashes cover the sorted identities of each stage, including the final
 line feed. Its target map lists the platform-specific evaluations and runs.
 Keep this file unchanged. A new case cannot replace a missing original.
 
-After updating the specification, compare the pinned files with a checkout
-of that original revision. The following commands need Python with PyYAML.
+After updating the specification, run the same inventory check as Linux CI.
+It reads the pinned files with PyYAML. It checks every stage, case identity
+and target against the original snapshot and the reviewed additions. It
+needs no release kit, creates no host reports and gives no execution credit.
+
+```sh
+cargo xtask spec check
+python3 tests/coverage/snapshot.py rnclang --check
+```
+
+If the inventory has changed, compare the pin with a checkout of the original
+revision before updating the additions.
 
 ```sh
 python3 tests/coverage/snapshot.py ../original | cmp - conformance/coverage.json
@@ -145,3 +155,4 @@ Review the differences against the specification before updating
 identity to its host, or to `null` for all hosts. A rename, a deletion or
 a change of target of an original case fails this comparison. The release
 requires the original set and every addition and reports them separately.
+Run the inventory check again after updating the list.
