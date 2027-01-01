@@ -244,6 +244,19 @@ pub(crate) fn is_fact(name: &str) -> bool {
     )
 }
 
+/// The variable whose binding can shadow a gathered machine fact.
+fn machine_fact(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Name(n) if matches!(n.as_str(), "ansible_architecture" | "ansible_machine") => {
+            Some(n)
+        }
+        _ => match crate::uses::name(e).as_deref()? {
+            "ansible_facts.architecture" | "ansible_facts.machine" => Some("ansible_facts"),
+            _ => None,
+        },
+    }
+}
+
 /// The reason for something of Jinja2 or Python that is not in the list.
 fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
@@ -1759,6 +1772,52 @@ impl Play<'_> {
         Ok(if known { test } else { both(exists, test) })
     }
 
+    /// Keep the record for literal reads and iteration in input order.
+    /// A map view allows a run-time key without nesting a branch for every
+    /// architecture. A present empty string must stay distinct from absence.
+    fn machine_lookup(&mut self, base: &Expr, root: &str, line: usize) -> Result<Typed, Reason> {
+        if self.lookup(root).is_some()
+            || self.hint(root).is_some()
+            || self.project.in_inventory(root)
+        {
+            return Err(crate::system_vars::FACT_IS_SET.into());
+        }
+        self.observed.insert(root.to_owned());
+        let table = self.expr(base, None, line)?.present()?;
+        let Ty::Record(fields) = &table.ty else {
+            return Err("a machine lookup needs a record with fixed string keys".into());
+        };
+        if !is_name(&table.code)
+            || table.given.keys().is_none()
+            || fields.iter().any(|f| f.optional || f.ty != Ty::Str)
+        {
+            return Err(
+                "a machine lookup needs a named mapping with fixed string keys and string values"
+                    .into(),
+            );
+        }
+        let entries = fields
+            .iter()
+            .map(|field| {
+                let name = &field.name;
+                if is_name(name) {
+                    format!("{name}: {}.{name}", table.code)
+                } else {
+                    let key = source::string(name);
+                    format!("{key}: {}[{key}]", table.code)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let machine = self.facts();
+        let code = format!("(map[string] {{{entries}}})[{machine}.machine]");
+        Ok(Typed {
+            secret: table.secret,
+            absent: Absent::Undefined("the key for this machine".into()),
+            ..Typed::new(code, Ty::Str, level::ATOM)
+        })
+    }
+
     /// The field of the mapping `base` that facts of the system choose, as in
     /// `packages[ansible_os_family]`, and `other` where the mapping has none
     /// for the system. `None` if the index has no facts.
@@ -1935,6 +1994,9 @@ impl Play<'_> {
         }
         if let Some(value) = self.pair_member(base, index) {
             return value;
+        }
+        if let Some(root) = machine_fact(index) {
+            return self.machine_lookup(base, root, line);
         }
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {
