@@ -1,0 +1,9 @@
+---
+authorized_users:
+  fixturea:
+    home_dir: /home/fixturea
+    ssh_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBE7sevxj7BJPKPkmHXkuMXUhS2KZXtr+fgup5eI5BEK fixturea@invalid
+  fixtureb:
+    home_dir: /home/fixtureb
+    ssh_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXgkRI0fqGlG5ZjWbaR6BP2G2XxFIJmICh3ntKCiAbL fixtureb@invalid
+sshd_config_allowusers: fixturea fixtureb
