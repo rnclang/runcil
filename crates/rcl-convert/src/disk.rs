@@ -487,7 +487,10 @@ pub(crate) fn named_role(candidate: &Path, explicit: bool) -> io::Result<Option<
     if !explicit {
         return match full(candidate).metadata() {
             Ok(meta) if meta.is_dir() => Ok(Some(candidate.to_owned())),
-            Ok(_) => Err(io::Error::other("expected a directory at the role path")),
+            Ok(_) => Err(io::Error::other(format!(
+                "expected a directory at the role path {}",
+                candidate.display()
+            ))),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -511,7 +514,10 @@ pub(crate) fn named_role(candidate: &Path, explicit: bool) -> io::Result<Option<
         .strip_prefix(&logical)
         .or_else(|_| full.strip_prefix(&root))
         .map_err(|_| io::Error::other("role outside the project"))?;
-    Ok(plain_dir(&root, relative)?.then(|| candidate.to_owned()))
+    let found = plain_dir(&root, relative).map_err(|error| {
+        io::Error::new(error.kind(), format!("{}: {error}", relative.display()))
+    })?;
+    Ok(found.then(|| candidate.to_owned()))
 }
 
 /// Search the project's roles last, only when there is a project root.

@@ -18968,7 +18968,7 @@ fn a_file_at_a_role_name_never_selects_later_tasks() {
         );
         assert_eq!(code, 3, "{call} {first}: {log}");
         assert!(
-            log.contains("RCL2110") && log.contains("role leaf"),
+            log.contains("RCL2110") && log.contains("role leaf") && log.contains(first),
             "{log}"
         );
         let (code, log) = runcil(
@@ -18984,7 +18984,9 @@ fn a_file_at_a_role_name_never_selects_later_tasks() {
         );
         assert_eq!(code, 1, "{call} {first}: {log}");
         assert!(
-            log.contains("role leaf") && log.contains("expected a directory"),
+            log.contains("role leaf")
+                && log.contains("expected a directory")
+                && log.contains(first),
             "{log}"
         );
         for data in tree(&dir.join("out")).values() {
