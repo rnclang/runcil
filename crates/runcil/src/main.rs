@@ -510,9 +510,9 @@ and a file of tasks become a module. The files that copy reads from
 files/ are copied to dir/files. convert reads the input as data: it runs
 nothing, connects to no machine and replaces no file.
 
-With --project-root, all inputs must stay inside the project. If a role is
-missing next to the playbook or role, convert also looks in roles/ under
-that root. Input and output paths start at the working directory.
+With --project-root, all inputs must stay inside the project. Input and
+output paths start at the working directory. Neither directory adds a
+location to a playbook's search for roles.
 
 Give --role-dir for each directory of named roles, relative to the project
 root or absolute inside it. The root defaults to the first input's project.

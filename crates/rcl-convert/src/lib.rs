@@ -176,8 +176,9 @@ impl Conversion {
     }
 }
 
-/// Convert command-line paths inside a project. Search its roles after
-/// those next to the playbook or role, without reading Ansible settings.
+/// Convert command-line paths inside a project. The project root bounds
+/// the files a playbook can read. Use [`convert_with_roles`] to give it
+/// extra directories of roles.
 ///
 /// # Errors
 ///

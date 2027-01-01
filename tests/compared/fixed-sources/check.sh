@@ -42,8 +42,21 @@ for color in blue green; do
 YAML
     echo "- import_playbook: $color/$color.yml" >>entry.yml
 done
-"$runcil" check --project-root . entry.yml
-"$runcil" convert --project-root . entry.yml -o "$work/export"
+# The imported playbooks must not find either directory by accident.
+mkdir -p server/tasks
+printf '%s\n' '- fail: {msg: unexpected-working-directory-role}' >server/tasks/main.yml
+for command in check convert; do
+    status=0
+    case $command in
+        check) set -- check --project-root . entry.yml; expected=3 ;;
+        convert) set -- convert --project-root . entry.yml -o "$work/missing"; expected=1 ;;
+    esac
+    "$runcil" "$@" >"$work/report" 2>&1 || status=$?
+    test "$status" -eq "$expected"
+    grep -Fq -- '--role-dir roles' "$work/report"
+done
+"$runcil" check --project-root . --role-dir roles entry.yml
+"$runcil" convert --project-root . --role-dir roles entry.yml -o "$work/export"
 check_phase() {
     case $phase in
         preview)
@@ -75,7 +88,7 @@ for side in ansible direct converted; do
                 ;;
             direct)
                 if [ "$phase" = preview ]; then flag=--dry-run; fi
-                "$runcil" run --project-root . entry.yml --out "$out" $flag >"$work/log" 2>&1 ||
+                "$runcil" run --project-root . --role-dir roles entry.yml --out "$out" $flag >"$work/log" 2>&1 ||
                     { cat "$work/log"; exit 1; }
                 check_phase 10
                 ;;
