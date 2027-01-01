@@ -1,0 +1,2 @@
+- name: Recorded
+  copy: {content: "handled", dest: "{{ out }}/handled", mode: "0600"}

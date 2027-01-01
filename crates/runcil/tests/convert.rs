@@ -15121,6 +15121,190 @@ fn fixed_sources_never_guess_a_runtime_path_or_follow_a_link() {
 }
 
 #[test]
+fn the_role_at_playbook_dir_uses_the_directory_of_each_play() {
+    for (i, call) in [
+        "role: '{{ playbook_dir }}'",
+        "name: '{{playbook_dir}}'",
+        "'{{ playbook_dir }}'",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!("- hosts: all\n  roles:\n    - {call}\n");
+        let dir = layout(
+            &format!("root-role-{i}"),
+            &[
+                ("project/ops/site.yml", &book),
+                (
+                    "project/ops/tasks/main.yml",
+                    "- debug: {msg: '{{ caption }}'}\n",
+                ),
+                ("project/ops/defaults/main.yml", "caption: selected\n"),
+                (
+                    "project/ops/roles/ops/tasks/main.yml",
+                    "- unknown_role_module: {}\n",
+                ),
+                (
+                    "project/roles/ops/tasks/main.yml",
+                    "- another_unknown_module: {}\n",
+                ),
+                ("project/tasks/main.yml", "- outside_the_play: {}\n"),
+            ],
+        );
+        let (code, log) = runcil(
+            &dir,
+            &[
+                "convert",
+                "--project-root",
+                "project",
+                "project/ops/site.yml",
+                "-o",
+                "out",
+            ],
+        );
+        assert_eq!(code, 0, "{call}\n{log}");
+        let entry = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(entry.contains("import "), "{entry}");
+        assert!(!entry.contains("param playbook_dir"), "{entry}");
+        assert!(!entry.contains(&dir.to_string_lossy()[..]), "{entry}");
+        for file in ["project/ops/site.yml", "out/site.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+            assert_eq!(code, 0, "{file}\n{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_role_at_playbook_dir_does_not_take_a_supplied_controller_path() {
+    for (i, (vars, extra, local)) in [
+        ("  vars: {playbook_dir: wrong_play}\n", "", ""),
+        ("", ", playbook_dir: wrong_arg", ""),
+        ("", ", role_path: wrong_arg", ""),
+        ("", "", "playbook_dir: wrong_default\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!(
+            "- hosts: all\n{vars}  roles:\n    - {{role: '{{{{ playbook_dir }}}}'{extra}}}\n"
+        );
+        let dir = layout(
+            &format!("root-role-shadow-{i}"),
+            &[
+                ("site.yml", &book),
+                (
+                    "tasks/main.yml",
+                    "- debug: {msg: '{{ role_name }} {{ playbook_dir }}'}\n",
+                ),
+                ("defaults/main.yml", local),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{i}\n{log}");
+        assert!(log.contains("not converted:"), "{i}\n{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_role_at_playbook_dir_stays_in_the_project() {
+    let dir = layout(
+        "root-role-fence",
+        &[
+            (
+                "project/site.yml",
+                "- hosts: all\n  roles: ['{{ playbook_dir }}']\n",
+            ),
+            ("other/main.yml", "- debug: {msg: outside_the_project}\n"),
+        ],
+    );
+    std::os::unix::fs::symlink("../other", dir.join("project/tasks")).unwrap();
+    let (code, log) = runcil(
+        &dir,
+        &[
+            "convert",
+            "--project-root",
+            "project",
+            "project/site.yml",
+            "-o",
+            "out",
+        ],
+    );
+    assert_ne!(code, 0, "{log}");
+    assert!(!log.contains("outside_the_project"), "{log}");
+    assert!(!dir.join("out/roles").exists(), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_role_in_a_play_needs_a_string_even_if_the_directory_exists() {
+    for (i, (call, status)) in [
+        ("15", 1),
+        ("role: 0644", 1),
+        ("name: yes", 1),
+        ("'{{ kind }}'", 1),
+        ("role: '15'", 0),
+        ("'0644'", 0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!("- hosts: all\n  roles:\n    - {call}\n");
+        let tasks = "- debug: {msg: selected}\n";
+        let dir = layout(
+            &format!("listed-role-string-{i}"),
+            &[
+                ("site.yml", &book),
+                ("roles/15/tasks/main.yml", tasks),
+                ("roles/0644/tasks/main.yml", tasks),
+                ("roles/420/tasks/main.yml", tasks),
+                ("roles/True/tasks/main.yml", tasks),
+                ("roles/{{ kind }}/tasks/main.yml", tasks),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, *status, "{call}\n{log}");
+        assert_eq!(
+            dir.join("out/roles").exists(),
+            *status == 0,
+            "{call}\n{log}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_role_at_playbook_dir_refuses_computed_or_missing_sources() {
+    for (i, (call, tasks)) in [
+        ("'{{ playbook_dir }}'", false),
+        ("'{{ playbook_dir }}/elsewhere'", true),
+        ("'{{ chosen }}'", true),
+        ("'{{ playbook_dir | lower }}'", true),
+        ("!unsafe '{{ playbook_dir }}'", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let book = format!("- hosts: all\n  roles:\n    - role: {call}\n");
+        let mut files = vec![
+            ("site.yml", book.as_str()),
+            ("roles/other/tasks/main.yml", "- debug: {msg: unexpected}\n"),
+        ];
+        if *tasks {
+            files.push(("tasks/main.yml", "- debug: {msg: unexpected}\n"));
+        }
+        let dir = layout(&format!("root-role-invalid-{i}"), &files);
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{call}\n{log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(!dir.join("out/roles").exists(), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn role_entries_resolve_the_requested_file_without_reading_main_tasks() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-entry-{}", std::process::id()));

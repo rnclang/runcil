@@ -709,6 +709,22 @@ impl Play<'_> {
         if name == "ansible_check_mode" {
             return Ok(Typed::new("run.dryRun".to_owned(), Ty::Bool, level::ATOM));
         }
+        if matches!(
+            name,
+            "role_name" | "ansible_role_name" | "role_path" | "playbook_dir"
+        ) && self
+            .outer
+            .sources
+            .role
+            .as_ref()
+            .is_some_and(|(called, _)| called == crate::roles::PLAYBOOK_ROLE)
+            && self.local_binding(name).is_none()
+        {
+            self.check_role_directory()?;
+            if name != "playbook_dir" {
+                return self.named("playbook_dir", want, line);
+            }
+        }
         if matches!(name, "role_name" | "ansible_role_name")
             && (self.role.is_some() || self.outer.sources.role.is_some())
             && self.local_binding(name).is_none()

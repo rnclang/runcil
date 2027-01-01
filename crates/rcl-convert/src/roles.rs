@@ -1428,6 +1428,22 @@ pub(crate) fn find_role(
     needed: bool,
     place: &str,
 ) -> Result<PathBuf, Reason> {
+    if name == PLAYBOOK_ROLE {
+        let Some(dir) = book.filter(|_| !needed) else {
+            return Err("only a play can name its own directory as a role".into());
+        };
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        if !disk::inside_project(dir, dir) || main_file(dir, "tasks").is_none() {
+            return Err(
+                "a role at playbook_dir needs tasks/main.yml in the directory of the play".into(),
+            );
+        }
+        return Ok(dir.to_owned());
+    }
     let rel = Path::new(name);
     let plain = rel
         .components()
@@ -1534,14 +1550,39 @@ fn dependencies(role: &Role) -> Vec<String> {
     role_names(list.unwrap_or_default())
 }
 
-/// The literal names in a list of roles.
+/// A reference to the current play's directory, independent of its basename.
+pub(crate) const PLAYBOOK_ROLE: &str = "{{ playbook_dir }}";
+
+/// Keep the parameter playbook_dir free for reads of the role's name.
+fn role_ident(name: &str) -> String {
+    if name == PLAYBOOK_ROLE {
+        "playbook_role".into()
+    } else {
+        ident(name)
+    }
+}
+
+/// Discovery of defaults and handlers must see the same role as the call.
+fn listed_role(n: &Node) -> Result<String, Reason> {
+    match crate::value::scalar(n) {
+        Some(Scalar::Template(text)) => {
+            let name = text.strip_prefix("{{").and_then(|s| s.strip_suffix("}}"));
+            if name.map(str::trim) == Some("playbook_dir") {
+                Ok(PLAYBOOK_ROLE.to_owned())
+            } else {
+                Err(format!("the role {text} needs a fixed name"))
+            }
+        }
+        // An !unsafe scalar with braces names a literal directory.
+        Some(Scalar::Str(name)) if name != PLAYBOOK_ROLE => Ok(name),
+        _ => Err("the role needs a fixed string name".into()),
+    }
+}
+
+/// The statically known names in a list of roles.
 pub(crate) fn role_names(list: &[Node]) -> Vec<String> {
     list.iter()
-        .filter_map(|n| {
-            n.text()
-                .or_else(|| n.get("role").or(n.get("name")).and_then(Node::text))
-        })
-        .map(str::to_owned)
+        .filter_map(|n| listed_role(n.get("role").or(n.get("name")).unwrap_or(n)).ok())
         .collect()
 }
 
@@ -1585,6 +1626,25 @@ pub(crate) fn name_in_collection(called: &str, dir: &Path) -> Option<(String, St
 }
 
 impl Play<'_> {
+    /// Ansible supplies the identity of this role. A value of the play,
+    /// task or role must not stand in for the controller's directory.
+    pub(crate) fn check_role_directory(&self) -> Result<(), Reason> {
+        let name = "playbook_dir";
+        let replaced = match self.lookup(name) {
+            None => false,
+            Some(Found::Bound(b)) => !self.st.takes.iter().any(|t| {
+                t.name == name && t.ident == b.ident && t.default.is_none() && !t.nullable
+            }),
+            Some(_) => true,
+        };
+        if replaced || self.project.in_inventory(name) {
+            return Err(
+                "a variable shadows playbook_dir of the role: use another variable name".into(),
+            );
+        }
+        Ok(())
+    }
+
     /// `role_name`, or `ansible_role_name` if `full`, in the role of this file.
     pub(crate) fn role_name(&mut self, full: bool) -> String {
         // A module that embeds this value belongs to the calling name.
@@ -1897,7 +1957,7 @@ pub fn includes_file(project: &Project, path: &Path, other: &Path) -> bool {
 /// The module of a role. The caller made sure that the role does not depend
 /// on itself.
 fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Module> {
-    let base = ident(&role.name);
+    let base = role_ident(&role.name);
     let path = project.source(out, &base);
     let empty = Input::new(&role.dir.to_string_lossy(), "");
     let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
@@ -2596,6 +2656,9 @@ impl Play<'_> {
             self.same_file(&name, module == "import_tasks")?;
             return self.task_file(&name, inh, node, title, when, each);
         }
+        if name == PLAYBOOK_ROLE {
+            return Err("only the list of roles of a play can name playbook_dir".into());
+        }
         let selected = args.get(&["tasks_from"]);
         for key in ["vars_from", "defaults_from", "handlers_from"] {
             if let Some(a) = args.get(&[key])
@@ -2643,8 +2706,11 @@ impl Play<'_> {
             None => format!("The role {}", role.name),
         });
         file.doc.push(String::new());
-        file.doc
-            .push(format!("Converted from the role {}.", role.dir.display()));
+        file.doc.push(if role.name == PLAYBOOK_ROLE {
+            "Converted from the role in the directory of the playbook.".into()
+        } else {
+            format!("Converted from the role {}.", role.dir.display())
+        });
         for part in ["handlers", "tasks", "meta"] {
             if part == "tasks" && !role.selected.is_empty() {
                 continue;
@@ -3219,7 +3285,7 @@ impl Play<'_> {
         let mut inh = inh.clone();
         let mut params: Vec<(String, Arg)> = Vec::new();
         let name = match node.text() {
-            Some(name) => name.to_owned(),
+            Some(_) => listed_role(node)?,
             None => {
                 let entries = node.entries().ok_or("the role is no name and no mapping")?;
                 for (k, v) in entries {
@@ -3246,11 +3312,7 @@ impl Play<'_> {
                 }
                 inh.vars.extend(params.iter().cloned());
                 let name = node.get("role").or(node.get("name"));
-                name.map(Arg::of)
-                    .as_ref()
-                    .and_then(Arg::literal_text)
-                    .ok_or("a role with a computed name is not converted")?
-                    .to_owned()
+                listed_role(name.ok_or("the role has no name")?)?
             }
         };
         let when = self.include_keywords(node, &mut inh)?;
@@ -3407,10 +3469,13 @@ impl Play<'_> {
         when: &Typed,
         each: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
-        if let Some(arg) = names
-            .iter()
-            .find(|n| matches!(n.as_str(), "role_name" | "ansible_role_name"))
-        {
+        if name == PLAYBOOK_ROLE {
+            self.check_role_directory()?;
+        }
+        if let Some(arg) = names.iter().find(|n| {
+            matches!(n.as_str(), "role_name" | "ansible_role_name")
+                || name == PLAYBOOK_ROLE && matches!(n.as_str(), "playbook_dir" | "role_path")
+        }) {
             return Err(format!(
                 "Ansible supplies {arg} for the role {name} and ignores this argument: use another variable name"
             ));
@@ -3793,7 +3858,7 @@ impl Play<'_> {
         if let Some(module) = self.older(made, || outer.known(self.project), fits) {
             return Ok(module);
         }
-        let out = Path::new("roles").join(ident(name));
+        let out = Path::new("roles").join(role_ident(name));
         let out = self.project.home(out, dir);
         Ok(module_of(self.project, &role, outer, &out))
     }
@@ -5371,7 +5436,7 @@ impl Play<'_> {
         if let Some((_, alias)) = self.st.file.imports.iter().find(|(p, _)| *p == path) {
             return alias.clone();
         }
-        let mut base = ident(&module.name);
+        let mut base = role_ident(&module.name);
         if OPERATIONS.contains(&base.as_str())
             || self.st.used.contains(&base)
             || self.st.loops.contains(&base)
@@ -5548,6 +5613,9 @@ fn imported_role(task: &Node) -> Option<RoleCall> {
     let (_, args) = entries
         .find(|(key, _)| key.text().and_then(crate::modules::short_name) == Some("import_role"))?;
     let name = args.get("name").or(args.get("role"))?.text()?;
+    if name == PLAYBOOK_ROLE {
+        return None;
+    }
     let entry = args
         .get("tasks_from")
         .or_else(|| task.get("args")?.get("tasks_from"));
@@ -5588,7 +5656,7 @@ fn roles_in(node: &Node, modules: &[&str]) -> Vec<RoleCall> {
             let key = k.text().unwrap_or_default();
             if modules.contains(&builtin_name(key)) {
                 let name = v.get("name").or(v.get("role")).and_then(Node::text);
-                if let Some(name) = name {
+                if let Some(name) = name.filter(|name| *name != PLAYBOOK_ROLE) {
                     let selector = v
                         .get("tasks_from")
                         .or_else(|| n.get("args")?.get("tasks_from"))

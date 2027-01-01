@@ -1,0 +1,11 @@
+- name: Choose the role beside the playbook
+  copy:
+    dest: "{{ out }}/marker"
+    content: "{{ chosen }} {{ color }}"
+    mode: "0640"
+  notify: Recorded
+- name: Keep the identity of the role on the controller
+  copy:
+    dest: "{{ out }}/identity"
+    content: "{{ role_name }}|{{ ansible_role_name }}|{{ role_path }}|{{ playbook_dir }}"
+    mode: "0600"
