@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/choice"
+    content: "{{ channel | default('stable') }}"
+    mode: '0644'

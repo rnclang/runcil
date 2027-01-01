@@ -1004,6 +1004,8 @@ pub(crate) struct Role {
     pub dir: PathBuf,
     /// The named entry and the files it includes, or empty for the default entry.
     selected: Vec<PathBuf>,
+    /// Files reached from tasks or handlers outside the directories we scan.
+    shared: Vec<PathBuf>,
     defaults: Option<(Input, Node)>,
     vars: Option<(Input, Node)>,
     pub handlers: Option<(Input, Node)>,
@@ -1208,6 +1210,7 @@ impl Role {
             vars: main("vars"),
             handlers: main("handlers"),
             selected: Vec::new(),
+            shared: Vec::new(),
             tasks: match entry {
                 Some(path) => Some(project.load_tasks(path, &task_dirs(dir))?),
                 None => main_file(dir, "tasks")
@@ -1215,16 +1218,28 @@ impl Role {
             },
             meta: main("meta"),
         };
-        if entry.is_some()
-            && let Some((input, node)) = &role.tasks
-        {
+        let files = |(input, node): &(Input, Node)| {
             let mut play = Play::new(project, input.clone(), dir, Path::new(""));
             play.tasks_dir = Some(dir.join("tasks"));
-            role.selected = play
-                .with_includes(input, node)
+            play.with_includes(input, node)
                 .into_iter()
                 .map(|(i, _)| PathBuf::from(&*i.path))
-                .collect();
+        };
+        if entry.is_some() {
+            role.selected = role.tasks.iter().flat_map(files).collect();
+        }
+        // All passes need the same files, including the caller that decides
+        // which defaults the role can see. Keep the spelling of the first path.
+        let extra: Vec<_> = project.ahead(|| {
+            let tasks = role.tasks.iter().filter(|_| entry.is_none());
+            tasks
+                .chain(&role.handlers)
+                .flat_map(|part| files(part).skip(1))
+                .collect()
+        });
+        if !extra.is_empty() {
+            let mut seen: HashSet<_> = role.task_files().map(|p| key(&p)).collect();
+            role.shared = extra.into_iter().filter(|p| seen.insert(key(p))).collect();
         }
         let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
         parts
@@ -1242,11 +1257,13 @@ impl Role {
         tasks
             .into_iter()
             .chain(files_below(&self.dir.join("handlers")))
+            .chain(self.shared.iter().cloned())
     }
 
     fn task_files(&self) -> impl Iterator<Item = PathBuf> {
-        self.task_sources()
-            .filter(|path| is_yaml(path) || self.selected.contains(path))
+        self.task_sources().filter(|path| {
+            is_yaml(path) || self.selected.contains(path) || self.shared.contains(path)
+        })
     }
 
     fn validates_arguments(&self) -> bool {
@@ -3526,6 +3543,7 @@ impl Play<'_> {
     /// A file of tasks and the files that it includes.
     pub(crate) fn with_includes(&mut self, input: &Input, list: &Node) -> Vec<(Input, Node)> {
         let mut out = vec![(input.clone(), list.clone())];
+        let mut seen = HashSet::from([key(Path::new(&*input.path))]);
         let mut at = 0;
         while at < out.len() {
             let (input, node) = out[at].clone();
@@ -3534,7 +3552,7 @@ impl Play<'_> {
                 let Some(path) = self.reading(&input, |p| p.find_tasks(&name)) else {
                     continue;
                 };
-                if out.iter().any(|(i, _)| Path::new(&*i.path) == path) {
+                if !seen.insert(key(&path)) {
                     continue;
                 }
                 out.extend(self.load_tasks(&path));
