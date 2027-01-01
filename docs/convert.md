@@ -1745,7 +1745,8 @@ The converter compares the two names after merging the variables of the
 groups and the host. If both are set, they must agree. Give a nonempty
 literal login or omit the variable. A numeric account is written as text.
 With neither name set, `is defined` is false and `default('deploy')` gives
-`deploy`. A task that needs the value without a fallback fails before
+`deploy`. A chain of play variables such as `login` and `home` can pass
+that absence on to the task. A task that needs the value without a fallback fails before
 acting on that host. A skipped task does not require the value.
 
 ### A single local host

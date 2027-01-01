@@ -16,11 +16,20 @@ cat > site.yml <<'EOF'
   gather_facts: false
   roles: [profile]
   vars:
+    profile: "{{ home }}/.profile"
     owner: "{{ ansible_user }}"
+    home: "/home/{{ owner }}"
   tasks:
     - copy:
         dest: "{{ out }}/{{ inventory_hostname }}.indirect"
         content: "{{ owner | default('unset') }}"
+    - copy:
+        dest: "{{ out }}/{{ inventory_hostname }}.path"
+        content: "{{ profile | default('/tmp/unused') }}"
+    - copy:
+        dest: "{{ out }}/{{ inventory_hostname }}.home"
+        content: "{{ home }}"
+      when: home is defined
     - copy:
         dest: "{{ out }}/{{ inventory_hostname }}.txt"
         content: "{{ ansible_user | default('unset') }}:{{ ansible_ssh_user | default('unset') }}"
@@ -52,6 +61,11 @@ ansible-playbook -c local -i hosts.yml site.yml -e "out=$work/reference"
 test "$(cat reference/first.txt)" = deploy:deploy
 test "$(cat reference/second.txt)" = build:build
 test "$(cat reference/third.txt)" = unset:unset
+test "$(cat reference/first.path)" = /home/deploy/.profile
+test "$(cat reference/second.path)" = /home/build/.profile
+test "$(cat reference/third.path)" = /tmp/unused
+test "$(cat reference/first.home)" = /home/deploy
+test ! -e reference/third.home
 test -f reference/first-deploy
 test -f reference/second-build
 test -f reference/third.missing

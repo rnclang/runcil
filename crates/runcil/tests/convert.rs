@@ -19418,6 +19418,38 @@ fn inventory_login_rejects_conflicting_effective_aliases_before_export() {
 
 #[cfg(unix)]
 #[test]
+fn inventory_login_keeps_a_chain_of_optional_play_values() {
+    let play = r#"- hosts: web
+  gather_facts: false
+  vars:
+    profile: "{{ home }}/.profile"
+    login: "{{ ansible_user }}"
+    home: "/home/{{ login }}"
+  tasks:
+    - debug: {msg: "{{ home | default('/tmp') }}"}
+    - debug: {msg: "{{ profile }}"}
+      when: profile is defined
+    - debug: {msg: "{{ home }}"}
+"#;
+    let dir = layout("login-alias", &[("site.yml", play)]);
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let text = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(
+        text.lines()
+            .filter(|l| l.starts_with("param "))
+            .eq(["param host: Host"])
+            && text.contains("/home/")
+            && text.contains(".profile")
+            && text.contains("/tmp")
+            && text.contains("The variable home has no value"),
+        "{text}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn inventory_login_rejects_unusable_values_without_printing_them() {
     for (i, value) in [
         "null",

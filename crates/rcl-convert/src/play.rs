@@ -4283,11 +4283,15 @@ impl<'a> Play<'a> {
         }
         let before = self.st.clone();
         let value = self.value(name, arg, line).or_else(|reason| {
-            // A play variable may read the host login long before the
-            // consuming task supplies its fallback or checks for absence.
-            if self.defaults
-                || !crate::undefined::missing_name(&reason).is_some_and(crate::inventory::is_login)
-            {
+            // Carry absence through earlier values of this play. The task
+            // at the end of the chain may supply a default or a guard.
+            let Some(input) = crate::undefined::missing_name(&reason) else {
+                return Err(reason);
+            };
+            let derived = matches!(self.lookup(input), Some(Found::Bound(b))
+                if matches!(b.absent, Absent::Undefined(_))
+                    && out.iter().any(|(id, _)| id == &b.ident));
+            if self.defaults || !(crate::inventory::is_login(input) || derived) {
                 return Err(reason);
             }
             self.st = before.clone();
