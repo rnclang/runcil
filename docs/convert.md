@@ -120,9 +120,31 @@ This is every keyword of a play, a role, a block and a task:
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
 | In part, as the table above says | `throttle` of a task or a block, `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list`, `with_dict` and `with_subelements`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
-| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `serial`, `strategy`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
+| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `serial`, `strategy`. Review the order, batches and failure rules before running the export |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
+
+**Batches and host order.** Under the default linear strategy, a task
+with `run_once: true` runs once per batch. For hosts in the order `zulu`,
+`alpha`, `beta`, `serial: 2` runs it on `zulu` and `beta`. The first result
+can also reach `alpha`. With `serial: 1` each host forms a batch of its own.
+If the first host fails, that can end the play before the next batch.
+Selecting one host with `--limit` loses these boundaries and shared results.
+
+Runcil orders an inventory by host name. `--forks` limits concurrent work.
+`--max-failures` sets a failure threshold for the run. Neither option gives
+the original batch order. Unsupported play scheduling produces a `fail`
+step before the first task, including any pre-tasks. This step carries
+`@tags(always)` so selecting a task by tag keeps the stop. Explicitly
+skipping `always` also skips this stop. Review every reported gap before
+running an export.
+
+The stop also applies to an explicit `strategy: linear` or
+`strategy: ansible.builtin.linear`. This is Ansible's default, but an
+ordinary run over a Runcil inventory can advance one host to the next
+task while another host is still on the previous task. Remove the
+strategy line only after checking that the hosts can advance independently.
+If the next task needs a result from every host, keep those stages separate.
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.

@@ -6,7 +6,12 @@ secret api_token: string
 param motd: string
 
 #   serial: 2
-fail "Not converted: serial is not converted: --forks and --max-failures of the run choose how hosts run (unsupported.yml:3)"
+@tags(always)
+fail "Not converted: serial is not converted: preserve the host order and finish each batch before starting the next. A worker limit alone does not do this (unsupported.yml:3)"
+
+#   strategy: free
+@tags(always)
+fail "Not converted: strategy is not converted: review when each host can advance to the next task (unsupported.yml:4)"
 
 # - name: Start a long job
 #   command: /usr/local/bin/reindex
@@ -17,7 +22,7 @@ fail "Not converted: async and poll are not converted: Runcil has no tasks in th
 # - name: Run the migration once
 #   command: /srv/app/bin/migrate
 #   run_once: true
-fail "Not converted: run_once is not converted: a run over an inventory runs every step on every host; move the step into a scenario of its own and run it with --limit on one host (unsupported.yml:17)"
+fail "Not converted: run_once is not converted: the linear strategy runs it once per batch and can share its result with the other hosts in that batch (unsupported.yml:17)"
 
 # - name: Tell the load balancer
 #   command: /usr/local/bin/lb-drain {{ inventory_hostname }}
