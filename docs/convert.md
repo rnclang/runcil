@@ -238,6 +238,10 @@ The modules are the basic subset of `design/ansible.md`, section 2.
 `ansible.builtin.` before a name is the same module. Every option that a row
 does not name is reported.
 
+A plain `user` task calls a generated [account module](#account-creation-on-alpine).
+It uses BusyBox on Alpine and the native operation elsewhere. The `user` row
+below also covers tasks that configure other account fields.
+
 A path must be a whole one. Ansible puts a home directory in the place of `~`
 and the environment in the place of `$HOME` in a path and in the words of
 `command`, and reads a relative path from the directory where the module
@@ -365,10 +369,33 @@ A new file in a directory with a default ACL gets that ACL, as from every
 program that creates a file there. Ansible moves the file there from another
 directory, so it has none.
 
-On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
-Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
-fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
-directory that BusyBox creates has the mode `2755`.
+### Account creation on Alpine
+
+A plain `user` task to ensure an account exists becomes a call to
+`./generated/account.rcl`. The module travels with the export. An explicit
+`state: present`, `system: false` or `create_home: true` has the same effect
+as leaving it out. The module checks the system in the session of the task.
+Outside Alpine it calls the native `user` operation.
+
+On Alpine the module checks `getent passwd` and calls
+`/bin/busybox adduser -D` only for a new account whose home path
+`/home/NAME` does not exist. BusyBox creates both the group entry and
+the home directory with the target's defaults (for example, mode `02755`).
+The name must start with an ASCII letter or underscore, followed by ASCII
+letters, digits, underscores, dots or hyphens and an optional final `$`.
+
+Review the conversion note before running the result. BusyBox can take
+ownership of an existing directory and change its mode. If an account is
+missing but its home path exists, even as a dangling link, the module stops
+before calling BusyBox. It also stops if an existing account needs a missing
+home created. The placeholders `/nonexistent`, `/dev/null` and `/var/empty`
+are exempt. No operation changes the mode of an existing account's home.
+Keep the parent directory under administrative control during creation.
+
+Other `user` tasks and `group` tasks use the native operations, which use
+shadow on Alpine. For accounts, compare the account fields and home permissions
+with the BusyBox result. For groups, compare automatically assigned group IDs.
+The converter gives a separate note for each kind of task.
 
 ### APT source entries with a keyring
 

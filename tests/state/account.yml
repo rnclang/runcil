@@ -1,0 +1,10 @@
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ensure account
+      ansible.builtin.user:
+        name: "{{ login }}"
+      register: account
+    - debug:
+        msg: Created account
+      when: account.changed

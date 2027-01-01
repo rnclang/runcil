@@ -1,0 +1,42 @@
+## Make a regular account with the default home directory.
+
+primary param name: string
+
+facts as machine
+
+user name:
+    when: machine.os.id != "alpine"
+
+group "Use BusyBox on Alpine":
+    when: machine.os.id == "alpine"
+    steps:
+        fail "user: expected an ordinary Alpine login name":
+            when: not regex.matches(name, '^[a-zA-Z_][a-zA-Z0-9._-]*[$]?$')
+
+        exec.read ["getent", "passwd", name] as account:
+            okCodes: [0, 2]
+
+        values:
+            exists: account.exitCode == 0
+            entry: split(account.text, ":")
+            home: "/home/$name"
+
+        fail "user: getent passwd gave no matching entry of seven fields":
+            when: exists and (len(entry) != 7 or entry[0] != name)
+
+        probe ["/bin/busybox", "test", "-e", entry[5]] as found:
+            when: exists and entry[5] not in ["/nonexistent", "/dev/null", "/var/empty"]
+
+        fail "user: the account exists but its home is missing, review the directory before proceeding":
+            when: not (found.ok ?? true)
+
+        # adduser changes the owner and mode even if it did not create the directory.
+        fs.stat home as before:
+            when: not exists
+
+        fail "user: $home already exists, review it before creating the account with BusyBox":
+            when: before.output has value
+
+        exec ["/bin/busybox", "adduser", "-D", name]:
+            when: not exists
+            policy.changedWhen: true

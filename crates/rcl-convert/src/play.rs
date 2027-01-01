@@ -1181,6 +1181,31 @@ impl<'a> Play<'a> {
         self.st.item.is_some()
     }
 
+    /// Bundle a private module beside this play or role. Repeated calls in
+    /// the same file use one import, even inside a loop.
+    pub(crate) fn generated(
+        &mut self,
+        file: &str,
+        base: &str,
+        bytes: &[u8],
+    ) -> Result<String, Reason> {
+        let path = format!("./generated/{file}");
+        if let Some((_, name)) = self.st.file.imports.iter().find(|(file, _)| file == &path) {
+            return Ok(name.clone());
+        }
+        let out = Path::new("generated").join(file);
+        if !self.project.claim(&self.out.join(&out), bytes, None) {
+            return Err(format!("another task already uses generated/{file}"));
+        }
+        let mut name = self.free_ident(base);
+        while self.st.loops.contains(&name) {
+            name = self.free_ident(base);
+        }
+        self.st.embedded.push((out, bytes.to_owned()));
+        self.st.file.imports.push((path, name.clone()));
+        Ok(name)
+    }
+
     /// A new identifier of the file, without a note about its name.
     pub(crate) fn free_ident(&mut self, base: &str) -> String {
         let mut candidate = base.to_owned();
