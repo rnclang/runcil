@@ -1264,6 +1264,206 @@ fn become_of_the_tasks_of_an_entry() {
 }
 
 #[test]
+fn role_value_directories_keep_the_winning_sources_and_only_selected_inputs() {
+    let files = [
+        (
+            "web/tasks/main.yml",
+            "- debug: {msg: '{{ label }} {{ region }} {{ color }}'}\n",
+        ),
+        (
+            "web/defaults/main/10-defaults.yml",
+            "label: overwritten\nregion: east\n",
+        ),
+        (
+            "web/defaults/main/20-later/labels.yaml",
+            "# Selected by the role.\nlabel: final_name\n",
+        ),
+        ("web/vars/main/colors.json", "{\"color\":\"green\"}\n"),
+    ];
+    let root = project("role-value-inputs", &files);
+    for ignored in [
+        ".private.yml",
+        "scratch.txt",
+        "backup~",
+        "docs.old/extra.yml",
+    ] {
+        let path = root.join("web/defaults/main").join(ignored);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "this must not be read\n").unwrap();
+    }
+    let web = module(&root, "web", LIMITS, Use::Import).unwrap();
+    let code = std::str::from_utf8(&web.files[0].1).unwrap();
+    assert!(
+        code.contains("final_name") && code.contains("east") && code.contains("green"),
+        "{code}"
+    );
+    assert!(!code.contains("overwritten"), "{code}");
+    assert!(code.contains("Selected by the role."), "{code}");
+    assert_eq!(
+        place(&web, "web.rcl", "param label:"),
+        "web/defaults/main/20-later/labels.yaml:2"
+    );
+    assert_eq!(
+        place(&web, "web.rcl", "param region:"),
+        "web/defaults/main/10-defaults.yml:2"
+    );
+    let mut read: Vec<_> = web.read.iter().map(|(p, _)| p.to_str().unwrap()).collect();
+    read.sort_unstable();
+    let mut expected = files.map(|(p, _)| p);
+    expected.sort_unstable();
+    assert_eq!(read, expected);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn role_value_directories_use_only_the_first_entry_and_skip_empty_files() {
+    let root = project(
+        "role-value-priority",
+        &[
+            ("app/tasks/main.yml", "- debug: {msg: '{{ label }}'}\n"),
+            (
+                "app/vars/main.yml/1.yaml",
+                "label: '{{ missing | unknown_filter }}'\n",
+            ),
+            ("app/vars/main.yml/2", "# Empty\n"),
+            ("app/vars/main.yml/3.yml", "label: winner\n"),
+            ("app/vars/main.yml/4.json", "null\n"),
+            ("app/vars/main.yaml", "invalid: [\n"),
+            ("app/vars/main/fallback.yml", "- invalid\n"),
+        ],
+    );
+    let app = module(&root, "app", LIMITS, Use::Import).unwrap();
+    let code = std::str::from_utf8(&app.files[0].1).unwrap();
+    assert!(
+        code.contains("\"winner\"") && !code.contains("missing"),
+        "{code}"
+    );
+    assert_eq!(app.read.len(), 5);
+    assert_eq!(
+        place(&app, "app.rcl", "winner"),
+        "app/vars/main.yml/3.yml:1"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn role_value_files_come_before_directories() {
+    let root = project(
+        "role-value-order",
+        &[
+            ("app/tasks/main.yml", "- debug: {msg: '{{ label }}'}\n"),
+            ("app/defaults/main.yml", "label: first\n"),
+            ("app/defaults/main.yaml", "label: second\n"),
+            ("app/defaults/main.json", "{\"label\":\"third\"}\n"),
+            ("app/defaults/main/first", "label: last\n"),
+        ],
+    );
+    for (selected, value) in [
+        ("main.yml", "first"),
+        ("main.yaml", "second"),
+        ("main.json", "third"),
+        ("main/first", "last"),
+    ] {
+        let app = module(&root, "app", LIMITS, Use::Import).unwrap();
+        let code = std::str::from_utf8(&app.files[0].1).unwrap();
+        assert!(code.contains(&format!("\"{value}\"")), "{code}");
+        assert_eq!(
+            app.read.len(),
+            2,
+            "{:?}",
+            app.read.iter().map(|(p, _)| p).collect::<Vec<_>>()
+        );
+        let path = format!("app/defaults/{selected}");
+        assert!(
+            app.read.iter().any(|(p, _)| p == Path::new(&path)),
+            "{path}"
+        );
+        fs::remove_file(root.join(path)).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn role_value_directories_keep_limits_and_fail_on_malformed_data() {
+    let var = "label: the_first_assignment_in_the_directory\n";
+    let task = "- debug: {msg: '{{ label }}'}\n";
+    let root = project(
+        "role-value-limits",
+        &[
+            ("app/tasks/main.yml", task),
+            ("app/vars/main/one.yml", var),
+            ("app/vars/main/two.yml", "label: last\n"),
+        ],
+    );
+    let run = |limits| rcl_convert::convert_in(&root, &[root.join("app")], limits);
+    let total = (task.len() + var.len() + "label: last\n".len()) as u64;
+    assert!(
+        run(Limits {
+            file: var.len() as u64,
+            project: total
+        })
+        .is_ok()
+    );
+    for limits in [
+        Limits {
+            file: var.len() as u64 - 1,
+            project: total,
+        },
+        Limits {
+            file: total,
+            project: total - 1,
+        },
+    ] {
+        let Err(error) = run(limits) else {
+            panic!("missed a role input limit")
+        };
+        assert!(error.to_string().contains("limit"), "{error}");
+    }
+    fs::write(root.join("app/vars/main/one.yml"), "- a list\n").unwrap();
+    let Err(error) = run(LIMITS) else {
+        panic!("ignored a malformed file")
+    };
+    assert!(
+        error.to_string().contains("vars/main/one.yml") && error.to_string().contains("mapping"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn role_value_directories_respect_the_project_and_do_not_follow_cycles() {
+    use std::os::unix::fs::symlink;
+    let dir = project(
+        "role-value-links",
+        &[
+            (
+                "project/app/tasks/main.yml",
+                "- debug: {msg: '{{ label }}'}\n",
+            ),
+            ("project/app/defaults/main/base.yml", "label: local_data\n"),
+            ("external/more.yml", "label: unrelated_data\n"),
+        ],
+    );
+    let root = dir.join("project");
+    let base = root.join("app/defaults/main");
+    for (link, target, reason) in [
+        ("outside", dir.join("external"), "outside"),
+        ("outside.yml", dir.join("external/more.yml"), "outside"),
+        ("cycle", base.clone(), "leads to a directory"),
+    ] {
+        let p = base.join(link);
+        symlink(target, &p).unwrap();
+        let Err(error) = rcl_convert::convert_in(&root, &[root.join("app")], LIMITS) else {
+            panic!("read {link}")
+        };
+        assert!(error.to_string().contains(reason), "{link}: {error}");
+        fs::remove_file(p).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn scoped_conversion_never_drops_a_role_task_above_a_limit() {
     let task = "- debug: {msg: retained_task}\n";
     let root = project("scoped-limit", &[("web/tasks/main.yml", task)]);

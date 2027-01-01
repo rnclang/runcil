@@ -73,8 +73,8 @@ impl Play<'_> {
                 return None;
             }
             let role = Role::load(self.project, name, &dir)?;
-            if role.defaults.is_some()
-                || role.vars.is_some()
+            if !role.defaults.is_empty()
+                || !role.vars.is_empty()
                 || role.meta.is_some()
                 || ["tasks", "handlers", "defaults", "vars", "meta"]
                     .iter()

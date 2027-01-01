@@ -1,0 +1,4 @@
+- include_vars: extra.yml
+- copy:
+    dest: "{{ out }}/selected"
+    content: "{{ single_name }}-{{ extra_name }}"
