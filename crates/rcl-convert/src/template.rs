@@ -500,7 +500,9 @@ impl Play<'_> {
         };
         let undefined = matches!(t.absent, Absent::Undefined(_));
         let value = match (&t.absent, e) {
-            (Absent::Undefined(_), Expr::Name(_)) => t.code.clone(),
+            (Absent::Undefined(name), Expr::Name(_)) if !crate::inventory::is_login(name) => {
+                t.code.clone()
+            }
             (Absent::Undefined(_), _) => format!("{} ?? null", t.at(level::OR)),
             _ => t.clone().present()?.code,
         };

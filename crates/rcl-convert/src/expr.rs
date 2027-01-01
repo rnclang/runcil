@@ -750,6 +750,21 @@ impl Play<'_> {
                 Found::Hidden(reason) => Err(reason),
             };
         }
+        if crate::inventory::is_login(name) {
+            // The inventory is independent of the transport, sudo and
+            // gathered facts. The user of a host can be missing.
+            let code = self.login_field(line);
+            let absent = if self.st.known.contains(&code) {
+                Absent::Never
+            } else {
+                self.stand_in(name, &Ty::Str)
+                    .unwrap_or_else(|| Absent::Undefined(name.to_owned()))
+            };
+            return Ok(Typed {
+                absent,
+                ..Typed::new(code, Ty::Str, level::ATOM)
+            });
+        }
         if let Some(fact) = name.strip_prefix("ansible_") {
             // Another caller of the module can have a variable with the name.
             self.observed.insert(name.to_owned());
@@ -873,6 +888,12 @@ impl Play<'_> {
         if let Some(take) = self.st.takes.last_mut() {
             take.assumed = true;
         }
+    }
+
+    /// The user of the host, before any overrides of the login session.
+    pub(crate) fn login_field(&mut self, line: usize) -> String {
+        self.project.reads_login.set(true);
+        format!("{}.user", self.host(line))
     }
 
     /// The parameter that gives the host of a run over an inventory.
@@ -2966,7 +2987,12 @@ impl Play<'_> {
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter
             // of a template that gets a missing field.
-            Absent::Undefined(_) if t.code.starts_with("args.") => ("is present", "is missing"),
+            Absent::Undefined(name)
+                if t.code.starts_with("args.")
+                    || crate::inventory::is_login(name) && !is_name(&t.code) =>
+            {
+                ("is present", "is missing")
+            }
             Absent::Undefined(_) if matches!(e, Expr::Name(_)) || is_name(&t.code) => {
                 ("has value", "is null")
             }

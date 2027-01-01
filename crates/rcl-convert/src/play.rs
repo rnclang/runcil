@@ -4282,7 +4282,24 @@ impl<'a> Play<'a> {
             return true;
         }
         let before = self.st.clone();
-        match self.value(name, arg, line) {
+        let value = self.value(name, arg, line).or_else(|reason| {
+            // Carry absence through earlier values of this play. The task
+            // at the end of the chain may supply a default or a guard.
+            let Some(input) = crate::undefined::missing_name(&reason) else {
+                return Err(reason);
+            };
+            let derived = matches!(self.lookup(input), Some(Found::Bound(b))
+                if matches!(b.absent, Absent::Undefined(_))
+                    && out.iter().any(|(id, _)| id == &b.ident));
+            if self.defaults || !(crate::inventory::is_login(input) || derived) {
+                return Err(reason);
+            }
+            self.st = before.clone();
+            let t = self.plain_or_null(name, arg, line)?;
+            let t = self.closed(t, name)?;
+            Ok((t.to_value(), t))
+        });
+        match value {
             Ok((value, t)) if self.defaults => {
                 self.st.pending.remove(name);
                 let read = |ident: &Option<String>| {
@@ -4347,6 +4364,7 @@ impl<'a> Play<'a> {
         self.remember(&ident, arg, false);
         let binding = Binding {
             yaml_type: arg.yaml_type(),
+            absent: t.absent,
             known: t.known,
             given: t.given,
             secret: t.secret,

@@ -1558,6 +1558,7 @@ left out shows a message in place of its work.
 | `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text, as the call has it: `web/a` for `roles: [web/a]`. A variable with this name does not change it, as in Ansible. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
+| `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 
 The package manager observation runs only when a task needs it, including
@@ -1687,7 +1688,7 @@ A run of the playbook itself takes the inventory as it is:
 | Ansible | Runcil |
 |---|---|
 | A host, a range such as `web[01:10]` | An entry of `hosts` for each host |
-| `ansible_host`, `ansible_port`, `ansible_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
+| `ansible_host`, `ansible_port`, `ansible_user` or `ansible_ssh_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
 | Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
 | Variables of a group or a host | `vars` of the group or the host |
 
@@ -1743,6 +1744,22 @@ These places are reported:
 A program that writes an inventory is not run, and a directory of inventories
 is not read: name each file.
 
+### The login of a host
+
+A task such as `copy` to `/home/{{ ansible_user }}/.profile` needs the
+login that the inventory gives the host. A run reads `host.user` for either
+spelling, also in a role or a template. A different SSH login from `--user`,
+the user of the controller and the account that runs a task with `become`
+do not supply or replace that value.
+
+The converter compares the two names after merging the variables of the
+groups and the host. If both are set, they must agree. Give a nonempty
+literal login or omit the variable. A numeric account is written as text.
+With neither name set, `is defined` is false and `default('deploy')` gives
+`deploy`. A chain of play variables such as `login` and `home` can pass
+that absence on to the task. A task that needs the value without a fallback fails before
+acting on that host. A skipped task does not require the value.
+
 ### A single local host
 
 An inventory with exactly one host and a literal `ansible_connection: local`
@@ -1757,7 +1774,9 @@ runcil run local/site.rcl --args-file local/hosts.args.yaml --dry-run
 The play must select the host, one of its groups or `all`, without a
 remote connection. You can write a single literal target as a string or
 a one-element list. The file includes only public values the scenario takes,
-including the parameters of embedded roles. A value the play sets takes
+including the parameters of embedded roles. Give a local login only with
+a play that reads it. It goes into the `host` argument as data and grants
+no permission to run locally. A value the play sets takes
 precedence over the inventory. Mapping keys must be strings at every depth.
 Converting the inventory alone gives
 all its public arguments. Omit unused ones before passing such a file to a

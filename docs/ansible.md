@@ -97,8 +97,10 @@ those of the playbook after it.
 - **Text or number.** On the line of a host in an INI file, Ansible reads
   `port="8080"` as the number 8080. If the parameter is a text, write
   `port='"8080"'`.
-- **User.** `--user` wins over `ansible_user` of a host. With Ansible, the
-  variable wins over `-u`.
+- **User.** For SSH, `--user` wins over `ansible_user` of a host. With Ansible,
+  the variable wins over `-u`. A task that reads `ansible_user` or
+  `ansible_ssh_user` still gets [the login of the host](convert.md#the-login-of-a-host)
+  from the inventory. Without it, use a default or test that the value is defined.
 - **Hosts.** `hosts` of the play can have names of hosts and groups, `all`,
   `!name` and `&name`, with a comma or a colon between them. `--limit` selects
   from the hosts of the play. A pattern such as `web*` or `web[0]` is an error. A
