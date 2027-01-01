@@ -1458,6 +1458,8 @@ The step goes through `found.iterations` with their positions, and takes the
 element of the first loop from the list at the same position:
 
 ```rcl
+param sites: list[string]
+
 fs.stat "/srv/$item" as found:
     each: item in sites
 
