@@ -27,6 +27,15 @@ use crate::{Kind, Line};
 /// Why something was not converted.
 pub type Reason = String;
 
+/// Where an observation made at the start of the play comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum FactSource {
+    #[default]
+    Observe,
+    FromCaller,
+    Unavailable,
+}
+
 /// The reason of a value that reads a variable of the play that is not
 /// converted yet.
 pub(crate) const WAIT: &str = "\u{0}wait";
@@ -251,9 +260,14 @@ pub struct State {
     /// A comparison had the name of a system or of a connection that Runcil
     /// does not have.
     pub(crate) foreign: bool,
+    /// Where this play or role can get observations from the start of the play.
+    pub(crate) gathering: FactSource,
+    /// A subset can omit the kernel release even if gathering is enabled.
+    pub(crate) gather_subset: bool,
+    /// A role receives the kernel release as a parameter from its caller.
+    pub(crate) kernel_release: Option<String>,
     /// One package manager observation per play, passed to included modules.
     pub(crate) manager: Option<String>,
-    pub(crate) manager_source: crate::package_manager::Source,
     /// The name of the step that finds systemd.
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
@@ -2399,6 +2413,7 @@ impl<'a> Play<'a> {
                         && !t.secret
                         && self.st.lines.len() == before.lines.len()
                         && self.st.facts == before.facts
+                        && self.st.kernel_release == before.kernel_release
                         && self.st.manager == before.manager =>
                 {
                     return Ok(t.code);
@@ -3687,6 +3702,43 @@ impl<'a> Play<'a> {
         out
     }
 
+    /// A role reads the observation made by its caller, even through
+    /// another role or an included file.
+    pub(crate) fn observed_parameter(
+        &mut self,
+        field: &str,
+        name: &str,
+        description: &str,
+        give: Give,
+    ) {
+        let doc = vec![description.to_owned()];
+        self.st.file.params.push(Param {
+            doc: doc.clone(),
+            name: name.into(),
+            ty: "string".into(),
+            default: None,
+            secret: false,
+        });
+        self.st.takes.push(Take {
+            name: format!("ansible_facts.{field}"),
+            ident: name.into(),
+            ty: Ty::Str,
+            default_yaml_type: None,
+            checked_type: None,
+            default: None,
+            nullable: false,
+            constant: false,
+            computed: false,
+            assumed: false,
+            inherited: false,
+            origin: None,
+            private: false,
+            given: Given::word(),
+            give,
+            doc,
+        });
+    }
+
     /// Converts the play `node` into a file.
     pub fn play(&mut self, node: &Node, end: usize) -> Option<File> {
         let entries = node.entries()?;
@@ -3727,8 +3779,9 @@ impl<'a> Play<'a> {
                 Some("true" | "yes" | "on" | "y" | "1")
             )
         }) {
-            self.st.manager_source = crate::package_manager::Source::Unavailable;
+            self.st.gathering = FactSource::Unavailable;
         }
+        self.st.gather_subset = node.get("gather_subset").is_some();
         self.read_play(node);
         self.outer.listeners = self.listeners_of_play(node);
         let mut file = File::default();
@@ -4314,6 +4367,7 @@ impl<'a> Play<'a> {
                     || [
                         &self.st.facts,
                         &self.st.systemd,
+                        &self.st.kernel_release,
                         &self.st.manager,
                         &self.st.host,
                     ]

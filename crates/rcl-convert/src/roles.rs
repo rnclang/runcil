@@ -728,6 +728,8 @@ pub enum Give {
     Host,
     /// The package manager observed by the calling play.
     Manager,
+    /// The release of the kernel running at the start of the play.
+    KernelRelease,
     /// Nothing: the role itself sets the variable.
     Nothing,
 }
@@ -1903,7 +1905,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     p.known = outer.known(project);
     p.withheld = outer.foreign.keys().cloned().collect();
     p.outer = outer;
-    p.st.manager_source = crate::package_manager::Source::FromCaller;
+    p.st.gathering = crate::play::FactSource::FromCaller;
     p.outer.sources = p.outer.sources.in_role(&role.name, &role.dir);
     p.role = Some(key(&role.dir));
     p.tasks_dir = Some(role.dir.join("tasks"));
@@ -2845,8 +2847,9 @@ impl Play<'_> {
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
         let given = self.given_outside(name, line);
-        if given.is_some() && crate::expr::is_fact(name) {
-            // For a caller without the variable, the name is that of the fact.
+        if given.is_some() && (name == "ansible_facts" || crate::expr::is_fact(name)) {
+            // Without the variable, the caller reads the gathered fact or
+            // dictionary. A module that takes an override cannot serve both.
             self.asked.insert(name.to_owned());
         }
         if given.is_none() && self.project.is_vaulted(name) {
@@ -4221,7 +4224,7 @@ impl Play<'_> {
         p.known = known;
         p.withheld = outer.foreign.keys().cloned().collect();
         p.outer = outer;
-        p.st.manager_source = crate::package_manager::Source::FromCaller;
+        p.st.gathering = crate::play::FactSource::FromCaller;
         p.uses.clone_from(&self.uses);
         p.words.clone_from(&self.words);
         p.counts.clone_from(&self.counts);
@@ -4663,7 +4666,7 @@ impl Play<'_> {
                 && !self.st.loops.contains(&take.ident)
                 && match take.give {
                     Give::Nothing => true,
-                    Give::Secret | Give::Manager => false,
+                    Give::Secret | Give::Manager | Give::KernelRelease => false,
                     Give::Host => self.st.host.is_none(),
                     Give::Value | Give::Omitted => self.lookup(&take.name).is_none(),
                 }
@@ -4728,6 +4731,10 @@ impl Play<'_> {
                 }
                 Give::Manager => {
                     let value = self.package_manager(line)?;
+                    given.push((take.ident.clone(), value.code));
+                }
+                Give::KernelRelease => {
+                    let value = self.kernel_release()?;
                     given.push((take.ident.clone(), value.code));
                 }
                 Give::Host => {
@@ -5306,7 +5313,11 @@ impl Play<'_> {
                 Give::Omitted => {
                     self.st.omitted.insert(take.ident.clone());
                 }
-                Give::Value | Give::Secret | Give::Manager | Give::Nothing => {}
+                Give::Value
+                | Give::Secret
+                | Give::Manager
+                | Give::KernelRelease
+                | Give::Nothing => {}
             }
             if !matches!(take.give, Give::Value | Give::Omitted) {
                 continue;

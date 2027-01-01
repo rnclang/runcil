@@ -17427,6 +17427,151 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
 }
 
 #[test]
+fn the_kernel_release_comes_from_the_same_target_as_the_kernel_name() {
+    let input = r#"- hosts: all
+  gather_facts: yes
+  vars:
+    system: literal
+    version: "{{ ansible_facts.kernel }}"
+  tasks:
+    - name: Choose modules
+      copy:
+        dest: "/tmp/{{ system }}"
+        content: "{{ ansible_system }} {{ ansible_kernel }} {{ version }} {{ ansible_facts['kernel'] }}"
+        mode: "0600"
+      tags: [modules]
+"#;
+    let (dir, status, scenario, report) = convert_text("running-kernel", input);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    assert!(scenario.contains("always"), "{scenario}");
+    assert!(scenario.contains(".kernelRelease"), "{scenario}");
+    assert!(!scenario.contains("param ansible_"), "{scenario}");
+    assert!(!scenario.contains("exec.read"), "{scenario}");
+    assert!(!dir.join("out/generated/package-manager.sh").exists());
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn kernel_facts_distinguish_injected_names_dictionaries_and_disabled_gathering() {
+    for (i, (settings, expr, outcome)) in [
+        ("  gather_facts: no\n", "ansible_kernel", "gather_facts"),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts.kernel",
+            "gather_facts",
+        ),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts['kernel']",
+            "gather_facts",
+        ),
+        (
+            "  gather_subset: ['!all', '!min']\n",
+            "ansible_kernel",
+            "gather_subset",
+        ),
+        ("", "ansible_facts.ansible_kernel", "ansible_kernel"),
+        ("", "ansible_facts['ansible_kernel']", "ansible_kernel"),
+        (
+            "  gather_facts: false\n  vars: {ansible_kernel: literal}\n",
+            "ansible_kernel",
+            "",
+        ),
+        (
+            "  vars: {ansible_facts: {kernel: literal}}\n",
+            "ansible_facts.kernel",
+            "",
+        ),
+        (
+            "  vars: {ansible_facts: {kernel: literal}}\n",
+            "ansible_facts['kernel']",
+            "",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!(
+            "- hosts: all\n{settings}  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("kernel-source-{i}"), &text);
+        assert_eq!(
+            status,
+            i32::from(!outcome.is_empty()),
+            "{i}\n{report}\n{scenario}"
+        );
+        if outcome.is_empty() {
+            assert!(scenario.contains("literal"), "{i}\n{scenario}");
+        } else {
+            assert!(report.contains(outcome), "{i}\n{report}");
+        }
+        assert!(!scenario.contains("facts as "), "{i}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_nested_role_uses_the_kernel_release_gathered_by_its_caller() {
+    for (i, (gather, status)) in [("false", 1), ("true", 0)].iter().enumerate() {
+        let book = format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n");
+        let dir = layout(
+            &format!("kernel-role-{i}"),
+            &[
+                ("a.yml", &book),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                (
+                    "roles/inner/tasks/main.yml",
+                    "- debug: {msg: '{{ ansible_facts.kernel }} / {{ ansible_kernel }}'}\n",
+                ),
+            ],
+        );
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, *status, "{i}\n{report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        if *status == 0 {
+            assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+            assert!(scenario.contains(".kernelRelease"), "{scenario}");
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{file}\n{log}");
+            }
+        } else {
+            assert!(report.contains("gather_facts"), "{report}");
+            assert!(!scenario.contains("facts as "), "{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_role_does_not_keep_an_earlier_callers_kernel_dictionary() {
+    let book = include_str!("../../../tests/compared/kernel-release/mixed.yml");
+    let tasks = include_str!("../../../tests/compared/kernel-release/roles/named/tasks/main.yml");
+    let dir = layout(
+        "kernel-roles",
+        &[("a.yml", book), ("roles/named/tasks/main.yml", tasks)],
+    );
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+    assert!(!scenario.contains("param ansible_"), "{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn package_manager_fact_is_observed_once_per_play_on_the_target() {
     let source = r#"- hosts: all
   gather_facts: yes

@@ -1567,6 +1567,7 @@ left out shows a message in place of its work.
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `run.dryRun`. Use `--dry-run` for the counterpart of an Ansible run with `--check`. The play and its roles see the same mode. A guard can skip a probe of a service that is yet to start. A true guard still cannot make a dry run perform a write |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
+| `ansible_kernel`, `ansible_facts.kernel`, `ansible_facts['kernel']` | `system.kernelRelease`, including the suffix of the running kernel |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
@@ -1574,6 +1575,14 @@ left out shows a message in place of its work.
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
+
+The kernel name and release come from the same observation on the target.
+For example, `/lib/modules/{{ ansible_kernel }}` uses a release such as
+`6.12.17-cloud-amd64` even on version `12` of the distribution. A role gets
+the release from its caller. An explicit variable can supply a value when
+gathering is off. Replacing `ansible_kernel` leaves the dictionary alone,
+and replacing the dictionary leaves `ansible_kernel` alone. A cached fact,
+a later `setup` task or a custom `gather_subset` needs review.
 
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation
