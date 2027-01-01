@@ -345,7 +345,7 @@ impl Play<'_> {
         let Some(Scalar::Template(text)) = file.scalar() else {
             return Ok(None);
         };
-        if let Some(tasks) = each_item(node, text) {
+        if let Some(tasks) = each_item(node, key) {
             if ignores && node.get("register").is_some() {
                 return Err("a registered file loop that ignores errors is not converted".into());
             }
@@ -607,9 +607,10 @@ pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
     Some(out)
 }
 
-/// A task for each item of a loop over literal values, if `src` reads the
-/// item. Each of them has the value in the place of the item.
-pub(crate) fn each_item(node: &Node, src: &str) -> Option<Vec<Node>> {
+/// A separate task for each file known at conversion time.
+pub(crate) fn each_item(node: &Node, key: &str) -> Option<Vec<Node>> {
+    let options = node.get(key)?;
+    let src = options.get("src")?.text()?;
     let list = LOOPS.iter().find_map(|k| node.get(k))?;
     let mut item = "item";
     if let Some(control) = node.get("loop_control") {
@@ -640,13 +641,13 @@ pub(crate) fn each_item(node: &Node, src: &str) -> Option<Vec<Node>> {
         }
     }
     let items = list.items()?;
-    let literal =
-        |n: &Node| matches!(Arg::of(n).scalar(), Some(s) if !matches!(s, Scalar::Template(_)));
     let plain = |n: &Node| match n.entries() {
         Some(fields) => fields.iter().all(|(_, v)| literal(v)),
         None => literal(n),
     };
-    if items.is_empty() || !items.iter().all(plain) {
+    if items.is_empty()
+        || !items.iter().all(plain) && !fixed_sources(node, key, options, item, items)
+    {
         return None;
     }
     let task = |value: &Node| {
@@ -676,6 +677,61 @@ pub(crate) fn each_item(node: &Node, src: &str) -> Option<Vec<Node>> {
         task
     };
     Some(items.iter().map(task).collect())
+}
+
+fn literal(n: &Node) -> bool {
+    matches!(Arg::of(n).scalar(), Some(s) if !matches!(s, Scalar::Template(_)))
+}
+
+/// A destination can depend on the target without changing the file we
+/// embed. Substitute the whole expression only in `dest`. A read elsewhere
+/// could use it as a controller path or change when it is evaluated.
+fn fixed_sources(node: &Node, key: &str, options: &Node, item: &str, items: &[Node]) -> bool {
+    let field = |name| {
+        let arg = Arg::of(options.get(name)?);
+        let Scalar::Template(text) = arg.scalar()? else {
+            return None;
+        };
+        let expr = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+        match jinja::parse(expr).ok()? {
+            Expr::Attr(base, name) if matches!(*base, Expr::Name(ref n) if n == item) => Some(name),
+            _ => None,
+        }
+    };
+    let (Some(source), Some(target)) = (field("src"), field("dest")) else {
+        return false;
+    };
+    if source == target
+        || options
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .any(|(k, v)| !matches!(k.text(), Some("src" | "dest")) && still_reads(v, item))
+        || node.entries().unwrap_or_default().iter().any(|(k, v)| {
+            !k.text()
+                .is_some_and(|k| k == key || LOOPS.contains(&k) || k == "loop_control")
+                && still_reads(v, item)
+        })
+    {
+        return false;
+    }
+    items.iter().all(|entry| {
+        let Some(src) = entry.get(&source) else {
+            return false;
+        };
+        if Arg::of(src).literal_text().is_none() || entry.get(&target).is_none() {
+            return false;
+        }
+        entry
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .all(|(k, v)| match Arg::of(v).scalar() {
+                Some(Scalar::Template(t)) => k.text() == Some(target.as_str()) && !reads(t, item),
+                Some(_) => true,
+                None => false,
+            })
+    })
 }
 
 /// Whether `text` has the word `name`.

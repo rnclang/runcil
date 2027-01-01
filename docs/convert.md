@@ -1305,6 +1305,13 @@ that the input has for it.
   `when: files.changed` to reload a service once. Per-item results, a loop
   that reads its own result, and registered file loops that ignore errors
   or set their own failure or change tests still need a rewrite.
+- A loop can pair a fixed source file with a destination that depends on
+  the target. For example, `src: "{{ item.src }}"` and `dest: "{{ item.dest }}"`
+  can read `{src: blue, dest: "{{ dirs.data }}/first"}`. Only `blue` is
+  selected on the controller. Each destination is evaluated when its step
+  runs. The two fields must be distinct, the task must use each as a whole
+  and only in that option, and the destination cannot refer to the loop
+  variable. The other fields in the list must be literal.
 - A name with a fact of the system, as in `{{ ansible_os_family }}.conf.j2`,
   becomes a step with a condition for each file, as for an include.
 - A name that one variable gives, such as the default of a role, becomes a step

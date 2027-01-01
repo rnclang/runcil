@@ -20626,6 +20626,127 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn file_item_destinations_keep_expressions_on_the_target() {
+    for (index, (module, keyword, var, folder)) in [
+        ("ansible.builtin.copy", "loop", "item", "files"),
+        ("template", "with_items", "entry", "templates"),
+        ("ansible.legacy.template", "with_list", "item", "templates"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - MODULE:
+        src: "{{ VAR.source }}"
+        dest: "{{ VAR.target }}"
+        mode: "0600"
+      KEYWORD:
+        - source: blue
+          target: "{{ out }}/one"
+        - source: green
+          target: "{{ out }}/two"
+      loop_control: {loop_var: VAR}
+      register: result
+    - debug: {msg: installed}
+      when: result is changed
+"#
+        .replace("MODULE", module)
+        .replace("KEYWORD", keyword)
+        .replace("VAR", var);
+        let dir = layout(
+            &format!("item-dest-{index}"),
+            &[
+                ("site.yml", &play),
+                (&format!("{folder}/blue"), "blue\n"),
+                (&format!("{folder}/green"), "green\n"),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "exported"]);
+        assert_eq!(code, 0, "{log}");
+        let text = fs::read_to_string(dir.join("exported/site.rcl")).unwrap();
+        assert!(
+            text.contains("param out: string")
+                && text.contains("/one")
+                && text.contains("/two")
+                && !text.contains("param item:")
+                && !text.contains("param entry:")
+                && text.matches("mode: 0o600").count() == 2,
+            "{text}"
+        );
+        let (status, report) = runcil(&dir, &["check", "exported/site.rcl"]);
+        assert_eq!(status, 0, "{report}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_item_destinations_do_not_expand_unknown_controller_files() {
+    for (i, entry) in [
+        "source: '{{ asset }}', target: '{{ out }}/one'",
+        "source: '{{ item.target }}', target: '{{ out }}/two'",
+        "source: blue, target: '{{ item.source }}'",
+        "source: blue, target: '{{ out }}/one', extra: '{{ missing }}'",
+        "source: ../blue, target: '{{ out }}/one'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = r#"- hosts: all
+  tasks:
+    - copy:
+        src: "{{ item.source }}"
+        dest: "{{ item.target }}"
+      loop:
+        - {PAIR}
+"#
+        .replace("PAIR", entry);
+        let dir = layout(
+            &format!("item-dest-refuse-{i}"),
+            &[("site.yml", &play), ("files/blue", "blue\n")],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "exported"]);
+        assert_eq!(code, 1, "{entry}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_item_destinations_keep_expressions_out_of_other_options() {
+    for (i, options) in [
+        "dest: '{{ item.target }}', mode: '{{ item.target }}'",
+        "dest: '/srv/{{ item.target }}'",
+        "dest: '{{ item.source }}'",
+        "dest: !unsafe '{{ item.target }}'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = r#"- hosts: all
+  tasks:
+    - copy: {src: "{{ item.source }}", OPTIONS}
+      loop:
+        - source: blue
+          target: "{{ out }}/one"
+"#
+        .replace("OPTIONS", options);
+        let dir = layout(
+            &format!("item-dest-use-{i}"),
+            &[("site.yml", &play), ("files/blue", "blue\n")],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "exported"]);
+        assert_eq!(code, 1, "{options}: {log}");
+        assert!(log.contains("not converted:"), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[test]
 fn loops_keep_their_failures_handlers_and_protected_lists() {
     let handler = "  handlers:\n    - name: h\n      debug: {msg: h}\n";
