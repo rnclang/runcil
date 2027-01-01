@@ -1,0 +1,16 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {xs: [a, b]}
+  tasks:
+    - command: "echo {{ item }}"
+      loop: "{{ xs }}"
+      register: r
+    - set_fact: {xs: [c, d]}
+    - command: "echo {{ item }}"
+      loop: "{{ xs }}"
+      register: s
+    - shell: "echo {{ item.item }} >> {{ out }}/log"
+      loop: "{{ r.results }}"
+    - shell: "echo {{ item.item }} >> {{ out }}/log"
+      loop: "{{ s.results }}"

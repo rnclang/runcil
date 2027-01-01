@@ -1,0 +1,11 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {m: 0o740}
+  tasks:
+    - shell: "mkdir -p {{ out }}/d/s && echo a > {{ out }}/d/f && echo b > {{ out }}/d/s/g && chmod 766 {{ out }}/d/s/g && chmod 600 {{ out }}/d/f"
+    - file: {path: "{{ out }}/d", state: directory, recurse: yes, mode: "u=rwX,g=rX,o=r"}
+      register: r
+    - file: {path: "{{ out }}/d", state: directory, recurse: yes, mode: "u=rwX,g=rX,o=r"}
+      register: q
+    - copy: {dest: "{{ out }}/r", content: "{{ r is changed }} {{ q is changed }}", mode: "0600"}

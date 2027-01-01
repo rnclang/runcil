@@ -31,10 +31,13 @@ pub(crate) fn between_quotes(before: &[Part], code: &str) -> Result<(), Reason> 
 }
 
 /// A value that no line has, to find the place of an insertion again.
-const MARK: Part = Part::Words(String::new());
+fn mark() -> Part {
+    Part::Words("\u{1}".into())
+}
 
-/// The text of [`MARK`] in the words of [`texts`].
-const MARK_TEXT: &str = "\0\0";
+/// The text of [`mark`] in the words of [`texts`]. Two insertions next to each
+/// other have another one between them.
+const MARK_TEXT: &str = "\0\u{1}\0";
 
 /// The lists that a line joins with spaces: the code of each one and the texts
 /// of its elements.
@@ -62,7 +65,7 @@ impl Play<'_> {
         let (mut parts, lists) = self.line_parts(text, one_word, line)?;
         for (code, given) in lists {
             // Between two spaces, whatever the other parts of the line are.
-            let alone = [Part::Text(" ".into()), MARK, Part::Text(" ".into())];
+            let alone = [Part::Text(" ".into()), mark(), Part::Text(" ".into())];
             if let Some(t) = given.texts.iter().find(|t| !one_word(&alone, 1, t)) {
                 return Err(split_text(t, &format!("an element of {code}")));
             }
@@ -302,7 +305,7 @@ fn one_word(parts: &[Part], at: usize, t: &str) -> bool {
 /// How all the texts stand at the index `at` of the line. `None` if no
 /// insertion gives the words of Ansible.
 fn place(parts: &[Part], at: usize, given: &[String]) -> Option<Place> {
-    let marked = with(parts, at, MARK)?;
+    let marked = with(parts, at, mark())?;
     let read: Vec<(&String, Option<Vec<String>>)> = given
         .iter()
         .map(|t| (t, with(parts, at, Part::Text(t.clone()))))

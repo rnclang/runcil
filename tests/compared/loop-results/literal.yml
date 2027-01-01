@@ -1,0 +1,11 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - command: "echo {{ t }}-x"
+      loop: [p, q]
+      loop_control: {loop_var: t}
+      register: r
+      changed_when: false
+    - shell: "echo {{ item.t }} {{ item.stdout }} {{ item.rc }} {{ item.changed }} >> {{ out }}/log"
+      with_items: "{{ r.results }}"

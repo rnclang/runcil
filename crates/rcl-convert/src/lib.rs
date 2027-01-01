@@ -8,6 +8,7 @@
 //! becomes a step `fail` with the text of the input above it, and a line of
 //! the report. docs/convert.md lists what is converted and how.
 
+mod accounts;
 mod apt_source;
 mod args;
 mod arithmetic;
@@ -38,6 +39,8 @@ mod passwd;
 mod play;
 mod plays;
 mod published;
+mod recurse;
+mod repeated;
 mod results;
 mod roles;
 mod sets;

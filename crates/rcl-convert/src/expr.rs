@@ -1598,6 +1598,7 @@ impl Play<'_> {
                     ..Typed::new(code, Ty::Any, level::ATOM)
                 })
             }
+            Ty::Result(_) if let Some(element) = self.origin(&b.code, name) => Ok(element),
             Ty::Result(kind) => {
                 let output = name.starts_with("stdout") || name.starts_with("stderr");
                 let secret = output && self.st.protected.contains(&b.code)
@@ -1708,7 +1709,9 @@ impl Play<'_> {
     /// A field of `r.stat` of the module `stat`.
     fn stat_field(&mut self, r: &Typed, name: &str) -> Result<Typed, Reason> {
         let output = format!("{}.output", r.code);
-        let exists = if r.absent == Absent::Never {
+        // The checker wants the other form for an item of a loop's result.
+        let plain = r.absent == Absent::Never && !self.st.origins.contains_key(&r.code);
+        let exists = if plain {
             Typed::test(
                 format!("{output} has value"),
                 level::TEST,
@@ -3806,6 +3809,46 @@ impl Play<'_> {
                         list.code
                     ),
                 );
+            }
+        }
+        // A `stat` that was skipped or failed has no such field, and one of a
+        // missing path has only `exists`.
+        if let Expr::Attr(stat, name) = e
+            && let Some(kind) = match name.as_str() {
+                "exists" => Some(None),
+                "isdir" => Some(Some("directory")),
+                "isreg" => Some(Some("file")),
+                "islnk" => Some(Some("link")),
+                _ => None,
+            }
+            && d.constant() == Some(true)
+            && !also_false
+            && matches!(&**stat, Expr::Attr(_, name) if name == "stat")
+        {
+            let stat = self.expr(stat, None, line)?;
+            let done = format!("{}.succeeded", stat.code);
+            let output = format!("{}.output", stat.code);
+            let skips = stat.ty == Ty::Stat && stat.absent != Absent::Never;
+            if stat.ty == Ty::Stat && (skips || kind.is_some()) {
+                let (mut yes, mut no) = (Vec::new(), Vec::new());
+                if skips {
+                    yes.push(format!("not {done}"));
+                    no.push(done);
+                }
+                match kind {
+                    None => {
+                        yes.push(format!("{output} has value"));
+                        no.push(format!("not {output} has value"));
+                    }
+                    Some(kind) => {
+                        yes.push(format!("not {output} has value"));
+                        yes.push(format!("{output}.kind == \"{kind}\""));
+                        no.push(format!("{output} has value"));
+                        no.push(format!("{output}.kind != \"{kind}\""));
+                    }
+                }
+                let (yes, no) = (yes.join(" or "), no.join(" and "));
+                return Ok(Typed::test(yes, level::OR, no, level::AND));
             }
         }
         // The checker does not compare a value with one of another type, so

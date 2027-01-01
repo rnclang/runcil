@@ -1,0 +1,8 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {m: 488, t: "0711"}
+  tasks:
+    - shell: "mkdir -p {{ out }}/d/e && echo a > {{ out }}/d/f"
+    - file: {path: "{{ out }}/d", state: directory, recurse: yes, mode: "{{ m }}"}
+    - file: {path: "{{ out }}/d/e", state: directory, recurse: yes, mode: "{{ t }}"}

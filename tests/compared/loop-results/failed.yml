@@ -1,0 +1,11 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - command: "test {{ item }} = a"
+      loop: [a, b]
+      register: r
+      failed_when: false
+    - shell: "echo {{ item.item }} {{ item.rc }} >> {{ out }}/log"
+      loop: "{{ r.results }}"
+      when: item.rc != 0

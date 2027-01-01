@@ -190,6 +190,17 @@ pub struct State {
     /// The values of `include_vars` that only facts of the system choose. They
     /// are the same for each item of a loop.
     pub(crate) steady: HashSet<String>,
+    /// The name for the results of the task, if a later loop goes through
+    /// them. Its own list needs a name then.
+    pub(crate) awaited: Option<String>,
+    /// The values that stand in front of the step of the task.
+    pub(crate) ahead: Vec<(String, Value)>,
+    /// What the loop of the task goes through, and the same for the tasks
+    /// whose results have a name.
+    pub(crate) source: Option<crate::repeated::Source>,
+    pub(crate) sources: HashMap<String, crate::repeated::Source>,
+    /// The element of an earlier loop that belongs to a result.
+    pub(crate) origins: HashMap<String, crate::repeated::Origin>,
     /// The name of the result that each item of the loop registers.
     pub(crate) repeated: Option<String>,
     /// Template loops inside the task. Their names take precedence even over
@@ -361,9 +372,9 @@ const NO_LIMIT: &str = "1000000000";
 
 /// The binding of a repeated step and a limit that no list of this size
 /// can reach, even when every item fails.
-struct Repetition {
-    clause: String,
-    limit: String,
+pub(crate) struct Repetition {
+    pub(crate) clause: String,
+    pub(crate) limit: String,
 }
 
 /// The keywords that a block or a task gives to the tasks inside it.
@@ -888,6 +899,8 @@ pub struct Play<'a> {
     pub(crate) counts: HashMap<String, HashMap<String, usize>>,
     /// The directory of the tasks of the role.
     pub(crate) tasks_dir: Option<PathBuf>,
+    /// The file that `tasks_from` names, if the role has one.
+    pub(crate) entry: Option<PathBuf>,
     /// The directories where roles are.
     pub(crate) role_dirs: Vec<PathBuf>,
     /// The variables that are being converted are defaults of a role.
@@ -1015,6 +1028,7 @@ impl<'a> Play<'a> {
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
+            entry: None,
             role_dirs: vec![dir.join("roles"), dir.to_owned()],
             defaults: false,
             typed: false,
@@ -1137,6 +1151,8 @@ impl<'a> Play<'a> {
             };
         }
         self.st.used.insert(candidate.clone());
+        // An earlier loop over results can have had the name.
+        self.st.origins.remove(&candidate);
         let place = (self.input.path.to_string(), line);
         self.st.names.insert(candidate.clone(), place);
         if candidate != name {
@@ -2087,6 +2103,12 @@ impl<'a> Play<'a> {
         }
         self.st.vars = inh.vars.clone();
         self.st.repeated = None;
+        self.st.ahead.clear();
+        self.st.awaited = node
+            .get("register")
+            .and_then(Node::text)
+            .filter(|name| self.reads_results(name))
+            .map(str::to_owned);
         self.st.known.clone_from(&inh.known);
         self.st.tests.clear();
         if let Some(when) = node.get("when") {
@@ -2277,7 +2299,13 @@ impl<'a> Play<'a> {
             self.st.stale_index = false;
         }
         // item stays bound for when and environment.
-        let items = self.finish_steps(node, short, ops, &inh, title, &when, each, delegate);
+        let ahead = std::mem::take(&mut self.st.ahead);
+        let mut items = self.finish_steps(node, short, ops, &inh, title, &when, each, delegate);
+        if let Ok(items) = &mut items
+            && !ahead.is_empty()
+        {
+            items.insert(0, Item::Values(Vec::new(), ahead));
+        }
         self.st.item = None;
         self.st.quiet = false;
         self.st.repeated = None;
@@ -2439,6 +2467,13 @@ impl<'a> Play<'a> {
             _ if condition.is_some() => loop_input(l).ok().flatten(),
             _ => None,
         };
+        self.st.source = None;
+        if matches!(keyword, "loop" | "with_items" | "with_list")
+            && let Some(e) = loop_input(l).ok().flatten()
+            && let Some(repetition) = self.each_result(&e, name, l.line)?
+        {
+            return Ok(repetition);
+        }
         let tested = |e: &Expr| condition.is_some_and(|w| uses::tests(w, e));
         let positions = input
             .as_ref()
@@ -2510,6 +2545,33 @@ impl<'a> Play<'a> {
                 t => t.present()?,
             },
         };
+        // A step reads its list before its condition.
+        let guarded = |list: &Typed| {
+            let mut tests: Vec<String> = Vec::new();
+            for known in when.iter().flat_map(|w| &w.yes) {
+                let test = format!("{known} has value");
+                if reads_ident(&list.code, known) && !tests.contains(&test) {
+                    tests.push(test);
+                }
+            }
+            (!tests.is_empty())
+                .then(|| format!("{} if {} else []", list.at(level::OR), tests.join(" and ")))
+        };
+        let list = match self.st.awaited.take() {
+            Some(result) if !list.secret && !value::is_name(&list.code) => {
+                let list = match guarded(&list) {
+                    Some(code) => Typed {
+                        code,
+                        level: level::IF,
+                        parts: None,
+                        ..list
+                    },
+                    None => list,
+                };
+                self.named_list(&result, list, l.line)?
+            }
+            _ => list,
+        };
         let ty = match list.ty {
             Ty::List(t) if flatten && matches!(*t, Ty::List(_)) => {
                 return Err("with_items over a list of lists is not converted: use flatten".into());
@@ -2520,18 +2582,7 @@ impl<'a> Play<'a> {
         };
         let ident = self.fresh(name, l.line, "loop variable");
         self.st.loops.insert(ident.clone());
-        // A step reads its list before its condition.
-        let mut tests: Vec<String> = Vec::new();
-        for known in when.iter().flat_map(|w| &w.yes) {
-            let test = format!("{known} has value");
-            if reads_ident(&list.code, known) && !tests.contains(&test) {
-                tests.push(test);
-            }
-        }
-        let code = match tests.is_empty() {
-            true => list.code.clone(),
-            false => format!("{} if {} else []", list.at(level::OR), tests.join(" and ")),
-        };
+        let code = guarded(&list).unwrap_or_else(|| list.code.clone());
         let (names, binding) = if let Some(source) = positions {
             let item = self.free_ident("element");
             self.st.loops.insert(item.clone());
@@ -2560,6 +2611,13 @@ impl<'a> Play<'a> {
             )
         };
         self.st.used.remove(&binding.ident);
+        if binding.position.is_none() && !binding.pair {
+            self.st.source = Some(crate::repeated::Source {
+                code: code.clone(),
+                name: name.to_owned(),
+                element: binding.clone(),
+            });
+        }
         self.st.item = Some((name.to_owned(), binding));
         // The limit is public, so it cannot be the size of a protected list.
         let mut words = Vec::new();
@@ -2795,6 +2853,11 @@ impl<'a> Play<'a> {
             _ => None,
         };
         let judged = |c: &Typed| c.constant() != Some(false);
+        // Ansible judges the result of all the steps together.
+        let several = ops.len() > 1 && ops.iter().any(|op| op.looks);
+        if several && looked.is_none() && node.get("failed_when").is_some() && !never_fails {
+            return Err("failed_when of a task that becomes several steps is not converted".into());
+        }
         if looked.is_some()
             && (changed_when.as_ref().is_some_and(judged)
                 || node.get("failed_when").is_some() && !never_fails)
@@ -3052,6 +3115,12 @@ impl<'a> Play<'a> {
                 task.command_preview = original;
                 task.unplanned = unplanned;
                 self.st.registered.insert(alias.clone(), task);
+                self.st.sources.remove(&alias);
+                if each.is_some()
+                    && let Some(source) = self.st.source.take()
+                {
+                    self.st.sources.insert(alias.clone(), source);
+                }
                 let kind = if each.is_some() {
                     typed::Kind::Loop
                 } else if module == "lineinfile" {

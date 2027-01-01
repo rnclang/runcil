@@ -318,12 +318,12 @@ case where the converter first makes a separate task for each file.
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. With `daemon_reload: true`, `systemd.reload` of `std/systemd` runs first. A Boolean expression such as `"{{ unit is changed }}"` guards only that reload. The service step still runs when the unit is unchanged. A literal `masked` adds `systemd.mask`. The step sets or removes the persistent mask before the service checks whether the unit is enabled or running. A mask together with a request to start or enable the unit is reported, as are `scope` other than `system` and `daemon_reexec`. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks` and `trim_blocks`, here or in a first line `#jinja2:` of the template, change how the converter reads the template. The other options of that line, such as `variable_start_string`, are reported. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
 | `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result, for `content: @embed(...)`), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak` for literal and computed destinations), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. Without `mode`, a new file gets `0644` whatever the umask is, and Ansible takes the umask of the connection into account: with `077` it gives `0600`. Write `mode` where this matters. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. For `remote_src: true`, see [Files on the managed host](#files-on-the-managed-host). |
-| `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`, `touch`), `owner`, `group`, `mode`, `src` of a link. `touch` becomes a step `fs.stat`, a `file` with an empty content if nothing is there, and a `file` with the attributes otherwise. A file that exists also gets the time of now, with the command `touch`, unless `modification_time` and `access_time` are `preserve`. If a directory is there, a `touch` with `owner`, `group` or `mode` fails. Ansible gives the `owner`, `group` and `mode` of a `directory` also to each directory that it creates above it, and the step creates those with the mode `0o755`: the first such task gets a note. `recurse` and `hard` are reported. The `owner`, `group` and `mode` of a link go to what it points to, as in Ansible, if something is there: that needs a whole path in `src`, and a relative one is reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way. A `directory` whose path is a symbolic link to one fails, and Ansible accepts the link. `link` also makes a link to a path that does not exist, and Ansible fails there without `force` |
+| `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`, `touch`), `owner`, `group`, `mode`, `src` of a link. `touch` becomes a step `fs.stat`, a `file` with an empty content if nothing is there, and a `file` with the attributes otherwise. A file that exists also gets the time of now, with the command `touch`, unless `modification_time` and `access_time` are `preserve`. If a directory is there, a `touch` with `owner`, `group` or `mode` fails. Ansible gives the `owner`, `group` and `mode` of a `directory` also to each directory that it creates above it, and the step creates those with the mode `0o755`: the first such task gets a note. With `recurse: true`, a read-only `find` looks for a file or a directory below the path with another owner, group or mode, and `chown`, `chgrp` and `chmod` run if there is one. So a second run changes nothing, and a preview shows the change. It follows links, as Ansible does. A symbolic mode that changes a part of the permissions, such as `go-w` or `u=rwX,g=rX`, works in the same way, also without `recurse`. `=` also takes the set-user-ID, set-group-ID or sticky bit of its class away, as in Ansible. `s`, `t`, `+x` without a class and `g=u` are reported, and so is `default(omit)` together with `recurse`. The path has to be absolute, and with `state: file` no directory. `hard` is reported. The `owner`, `group` and `mode` of a link go to what it points to, as in Ansible, if something is there: that needs a whole path in `src`, and a relative one is reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way. A `directory` whose path is a symbolic link to one fails, and Ansible accepts the link. `link` also makes a link to a path that does not exist, and Ansible fails there without `force` |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. If `regexp` does not find the new line, the pattern is `(?:regexp)\|^the new line$`, so that the second run finds it. Flags such as `(?i)` move to the start of the pattern and hold for the new line too. If the pattern finds several lines, the step fails, and Ansible replaces the last of them: a note says so once. `state: absent` fails for a file that does not exist. A line with a line break, other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found; the step fails for a file with only one of the two markers), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
-| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
+| `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `comment` as `description`, `shell`, `home`, `system`, `state`. A text replaces the whole account description, including any commas. An empty string clears it. An omitted or null value leaves it alone. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported. `remove` and `force` of an account that goes become the command `userdel` with these flags. `password` takes a hash, as in Ansible: a step compares it with `/etc/shadow`, and `chpasswd -e` sets it if it differs, or with `update_password: on_create` only for a new account. An empty text, or one with a colon or a line break, fails before the account is made. Any other text that is no hash is set as it is, as in Ansible, and nobody can log in with it: a note says so if the playbook has the text. If a run stops between the account and its password, `on_create` does not set it later, and a note says so. The hash goes through standard input, so no list of processes shows it. The filter `password_hash` is reported, and so are an empty password, `password_lock` and `generate_ssh_key` |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `deb822_repository` | `file` under `/etc/apt/sources.list.d` | a present repository with a lowercase name of letters, digits and hyphens, `uris`, `suites`, `types`, `components`, `architectures`, `enabled` and `mode`. URIs and suites can use the distribution release. An absolute `signed_by` path refers to a keyring that must already exist on the target host. Only a literal `file` lookup embeds an armored public key in the scenario. Conversion checks the boundaries of that public block. Verify the key before use. A key URL is reported. The step leaves the package index alone |
@@ -1180,6 +1180,14 @@ session than the module has (`become: false` under `become`, or another
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
 
+A role can have a file of tasks in a subdirectory of `tasks/`, or use one
+outside of the role. Such a file finds other files in an order of its own. An
+include looks in the role first, then in `tasks/` beside the playbook, beside
+the playbook, and last beside the file. An import looks in `tasks/` of the
+directory in which Ansible is started, then beside the file. For a file of
+handlers it is `handlers/` there. Where the converter would take another file
+than Ansible can, the task is reported.
+
 For `include_tasks`, `include_role`, `import_tasks` and `import_role`, the short
 name and the `ansible.builtin.` and `ansible.legacy.` names follow the same
 rules for tags, conditions and the scope of the tasks. A module in another
@@ -1461,6 +1469,36 @@ no result. The converter writes a value in its place, such as `r.text ?? ""` and
 `r.exitCode ?? -1`; Ansible stops at an undefined variable there. Where the task
 tolerates a failure it is `r.exitCode ?? 2`, because Ansible gives a program
 that is not installed the status 2. Other uses of loop results are reported.
+
+A task can also go through the results of an earlier loop in the same file:
+
+```yaml
+- stat: {path: "/srv/{{ item }}"}
+  loop: "{{ sites }}"
+  register: found
+- file: {path: "/srv/{{ item.item }}", state: directory}
+  loop: "{{ found.results }}"
+  when: not item.stat.exists
+```
+
+The step goes through `found.iterations` with their positions, and takes the
+element of the first loop from the list at the same position:
+
+```rcl
+param sites: list[string]
+
+fs.stat "/srv/$item" as found:
+    each: item in sites
+
+directory "/srv/$(sites[position])":
+    when: not item.output has value
+    each: position, item in found.iterations
+```
+
+A list that stands in the first task gets a name for that. The results can have
+`list` and `default([])` behind them. Another filter, such as `selectattr`, is
+reported, because an expression of Runcil has no positions. So are a loop over
+`include_tasks` or a role, and results of a task that becomes several steps.
 In `until`, `failed_when` and `changed_when`, the registered name becomes
 `result`. `changed` of a command is always true in
 Ansible, or what `changed_when` gives, so `r is changed` becomes `true` or that

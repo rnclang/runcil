@@ -1,0 +1,15 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - stat: {path: "{{ out }}/{{ item.p }}"}
+      loop:
+        - {p: a, m: "0700", t: "x y"}
+        - {p: b, m: "0711", t: 'q "r"'}
+      register: st
+    - file: {path: "{{ out }}/{{ item.item.p }}", state: directory}
+      loop: "{{ st.results }}"
+      when: not item.stat.exists
+    - shell: "echo '{{ d['item']['t'] }}' {{ d.stat.exists }} >> {{ out }}/log"
+      loop: "{{ st['results'] }}"
+      loop_control: {loop_var: d}

@@ -1,0 +1,10 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - shell: "id -un > {{ out }}/who; mkdir -p {{ out }}/d && echo a > {{ out }}/d/f"
+    - command: id -un
+      register: me
+    - file: {path: "{{ out }}/d", state: directory, recurse: yes, owner: "{{ me.stdout }}", mode: "0755"}
+      register: r
+    - copy: {dest: "{{ out }}/r", content: "{{ r is changed }}", mode: "0600"}

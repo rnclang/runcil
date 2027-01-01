@@ -1,0 +1,19 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {go: true, off_: false}
+  tasks:
+    - when: go
+      block:
+        - command: "echo {{ item }}"
+          loop: [a, b]
+          register: r
+        - shell: "echo {{ item.item }} {{ item.stdout }} >> {{ out }}/log"
+          loop: "{{ r.results }}"
+    - when: off_
+      block:
+        - command: "echo {{ item }}"
+          loop: [a, b]
+          register: q
+        - shell: "echo {{ item.item }} {{ item.stdout }} >> {{ out }}/log"
+          loop: "{{ q.results }}"

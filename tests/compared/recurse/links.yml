@@ -1,0 +1,13 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  handlers:
+    - name: h
+      copy: {dest: "{{ out }}/handled", content: h, mode: "0600"}
+  tasks:
+    - shell: "mkdir -p {{ out }}/d {{ out }}/other && echo a > {{ out }}/other/f && ln -s ../other {{ out }}/d/l && chmod 600 {{ out }}/other/f"
+    - file: {path: "{{ out }}/d", state: directory, recurse: yes, mode: "0755"}
+      notify: h
+    - file: {path: "{{ out }}/new", state: directory, recurse: yes, mode: "0700"}
+    - file: {path: "{{ out }}/{{ item.p }}", state: directory, recurse: yes, mode: "{{ item.m }}"}
+      loop: [{p: l1, m: "0711"}, {p: l2, m: "0701"}]
