@@ -847,6 +847,20 @@ modules/web` writes the module to the top of the output directory; for a
 playbook it stands in `roles/web/`. Another role with this name, from a
 different directory, gets `roles/web_2/`, so their files stay apart.
 
+A playbook at the root of a role can name it with
+`role: "{{ playbook_dir }}"`. The converter reads the role from that
+directory, including its defaults and handlers. It needs a main file of
+tasks there. It never searches for a role with the same last path component.
+The short form `roles: ["{{ playbook_dir }}"]` works too. Other computed
+role names still need manual work. Quote names such as `"15"` and `"yes"`.
+Ansible rejects numbers and Booleans even if a directory has that name.
+
+The path that selects the role is fixed at conversion. If a step uses
+`role_name`, `ansible_role_name` or `role_path` as text in this role,
+Ansible gives it the absolute directory of the playbook. Pass that directory
+with `--playbook-dir` when running the scenario. The export can then move
+between checkouts. A variable that would replace the directory is reported.
+
 When you name one playbook and one role, the converter reads the playbook
 first in either input order. For example, `runcil convert site.yml roles/web
 -o out` uses the module that the playbook exports for that role. This lets a
