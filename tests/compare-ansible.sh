@@ -6,7 +6,8 @@
 #
 # A case is a directory. Each .yml file in it that starts with a play is a
 # playbook, unless another one imports it, and gets the directory for its files
-# in the variable out.
+# in the variable out. Start each play with "- hosts:". Each numbered
+# scenario of a converted playbook gets the same arguments and directory.
 #   check.sh additional comparisons that need their own project layout,
 #            given the absolute path of runcil. A case may have only this file.
 #   runs     one variable for each run, such as flag=true
@@ -16,8 +17,7 @@
 #   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
 #            imports the files of Ansible, and nothing is converted before
 #   direct   if it exists, Runcil runs the playbook only as it is, because
-#            convert does not read the variables of the hosts, and writes a
-#            scenario for each play
+#            for instance if it uses host variables or imports other plays
 #   bin/     programs that stand in for those of the system. OUT is the
 #            directory out
 #
@@ -89,12 +89,36 @@ with_ansible() {
     fi
 }
 
+# Run each play in order. A failure stops the sequence.
+apply_plays() {
+    log=$1
+    shift
+    : >"$log"
+    i=1
+    while [ "$i" -le "$plays" ]; do
+        entry=$scenario
+        if [ "$plays" -gt 1 ]; then entry=${scenario%.rcl}-$i.rcl; fi
+        [ -f "$entry" ] || fail "$run: missing $entry"
+        OUT=$work/b PATH=$path "$runcil" run "$entry" --out "$work/b" "$@" \
+            >>"$log" 2>&1 </dev/null || return $?
+        i=$((i + 1))
+    done
+}
+
+# Keep the exported scenario for the next row of runs when the original
+# playbook runs after it.
 # compare LABEL SCENARIO [RUNCIL-OPTION], after with_ansible
-compare() {
+compare() (
     run=$1 scenario=$2
     shift 2
+    plays=1
+    if [ -n "$as_it_is" ] && [ "$scenario" != "$playbook" ]; then
+        plays=$(grep -c '^- hosts:' "$playbook")
+    fi
     if [ -e "$case/playbook-dir" ]; then
-        if "$runcil" run "$scenario" --dry-run --out "$work/b" "$@" >"$work/missing" 2>&1 ||
+        first=$scenario
+        if [ "$plays" -gt 1 ]; then first=${scenario%.rcl}-1.rcl; fi
+        if "$runcil" run "$first" --dry-run --out "$work/b" "$@" >"$work/missing" 2>&1 ||
             ! grep -Fq 'the parameter playbook_dir is required' "$work/missing"; then
             cat "$work/missing" >&2
             fail "$run: expected a required directory of the entry playbook"
@@ -104,15 +128,13 @@ compare() {
     rm -rf "$work/b"
     mkdir "$work/b"
     converted=0
-    OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
-        >"$work/b.log" 2>&1 </dev/null || converted=$?
+    apply_plays "$work/b.log" "$@" || converted=$?
     if [ -e "$case/repeat" ]; then
         [ "$converted" -eq 0 ] || fail "$run: the first application failed"
         diff -r "$work/a" "$work/b" ||
             fail "$run: the first application differs"
-        OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
-            >"$work/b-again.log" 2>&1 </dev/null || fail "$run: the repeat failed"
-        grep -q ', 0 changed,' "$work/b-again.log" ||
+        apply_plays "$work/b-again.log" "$@" || fail "$run: the repeat failed"
+        [ "$(grep -c ', 0 changed,' "$work/b-again.log")" -eq "$plays" ] ||
             fail "$run: Runcil changed the repeat"
     fi
     list "$work/a" >"$work/a.list"
@@ -122,10 +144,10 @@ compare() {
         diff -r "$work/a" "$work/b" && [ $((ansible > 0)) -eq $((converted > 0)) ]; then
         echo "$run: the same"
     else
-        cat "$work/a.log" "$scenario" "$work/b.log" >&2
+        cat "$work/a.log" "$entry" "$work/b.log" >&2
         fail "$run: Ansible ends with the status $ansible, Runcil with $converted, or the files differ"
     fi
-}
+)
 
 # Gives the modules below a directory the names of a system in place of facts.
 pretend() {

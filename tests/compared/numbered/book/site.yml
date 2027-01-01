@@ -1,0 +1,21 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - copy:
+        content: "first {{ flavor }}"
+        dest: "{{ out }}/first"
+        mode: "0600"
+
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - stat:
+        path: "{{ out }}/first"
+      register: earlier
+    - copy:
+        content: "second {{ flavor }}"
+        dest: "{{ out }}/second"
+        mode: "0640"
+      when: earlier.stat.exists
