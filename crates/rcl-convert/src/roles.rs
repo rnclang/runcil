@@ -1004,7 +1004,7 @@ pub(crate) struct Role {
     pub dir: PathBuf,
     /// The named entry and the files it includes, or empty for the default entry.
     selected: Vec<PathBuf>,
-    /// Files reached from tasks or handlers outside the directories we scan.
+    /// Files included by the default tasks or handlers, with any extension.
     shared: Vec<PathBuf>,
     defaults: Option<(Input, Node)>,
     vars: Option<(Input, Node)>,
@@ -1086,7 +1086,7 @@ fn words_of_role(role: &Role, book: Option<&Path>, read: &mut HashSet<String>) {
     let inputs = parts
         .iter()
         .flat_map(|part| files_below(&role.dir.join(part)));
-    for path in role.task_sources().chain(inputs) {
+    for path in role.task_sources(|_| true).chain(inputs) {
         if let Some(text) = disk::words(path) {
             let mut words = Vec::new();
             names_in(&text, &mut words);
@@ -1228,19 +1228,15 @@ impl Role {
         if entry.is_some() {
             role.selected = role.tasks.iter().flat_map(files).collect();
         }
-        // All passes need the same files, including the caller that decides
-        // which defaults the role can see. Keep the spelling of the first path.
-        let extra: Vec<_> = project.ahead(|| {
+        // The caller that decides which defaults the role can see also
+        // needs the files that tasks and handlers include.
+        role.shared = project.ahead(|| {
             let tasks = role.tasks.iter().filter(|_| entry.is_none());
             tasks
                 .chain(&role.handlers)
                 .flat_map(|part| files(part).skip(1))
                 .collect()
         });
-        if !extra.is_empty() {
-            let mut seen: HashSet<_> = role.task_files().map(|p| key(&p)).collect();
-            role.shared = extra.into_iter().filter(|p| seen.insert(key(p))).collect();
-        }
         let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
         parts
             .iter()
@@ -1248,22 +1244,25 @@ impl Role {
             .then_some(role)
     }
 
-    fn task_sources(&self) -> impl Iterator<Item = PathBuf> {
+    fn task_sources(&self, scan: impl Fn(&Path) -> bool) -> impl Iterator<Item = PathBuf> {
         let tasks = if !self.selected.is_empty() {
             self.selected.clone()
         } else {
             files_below(&self.dir.join("tasks"))
         };
+        // Each pass chooses which files to scan. An explicit include always
+        // counts, but a second spelling must not count the same setter twice.
+        let mut seen = HashSet::new();
         tasks
             .into_iter()
             .chain(files_below(&self.dir.join("handlers")))
+            .filter(move |path| scan(path))
             .chain(self.shared.iter().cloned())
+            .filter(move |path| self.shared.is_empty() || seen.insert(key(path)))
     }
 
     fn task_files(&self) -> impl Iterator<Item = PathBuf> {
-        self.task_sources().filter(|path| {
-            is_yaml(path) || self.selected.contains(path) || self.shared.contains(path)
-        })
+        self.task_sources(|path| is_yaml(path) || self.selected.iter().any(|p| p == path))
     }
 
     fn validates_arguments(&self) -> bool {

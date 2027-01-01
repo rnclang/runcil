@@ -19493,6 +19493,47 @@ fn a_role_reads_defaults_in_shared_task_files() {
 }
 
 #[test]
+fn each_source_contributes_its_setters_once_regardless_of_extension() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("one-setter-{}", std::process::id()));
+    let tasks = dir.join("roles/C/tasks");
+    let main = tasks.join("main.yml");
+    for (name, source) in [
+        ("extra.inc", "extra.inc"),
+        ("extra.yml", "extra.yml"),
+        ("extra.inc", "sub/../extra.inc"),
+        ("extra.yml", "sub/../extra.yml"),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(tasks.join("sub")).unwrap();
+        fs::write(
+            dir.join("site.yml"),
+            "- hosts: localhost\n  gather_facts: false\n  roles: [{role: C, k: keep}]\n",
+        )
+        .unwrap();
+        fs::write(
+            &main,
+            format!("- include_tasks: {source}\n- command: 'echo {{{{ k }}}}'\n"),
+        )
+        .unwrap();
+        fs::write(
+            tasks.join(name),
+            "- set_fact: {k: ignored}\n  when: false\n",
+        )
+        .unwrap();
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+        assert_eq!(code, 0, "{source}: {log}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{source}: {log}");
+        let play = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(play.contains("\"keep\""), "{source}: {play}");
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+        assert_eq!(code, 0, "{source}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_role_behind_a_file_of_tasks_has_its_own_default() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("role-defaults-{}", std::process::id()));
