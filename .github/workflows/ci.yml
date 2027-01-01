@@ -55,6 +55,7 @@ jobs:
       - name: Test the Linux deployment checks
         run: |
           python3 -B tests/deployments/test_check.py
+          python3 -B tests/deployments/test_upgrade.py
           python3 -B tests/deployments/check.py
 
       - name: Format
