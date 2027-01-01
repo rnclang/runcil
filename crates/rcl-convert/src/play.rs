@@ -4755,13 +4755,8 @@ fn symbol(tag: &str) -> String {
 /// The short name of the include or the import that a task is.
 fn include_of(node: &Node) -> Option<&str> {
     node.entries()?.iter().find_map(|(k, _)| {
-        let key = k.text()?;
-        let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);
-        matches!(
-            short,
-            "include_tasks" | "include_role" | "import_tasks" | "import_role"
-        )
-        .then_some(short)
+        let short = modules::builtin_name(k.text()?);
+        modules::is_include(short).then_some(short)
     })
 }
 
@@ -4782,10 +4777,9 @@ pub(crate) fn applies_tags(node: &Node) -> bool {
         out
     };
     let args = include_of(node).and_then(|module| {
-        node.entries()?.iter().find_map(|(k, args)| {
-            let key = k.text()?;
-            (key.strip_prefix("ansible.builtin.").unwrap_or(key) == module).then_some(args)
-        })
+        node.entries()?
+            .iter()
+            .find_map(|(k, args)| (modules::builtin_name(k.text()?) == module).then_some(args))
     });
     let Some([(key, applied)]) = args.and_then(|a| a.get("apply")?.entries()) else {
         return false;

@@ -157,6 +157,15 @@ const MODULES: &[&str] = &[
     "mysql_db",
 ];
 
+/// The built-in spellings that task analysis and module dispatch accept.
+/// Leave other collections intact, even if they have a task of the same name.
+pub(crate) fn builtin_name(module: &str) -> &str {
+    module
+        .strip_prefix("ansible.builtin.")
+        .or_else(|| module.strip_prefix("ansible.legacy."))
+        .unwrap_or(module)
+}
+
 /// The short name of a module of the subset, or `None` for any other
 /// module. `ansible.builtin.copy` is `copy`.
 pub fn short_name(module: &str) -> Option<&'static str> {
@@ -165,11 +174,9 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         return Some(short);
     }
     let short = module
-        .strip_prefix("ansible.builtin.")
-        .or_else(|| module.strip_prefix("ansible.legacy."))
-        .or_else(|| module.strip_prefix("ansible.posix."))
+        .strip_prefix("ansible.posix.")
         .or_else(|| module.strip_prefix("community.general."))
-        .unwrap_or(module);
+        .unwrap_or_else(|| builtin_name(module));
     if module.starts_with("ansible.posix.")
         && !matches!(short, "authorized_key" | "sysctl" | "mount")
         || module.starts_with("community.general.")
