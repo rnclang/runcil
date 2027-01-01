@@ -1,0 +1,44 @@
+- hosts: all
+  gather_facts: false
+  connection: local
+  vars:
+    dirs:
+      data: "{{ out }}"
+  tasks:
+    - name: Install two files
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - src: blue
+          dest: "{{ dirs.data }}/first"
+        - src: green
+          dest: "{{ dirs.data }}/second"
+      register: installed
+    - name: Render a template
+      template:
+        src: "{{ config.source }}"
+        dest: "{{ config.path }}"
+        mode: "0640"
+      loop:
+        - source: blue.conf.j2
+          path: "{{ out }}/rendered"
+      loop_control:
+        loop_var: config
+    - name: Install the same files again
+      copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0600"
+      with_items:
+        - src: blue
+          dest: "{{ dirs.data }}/first"
+        - src: green
+          dest: "{{ dirs.data }}/second"
+      register: repeated
+    - name: Record the two results
+      copy:
+        content: "installed once\n"
+        dest: "{{ out }}/once"
+      when: installed is changed and repeated is not changed
