@@ -1,0 +1,1 @@
+- template: {src: service.j2, dest: "{{ out }}/role", mode: "0600"}

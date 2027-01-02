@@ -1,0 +1,6 @@
+service:
+  WORKER_PORT: 9000
+  EXECUTOR_INSTANCES: "{{ replicas | default(1) }}"
+  DRIVER_MEMORY: 1g
+  LOG_ENABLED: true
+  spark.driver.cores: 2

@@ -13484,6 +13484,95 @@ fn an_inline_loop_has_its_own_scope() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn mixed_template_fields_keep_their_types_outside_simple_insertions() {
+    let task = "    - template: {src: config.j2, dest: /sample}\n";
+    let value = "{z: 0, a: text, B: true, x: false}";
+    let dotted = "{z.last: 0, a-b: text, a.b: true, a_b: false}";
+    for (name, body, allowed) in [
+        (
+            "plain",
+            "{% for k, v in settings.items() %}\n{{ k }}={{ v }}\n{% endfor %}",
+            true,
+        ),
+        (
+            "sorted",
+            "values:{% for k, v in settings | dictsort %} {{ v }}{% endfor %}",
+            true,
+        ),
+        (
+            "branch",
+            "{% for k, v in settings.items() %}{% if v %}{{ k }}{% endif %}{% endfor %}",
+            false,
+        ),
+        (
+            "guard",
+            "{% for k, v in settings.items() if v %}\n{{ v }}\n{% endfor %}",
+            false,
+        ),
+        (
+            "filter",
+            "{% for k, v in settings.items() %}{{ v | upper }}{% endfor %}",
+            false,
+        ),
+        (
+            "comparison",
+            "{% for k, v in settings.items() %}{{ v == 0 }}{% endfor %}",
+            false,
+        ),
+    ] {
+        for (scope, vars) in [
+            (
+                "play",
+                format!("  vars:\n    settings: {value}\n  tasks:\n{task}"),
+            ),
+            (
+                "task",
+                format!("  tasks:\n{task}      vars:\n        settings: {value}\n"),
+            ),
+            (
+                "play-config",
+                format!("  vars:\n    settings: {dotted}\n  tasks:\n{task}"),
+            ),
+            (
+                "task-config",
+                format!("  tasks:\n{task}      vars:\n        settings: {dotted}\n"),
+            ),
+        ] {
+            let play = format!("- hosts: all\n  gather_facts: false\n{vars}");
+            let dir = layout(
+                &format!("mixed-{scope}-{name}"),
+                &[("site.yml", &play), ("templates/config.j2", body)],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            if allowed {
+                assert_eq!(code, 0, "{scope} {name}: {log}");
+                for entry in ["site.yml", "out/site.rcl"] {
+                    let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                    assert_eq!(code, 0, "{scope} {name}: {log}");
+                }
+            } else {
+                assert_eq!(code, 1, "{scope} {name}: {log}");
+                assert!(log.contains("different types"), "{scope} {name}: {log}");
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn mixed_template_fields_leave_typed_tasks_alone() {
+    let play = "- hosts: all\n  gather_facts: false\n  vars:\n    settings: {z: 0, a: text}\n  tasks:\n    - debug: {msg: '{{ item.value }}'}\n      loop: '{{ settings | dict2items }}'\n      when: item.value\n";
+    let (dir, code, _, report) = convert_text("mixed-entries-task", play);
+    assert_eq!(code, 1, "{report}");
+    assert!(
+        report.contains("the values of dict2items have different types"),
+        "{report}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn task_variables_do_not_capture_inner_template_names() {
     for name in ["item", "result"] {

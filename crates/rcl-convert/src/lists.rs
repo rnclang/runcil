@@ -64,6 +64,10 @@ fn named(filter: &str, args: &[Expr]) -> Result<(String, Args), Reason> {
 /// order of the keys ignores the case.
 pub(crate) const FOLDED: &str = "folded keys";
 
+/// Only the converter can supply this hint. The space rules out a
+/// keyword argument in Jinja.
+pub(crate) const PRINT_VALUES: &str = "print values";
+
 impl Play<'_> {
     pub(crate) fn list_filter(
         &mut self,
@@ -316,7 +320,11 @@ impl Play<'_> {
         line: usize,
         guarded: bool,
     ) -> Result<Typed, Reason> {
-        let folded = match args.named.as_slice() {
+        let (print_only, named) = match args.named.as_slice() {
+            [(name, Expr::Bool(true)), rest @ ..] if name == PRINT_VALUES => (true, rest),
+            named => (false, named),
+        };
+        let folded = match named {
             [] => None,
             [(name, Expr::Bool(folded))] if name == FOLDED => Some(*folded),
             _ => return Err("the filter dict2items with arguments is not converted".into()),
@@ -340,6 +348,11 @@ impl Play<'_> {
         };
         let mut ty: Option<Ty> = None;
         let mut values = Vec::new();
+        let print = print_only
+            && fields
+                .iter()
+                .all(|field| matches!(field.ty, Ty::Str | Ty::Int | Ty::Bool))
+            && fields.windows(2).any(|pair| pair[0].ty != pair[1].ty);
         let mut fields: Vec<&Field> = fields.iter().collect();
         match folded {
             None => {}
@@ -348,7 +361,13 @@ impl Play<'_> {
         }
         for f in fields {
             let value = Expr::Attr(Box::new(e.clone()), f.name.clone());
-            let value = self.expr(&value, None, line)?.present()?;
+            let mut value = self.expr(&value, None, line)?.present()?;
+            if print {
+                value = Typed {
+                    secret: value.secret,
+                    ..Typed::joined(value.into_parts()?)
+                };
+            }
             let common = match &ty {
                 None => Some(value.ty.clone()),
                 Some(ty) => ty.common(&value.ty),
