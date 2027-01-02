@@ -1720,7 +1720,8 @@ left out shows a message in place of its work.
 | Fact | Runcil |
 |---|---|
 | `ansible_distribution`, compared with a name | `system.os.id`: `RedHat` is `rhel`, `Ubuntu` is `ubuntu` |
-| `ansible_os_family`, compared with a name, also after `\| lower` | `system.os.family`. With `\| lower` it also has a value in other places, where Arch Linux gets the name `archlinux` that it has in Ansible. Without it, another place is reported, because the names differ |
+| `ansible_os_family`, compared with a name, also after `\| lower` | `system.os.family`. With `\| lower`, Arch Linux gets the spelling `archlinux` used by Ansible |
+| `ansible_distribution` and `ansible_os_family` in task text | A lookup by `system.os.id` or `system.os.family` gives the name that Ansible writes. The gathered dictionary uses `ansible_facts.distribution` and `ansible_facts.os_family` |
 | `ansible_distribution_major_version` | `system.os.major ?? 0`, a number. Ansible has a text, and there `'10' >= '8'` is false. So a comparison with `<`, `<=`, `>` or `>=` and a text gets a note; one after `\| int` compares numbers in Ansible too |
 | `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9`. With `\| int` it is the major version, as Python reads `24.04` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
@@ -1747,6 +1748,20 @@ The gathered dictionary takes precedence over a role default named
 is reported. Give the default its own name. An explicit dictionary in
 the variables of a play, role or task can supply `pkg_mgr`, even when
 the name that reads it comes first in the same mapping.
+
+When a task writes `{{ ansible_distribution }} / {{ ansible_os_family }}`,
+it needs the names that Ansible would write. For example, on a host with
+ID `rhel` and family `redhat` both names are `RedHat`. On `opensuse-leap`
+the names are `openSUSE Leap` and `Suse`. A filter such as `lower` on the
+distribution applies to the name, so `rhel` gives `redhat`.
+
+The converter uses a table of known names and reports its use. A role
+gets the IDs from the play. On an unknown ID the first task to read
+the name stops before the operation (`RCL4004`). A skipped task needs no
+name. Write the expression in the task. An alias in play or role variables,
+a role argument or a separate template file can require the name earlier
+or in another scope. The converter reports these cases. As for the package
+manager, a play without gathered facts needs an explicit value.
 
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation

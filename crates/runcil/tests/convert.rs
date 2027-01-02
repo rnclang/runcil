@@ -16870,10 +16870,6 @@ const REPORTED: &[(&str, &str)] = &[
         "{% for %} in a string is not converted",
     ),
     (
-        "ansible_distribution",
-        "Ansible writes the name of a system differently",
-    ),
-    (
         "ansible_memtotal_mb",
         "the fact ansible_memtotal_mb is not converted",
     ),
@@ -18447,6 +18443,141 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
         assert_eq!(status, 1, "{text}\n{report}");
         assert!(scenario.contains("fail "), "{text}\n{scenario}");
         assert!(report.contains("not converted:"), "{text}\n{report}");
+    }
+}
+
+#[test]
+fn system_text_respects_the_source_of_the_name() {
+    for (i, (settings, expr, outcome)) in [
+        ("", "ansible_distribution", "distributionName"),
+        ("", "ansible_facts.distribution | lower", "distributionName"),
+        ("", "ansible_facts['os_family']", "familyName"),
+        ("", "ansible_os_family", "familyName"),
+        (
+            "  gather_facts: no\n",
+            "ansible_distribution",
+            "gather_facts",
+        ),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts.os_family",
+            "gather_facts",
+        ),
+        (
+            "  gather_subset: ['!all', '!min']\n",
+            "ansible_distribution | lower",
+            "gather_subset",
+        ),
+        (
+            "",
+            "ansible_facts.ansible_os_family",
+            "the gathered dictionary",
+        ),
+        (
+            "  vars: {ansible_distribution: Custom}\n",
+            "ansible_distribution",
+            "Custom",
+        ),
+        (
+            "  vars: {ansible_facts: {distribution: Custom}}\n",
+            "ansible_facts.distribution",
+            "Custom",
+        ),
+        (
+            "  vars: {ansible_facts: {os_family: Custom}}\n",
+            "ansible_facts['os_family']",
+            "Custom",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = format!(
+            "- hosts: all\n{settings}  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("system-text-{i}"), &body);
+        match outcome {
+            "distributionName" | "familyName" | "Custom" => {
+                assert_eq!(status, 0, "{body}\n{report}");
+                assert!(scenario.contains(outcome), "{body}\n{scenario}");
+                assert_eq!(
+                    scenario.contains("facts as "),
+                    outcome != "Custom",
+                    "{scenario}"
+                );
+                for entry in ["a.yml", "out/a.rcl"] {
+                    let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                    assert_eq!(code, 0, "{body}\n{log}\n{scenario}");
+                }
+            }
+            _ => {
+                assert_eq!(status, 1, "{body}\n{report}\n{scenario}");
+                assert!(report.contains(outcome), "{body}\n{report}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_text_of_an_os_name_must_not_be_needed_before_the_task() {
+    let vars = "label: 'OS {{ ansible_distribution | lower }}'\n";
+    let play = "- hosts: all\n  roles: [show]\n";
+    let task = "- debug: {msg: '{{ label }}'}\n  when: false\n";
+    for (i, (main, other)) in [
+        ("- hosts: all\n  vars: {label: 'OS {{ ansible_distribution | lower }}'}\n  roles: [show]\n", None),
+        ("- hosts: all\n  roles:\n    - role: show\n      vars: {label: 'OS {{ ansible_distribution | lower }}'}\n", None),
+        (play, Some("roles/show/vars/main.yml")),
+        (play, Some("roles/show/defaults/main.yml")),
+    ].into_iter().enumerate() {
+        let mut files = vec![("site.yml", main), ("roles/show/tasks/main.yml", task)];
+        if let Some(path) = other {
+            files.push((path, vars));
+        }
+        let dir = layout(&format!("system-early-{i}"), &files);
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(status, 1, "{i} {log}");
+        assert!(log.contains("before the task") && log.contains("distribution"), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn system_text_uses_the_caller_in_nested_roles() {
+    for gather in ["true", "false"] {
+        let play = format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n");
+        let dir = layout(
+            &format!("system-text-role-{gather}"),
+            &[
+                ("site.yml", &play),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                (
+                    "roles/inner/tasks/main.yml",
+                    "- debug: {msg: \"{{ ansible_distribution }} / {{ ansible_os_family }}\"}\n",
+                ),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        if gather == "true" {
+            assert_eq!(code, 0, "{log}");
+            let main = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+            assert_eq!(main.matches("facts as ").count(), 1, "{main}");
+            assert!(
+                main.contains("system.os.id") && main.contains("system.os.family"),
+                "{main}"
+            );
+            for entry in ["site.yml", "out/site.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{log}\n{main}");
+            }
+        } else {
+            assert_eq!(code, 1, "{log}");
+            assert!(log.contains("gather_facts"), "{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
