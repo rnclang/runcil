@@ -1797,10 +1797,12 @@ For example, `node[z:A]` gives `nodez` and `nodeA`.
 **Child groups.** A group can have several parents. In INI, give each
 group a `[name]` or `[name:children]` section. It can come after the first
 reference or `[name:vars]`. Write a comment as `web # text` after a child name.
-Conversion and a direct run stop on a cycle or an undefined group. They
-also stop if `all` or `ungrouped` is a child, or if `ungrouped` has children.
+Ansible already puts `ungrouped` under `all`. You can list it there.
+Conversion and a direct run stop on a cycle, an undefined group, `all` as
+a child, `ungrouped` below another parent or children of `ungrouped`.
 Ansible manages membership in those two groups. Treating them as ordinary
-children could send a play to additional hosts.
+children could send a play to additional hosts. A group or section with
+a YAML null value, including `!!null null`, is empty.
 
 A variable that an inventory sets decides about the parameters of the
 scenario. It gives the parameter its type, also for a list of mappings. A

@@ -54,6 +54,10 @@ ansible-playbook -i hosts.yml -c local compare.yml
 # These forms must name the same machines, including the transition
 # from lowercase to uppercase and an empty set of host variables.
 cat > names.ini <<'EOF'
+alpha
+[all:children]
+ungrouped
+top
 [top:children]
 web
 branch
@@ -68,7 +72,14 @@ no
 node[z:A][01:03:2]
 EOF
 cat > names.yml <<'EOF'
+empty: !!null null
+all:
+  children:
+    ungrouped:
+      hosts: {alpha: {}}
+    top: {}
 top:
+  vars: !!null null
   children:
     branch:
       vars: {level: middle}
@@ -91,7 +102,9 @@ cat > check-names.yml <<'EOF'
     - ansible.builtin.assert:
         that:
           - groups.web | sort == ['123', '2026-03-01', 'no', 'nodeA01', 'nodeA03', 'nodez01', 'nodez03']
-          - result.hosts | list | sort == groups.web | sort
+          - groups.ungrouped == ['alpha']
+          - result.hosts | list | sort == groups.all | sort
+          - result.hosts.alpha.groups | default([]) | difference(['ungrouped']) == []
           - groups.top | sort == groups.web | sort
     - ansible.builtin.assert:
         that:

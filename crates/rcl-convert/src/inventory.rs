@@ -595,12 +595,14 @@ impl Inventory<'_> {
         if depth > 64 {
             return Err(self.error(node.line, "the groups are nested too deeply"));
         }
-        if !node.is_null() && node.entries().is_none() {
+        // The scalar reader also recognizes an explicit YAML `!!null`.
+        let empty = |n: &Node| matches!(crate::value::scalar(n), Some(Scalar::Null));
+        if node.entries().is_none() && !empty(node) {
             return Err(self.error(node.line, "a group needs a mapping or an empty value"));
         }
         for (key, value) in node.entries().unwrap_or_default() {
             let section = key.text().unwrap_or_default();
-            if value.is_null() {
+            if empty(value) {
                 continue;
             }
             // A single name can stand in the place of a mapping.
@@ -803,7 +805,8 @@ impl Inventory<'_> {
         let mut parents: BTreeMap<_, _> = self.groups.keys().map(|name| (name, 0usize)).collect();
         for (name, group) in &self.groups {
             for (child, &line) in &group.children {
-                if child == "all" || child == "ungrouped" {
+                // Ansible already puts ungrouped directly under all.
+                if child == "all" || (child == "ungrouped" && name != "all") {
                     return Err(self.error(line, format!("cannot use {child:?} as a child group")));
                 }
                 if name == "ungrouped" {

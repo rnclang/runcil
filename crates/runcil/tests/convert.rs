@@ -19978,6 +19978,28 @@ fn inventory_names_keep_explicit_strings_ini_names_and_valid_ranges() {
 
 #[cfg(unix)]
 #[test]
+fn inventory_names_keep_empty_groups_and_the_builtin_ungrouped_child() {
+    let mut failures = Vec::new();
+    for (i, (file, hosts)) in [
+        ("hosts.ini", "alpha\n[all:children]\nungrouped\nweb\n[web]\nbeta\n"),
+        ("hosts.yml", "all:\n  children:\n    ungrouped: {hosts: {alpha: {}}}\n    web: {hosts: {beta: {}}}\n"),
+        ("hosts.yml", "empty: !!null null\nweb: {hosts: {alpha: {}, beta: {}}}\n"),
+        ("hosts.yml", "empty: {hosts: !!null null}\nweb: {vars: !!null null, children: !!null null, hosts: {alpha: {}, beta: {}}}\n"),
+    ]
+    .into_iter().enumerate() {
+        let dir = layout(&format!("builtin-child-{i}"), &[(file, hosts)]);
+        let (code, log) = runcil(&dir, &["convert", file, "-o", "out"]);
+        let text = fs::read_to_string(dir.join("out/hosts.yaml")).unwrap_or_default();
+        if code != 0 || !text.contains("alpha") || !text.contains("beta") || text.contains("null") {
+            failures.push(format!("{i}: {log}\n{text}"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
 fn inventory_login_keeps_the_selected_hosts_value() {
     let play = r#"- hosts: web
   gather_facts: false
