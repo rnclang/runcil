@@ -55,9 +55,19 @@ def synthetic_pins(harness, cases):
         pin.update(basis="latest-compatible", core="2.22.1", python="3.13.18",
                    dependencies={"fixture": digest("pinned files")}, reason="test only",
                    limitations="Synthetic controller")
+        if case["id"] == "p0088":
+            pin["unsupported"] = ["The fixture dependency requires another core"]
         raw = json.dumps(pin)
         (folder / (case["id"] + ".json")).write_text(raw)
         case["controller"] = {"core": pin["core"], "pin": digest(raw)}
+        if "unsupported" in pin:
+            case["controller"]["unsupported"] = pin["unsupported"]
+            case["validation"] = {
+                "original": True, "dependencies": pin["dependencies"],
+                "warnings": ["Synthetic version warning"], "log": digest("original execution"),
+                "checks": "Review installed files, permissions and service state on every host",
+                "expected": {h: p["apply"][1] for h, p in case["ansible"].items()},
+            }
 
 
 def stage(checkout):
@@ -162,6 +172,20 @@ class ControllerPolicy(unittest.TestCase):
         self.pin.symlink_to(HERE / "controllers" / self.pin.name)
         self.assertNotEqual(run("--references", command=self.command).returncode, 0)
 
+    def test_an_unsupported_reference_needs_a_specific_deviation(self):
+        for value in (None, True, [], [""], [1], "reviewed"):
+            self.pin.write_text(json.dumps({**self.data, "unsupported": value}))
+            self.assertNotEqual(run("--references", command=self.command).returncode, 0)
+        case = json.loads((HERE / "controllers/p0088.json").read_bytes())
+        self.assertEqual(case["core"], "2.17.14")
+        for name in ("ansible.posix-2.2.2", "community.general-14.1.0", "community.sops-2.5.2"):
+            self.assertTrue(any(name in dep for dep in case["dependencies"]))
+        self.assertIn("community.general", " ".join(case["unsupported"]))
+        result = run("--references")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["p0088"]["unsupported"], case["unsupported"])
+        self.assertNotIn("empirically validated", result.stdout)
+
     def test_a_pin_can_only_be_added_in_advance(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.checkout, text=True).strip()
@@ -211,11 +235,31 @@ class ControllerPolicy(unittest.TestCase):
                      [{**row, "blob": "a" * 40}], [{**row, "evidence": " "}]):
             self.assertNotEqual(current(rows).returncode, 0)
 
-    def test_ci_compares_the_merge_to_the_pull_request_base(self):
+    def test_ci_compares_with_the_first_parent_even_if_the_branch_is_old(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                cwd=self.checkout, text=True,
+            ).strip()
+
+        git("init", "-q")
+        stage(self.checkout)
+        tree = git("write-tree")
+        old = git("commit-tree", tree, "-m", "Original base")
+        head = git("commit-tree", tree, "-p", old, "-m", "Pull request")
+        current = git("commit-tree", tree, "-p", old, "-m", "New base")
+        merge = git("commit-tree", tree, "-p", current, "-p", head, "-m", "Test merge")
+        git("update-ref", "HEAD", merge)
+        clone = self.checkout / "clone"
+        git("clone", "--quiet", "--depth=2", self.checkout.as_uri(), str(clone))
+        self.assertEqual(git("-C", str(clone), "rev-parse", "HEAD^1"), current)
+        command = [sys.executable, "-B", str(clone / "tests/deployments/check.py")]
+        self.assertNotEqual(run("--verify-base", old, command=command).returncode, 0)
+        self.assertEqual(run("--verify-base", current, command=command).returncode, 0)
+
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("fetch-depth: 2", workflow)
-        self.assertIn("github.event.pull_request.base.sha", workflow)
-        self.assertIn('tests/deployments/check.py --verify-base "$BASE"', workflow)
+        self.assertIn('tests/deployments/check.py --verify-base "$(git rev-parse HEAD^1)"', workflow)
         self.assertIn("tests/deployments/check.py --current", workflow)
 
 
@@ -289,6 +333,32 @@ class Acceptance(unittest.TestCase):
     def test_failed_attempt_is_mandatory(self):
         self.residual(["fleet"])
         next(c for c in self.cases if c["status"] == "edge")["failure"] = ""
+        self.verify()
+
+    def test_a_warning_alone_cannot_validate_an_unsupported_configuration(self):
+        case = next(c for c in self.cases if c["id"] == "p0088")
+        label = "unsupported but empirically validated"
+        self.assertIn(label + ": p0088", self.verify(passed=True))
+        review = case.pop("validation")
+        self.verify()
+        case["validation"] = {"warnings": review["warnings"]}
+        self.verify()
+        for key, value in (("original", False), ("original", 1), ("dependencies", {}),
+                           ("dependencies", {"fixture": digest("another version")}),
+                           ("log", digest("")), ("warnings", [" "]), ("checks", " "),
+                           ("expected", {}), ("expected", {"node-0": digest("wrong state")})):
+            with self.subTest(key=key):
+                case["validation"] = {**review, key: value}
+                self.verify()
+        case["validation"] = review
+        for phase in ("preview", "apply", "repeat"):
+            with self.subTest(phase=phase):
+                for side in ("ansible", "direct", "converted"):
+                    case[side]["node-0"][phase][-1] = 2
+                self.assertNotIn(label, self.verify())
+                for side in ("ansible", "direct", "converted"):
+                    case[side]["node-0"][phase][-1] = 0
+        del case["controller"]["unsupported"]
         self.verify()
 
     def test_denominator(self):

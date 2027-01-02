@@ -93,11 +93,12 @@ tasks separate.
    where applicable. Explain the evidence and version exclusions in
    `reason`. Record remaining constraints in `limitations`. Pin target
    artifacts and review the inventory before comparing the three paths.
-3. If the choice is unresolved, document the blocker and keep the case
-   unmeasured. For example, p0088 uses a list for `vars`, which core 2.18
-   removed. Its pinned community.general 14.1.0 declares core 2.19 or
-   later. Loading one module with a warning cannot certify this stack.
-   A missing dependency or unsupported common task earns no edge credit.
+3. Keep the author's exact dependencies even when their declared version
+   constraints conflict. Add an `unsupported` list to the pin describing
+   each deviation from published support. A warning is allowed. Require
+   the original project to run in full and check the resulting systems
+   independently as described below. An unresolved choice, failed source
+   run, missing dependency or unsupported common task earns no credit.
 4. Merge the reference before comparing Runcil. CI rejects deletion or
    replacement of existing pins and a change that adds pins together with
    new migration evidence. Never select a release based on a Runcil
@@ -108,7 +109,37 @@ recorded controller versions and the SHA-256 of each exact pin file.
 Match the controller and dependency digests in the lab before recording
 that pair in the trace. Review the raw invocation logs and image metadata.
 The verifier checks the records. It cannot establish when a private lab
-ran a command. Freeze the choice in the repository first.
+ran a command. Freeze the choice in the repository first. CI checks the
+first parent of the tested merge, even when the branch started earlier.
+
+### Projects outside the declared support range
+
+For p0088, the SSH setup uses a list for `vars`, removed in core 2.18.
+The [pin](../tests/deployments/controllers/p0088.json) uses core 2.17.14
+and all three original collection versions. Its community.general 14.1.0
+declares a minimum core of 2.19. Loading `pamd` with a warning and parsing
+a probe are preliminary observations. This configuration is unsupported.
+
+Record the expected state of each host from the deployment requirements
+before comparing implementations. Run the unchanged original first.
+Inspect all actions, verify the expected postconditions after apply and
+repeat and retain the full log. Do not repair the project or substitute a
+dependency to obtain a successful run. If it fails, keep it in the sample
+without credit. For a measured trace whose controller has `unsupported`,
+include a `validation` object with these fields.
+
+- `original` must be true. Verify the source revision and unchanged files.
+- `dependencies` contains the observed names and SHA-256 values, matching
+  the reviewed pin. Include the controller image.
+- `warnings` lists the warnings observed, possibly none. `log` gives the
+  SHA-256 of the full original execution log.
+- `checks` describes the independent result checks. `expected` maps every
+  host to the SHA-256 of its expected final state. A successful exit with
+  missing effects or two implementations making the same mistake fails.
+
+The report labels a passing case `unsupported but empirically validated`.
+It confers no official support on that combination. Review the underlying
+logs, checks and expected states alongside the machine-readable evidence.
 
 ### Source compatibility on the current controller
 
@@ -153,7 +184,8 @@ local evidence only. CI does not download or execute the public projects.
 
 Every observation, including a failure, has the manifest's `id`,
 `revision` and `blob`, a `status` and a `controller` object with the
-exact `core` and `pin` listed by `--references` for that entry.
+exact `core`, `pin` and, if present, `unsupported` listed by `--references`
+for that entry.
 A successful observation has status `measured`, the complete
 `hosts` list, empty `unresolved` and `omitted` lists and three maps named
 `ansible`, `direct` and `converted`. Each map has exactly those hosts.
