@@ -1456,6 +1456,12 @@ string selects `site-.conf`. The filter also accepts the name `d` and the
 named arguments `default_value` and `boolean`. The flag must be a literal
 boolean. An unknown source still needs a rewrite.
 
+When a file name depends on a string parameter of a role, each caller
+must supply a string or use the string default. The converter reports
+other types before choosing a file. For example, if the default is
+`"False"` and a caller passes `false`, converting that argument to text
+would select the wrong file. This check also applies to nested roles.
+
 Filters apply in order. With `choice: "dir/"`, `choice | basename | default('other', true)`
 selects `other` because the last path component is empty. `basename` needs
 a string and takes no arguments. The converter reports unsupported or

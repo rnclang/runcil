@@ -514,6 +514,15 @@ impl Play<'_> {
         if binding.secret || binding.ty != Ty::Str || binding.absent != Absent::Never {
             return Ok(None);
         }
+        // A caller can override a string default with a boolean or number.
+        // The text of that argument has already lost its type by the time
+        // a per-file condition runs. Check each call before it is adapted.
+        if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == binding.ident) {
+            if take.default_yaml_type.is_some_and(|ty| ty != "str") {
+                return Ok(None);
+            }
+            take.checked_type = Some("str");
+        }
         if let Some(known) = binding.known {
             return Ok(Some((name, vec![Scalar::Str(known)], true)));
         }

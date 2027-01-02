@@ -80,6 +80,46 @@ for engine in ansible direct exported; do
     mv a b c d e f g h i "results-$engine/"
 done
 
+# A text default and a Boolean override can look the same when printed.
+mkdir -p roles/show/defaults
+printf '%s\n' "choice: 'False'" >roles/show/defaults/main.yml
+cat >roles/show/tasks/main.yml <<YML
+- copy:
+    src: "files-{{ choice | default('other', true) }}.txt"
+    dest: '$d/selected'
+YML
+printf '%s\n' '- hosts: localhost' '  gather_facts: false' \
+    '  roles: [{role: show, choice: false}]' >override.yml
+ansible-playbook -i localhost, -c local override.yml >log 2>&1 || { cat log; exit 1; }
+cmp roles/show/files/files-other.txt selected
+mv selected from-ansible
+for engine in direct convert; do
+    case "$engine" in
+        direct) set -- "$r" run override.yml ;;
+        convert) set -- "$r" convert override.yml -o mixed ;;
+    esac
+    if "$@" >log 2>&1 || test -e selected; then
+        cat log
+        exit 1
+    fi
+    grep -q 'choice' log && grep -q 'type' log || { cat log; exit 1; }
+done
+
+# The same spelling as text still selects the file for that word.
+printf '%s\n' '- hosts: localhost' '  gather_facts: false' \
+    "  roles: [{role: show, choice: 'False'}]" >text.yml
+"$r" convert text.yml -o words
+for engine in ansible direct exported; do
+    case "$engine" in
+        ansible) set -- ansible-playbook -i localhost, -c local text.yml ;;
+        direct) set -- "$r" run text.yml ;;
+        exported) set -- "$r" run words/text.rcl ;;
+    esac
+    "$@" >log 2>&1 || { cat log; exit 1; }
+    cmp roles/show/files/files-False.txt selected
+    mv selected "results-$engine/"
+done
+
 # Even a real file must stay unused when the filter rejects the arguments.
 cat >roles/show/tasks/main.yml <<YML
 - copy:

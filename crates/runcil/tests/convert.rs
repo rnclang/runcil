@@ -15495,6 +15495,43 @@ fn fixed_configuration_keys_do_not_replace_a_callers_map() {
 
 #[cfg(unix)]
 #[test]
+fn computed_sources_check_every_caller_before_choosing_files() {
+    for (i,(caller, default, filter)) in [
+        ("roles: [{role: show, choice: false}]", "False", " | default('other', true)"),
+        ("vars: {choice: 0}\n  roles: [show]", "0", " | d('other', boolean=true)"),
+        ("tasks:\n    - include_role: {name: show}\n      vars: {choice: 0.0}", "0.0", " | default('other', true)"),
+        ("roles: [{role: outer, choice: false}]", "False", " | default('other', true)"),
+        ("tasks:\n    - include_role: {name: show}\n    - include_role: {name: show}\n      vars: {choice: 1}", "real", ""),
+        ("roles: [{role: show, choice: true}]", "real", " | basename"),
+    ].into_iter().enumerate() {
+        for (module, folder) in [("copy","files"), ("template","templates")] {
+            let play = format!("- hosts: localhost\n  gather_facts: false\n  {caller}\n");
+            let task = format!("- {module}:\n    src: \"pick-{{{{ choice{filter} }}}}.txt\"\n    dest: /tmp/unused\n");
+            let dir = layout(&format!("source-caller-{module}-{i}"), &[
+                ("site.yml", &play),
+                ("roles/outer/tasks/main.yml", "- include_role: {name: show}\n"),
+                ("roles/show/tasks/main.yml", &task),
+                ("roles/show/defaults/main.yml", &format!("choice: '{default}'\n")),
+                (&format!("roles/show/{folder}/pick-{default}.txt"),"default\n"),
+                (&format!("roles/show/{folder}/pick-other.txt"),"fallback\n"),
+                (&format!("roles/show/{folder}/pick-1.txt"),"one\n"),
+                (&format!("roles/show/{folder}/pick-True.txt"),"yes\n"),
+            ]);
+            for args in [
+                ["convert", "site.yml", "-o", "out"],
+                ["check", "--os", "linux", "site.yml"],
+            ] {
+                let (code, log) = runcil(&dir, &args);
+                assert_ne!(code, 0, "{caller}/{module}: {log}");
+                assert!(log.contains("choice") && log.contains("type"), "{caller}/{module}: {log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn computed_source_filters_cannot_ignore_arguments() {
     for (i, filter) in [
         "default('real', boolean='true')",
