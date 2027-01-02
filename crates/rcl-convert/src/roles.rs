@@ -2941,8 +2941,8 @@ impl Play<'_> {
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
         let given = self.given_outside(name, line);
-        if given.is_some() && (crate::expr::is_fact(name) || crate::expr::host_variable(name)) {
-            // Another caller may read a fact or a host field instead.
+        if given.is_some() && crate::expr::is_fact(name) {
+            // For a caller without the variable, the name is that of the fact.
             self.asked.insert(name.to_owned());
         }
         if given.is_none() && self.project.is_vaulted(name) {
@@ -2958,6 +2958,11 @@ impl Play<'_> {
         line: usize,
     ) -> Option<Result<Binding, Reason>> {
         let hint = self.outer.hints.get(name).cloned()?;
+        if crate::expr::host_variable(name) {
+            // This argument overrides a host field. A caller that reads the
+            // field directly needs its own instance, even for a secret default.
+            self.asked.insert(name.to_owned());
+        }
         if !hint.secret {
             let b = self.parameter(name, hint.ty, None, hint.nullable, line);
             self.gives(name, hint.given.clone());
