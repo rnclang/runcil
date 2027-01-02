@@ -23889,6 +23889,50 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn group_membership_honors_the_caller_before_an_inventory_conflict() {
+    let task =
+        "- debug: {msg: \"{{ group_names | join(',') }}\"}\n  when: \"'renamed' in group_names\"\n";
+    let hosts = "[web]\nzulu ansible_user=deploy\n[all:vars]\ngroup_names=unrelated\n";
+    for role in ["show", "outer"] {
+        let changed = format!(
+            "    - include_role: {{name: {role}}}\n      vars: {{group_names: [renamed]}}\n"
+        );
+        let plain = format!("    - include_role: {{name: {role}}}\n");
+        for (i, body) in [
+            changed.clone(),
+            format!("{changed}{plain}"),
+            format!("{plain}{changed}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let play = format!("- hosts: web\n  gather_facts: false\n  tasks:\n{body}");
+            let dir = layout(
+                &format!("membership-argument-{role}-{i}"),
+                &[
+                    ("hosts.ini", hosts),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            if i == 0 {
+                assert_eq!(code, 0, "{role}: {log}");
+            } else {
+                assert_ne!(code, 0, "{role}/{i}: {log}");
+                assert!(log.contains("inventory also defines group_names"), "{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn group_membership_does_not_reuse_the_host_for_an_override() {
     let task = "- debug: {msg: 'selected'}\n  when: inventory_hostname in groups.all\n";
     for role in ["show", "outer"] {

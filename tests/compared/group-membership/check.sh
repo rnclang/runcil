@@ -178,6 +178,23 @@ compare hit-forward-host ansible-playbook -i vars.ini later.yml
 compare hit-forward-host "$r" run --allow-local-inventory --inventory vars.ini later.yml
 compare hit-forward-host "$r" run --args-file forward/vars.args.yaml forward/later.rcl
 
+# An explicit role argument also wins over a name in the inventory.
+cat >roles/show/tasks/main.yml <<'YML'
+- debug: {msg: "hit-list-{{ group_names | join(',') }}"}
+  when: "'renamed' in group_names"
+YML
+cat >caller.yml <<'YML'
+- hosts: all
+  gather_facts: false
+  tasks:
+    - include_role: {name: show}
+      vars: {group_names: [renamed]}
+YML
+compare hit-list-renamed ansible-playbook -i vars.ini caller.yml
+"$r" convert caller.yml vars.ini -o host-override
+compare hit-list-renamed "$r" run --allow-local-inventory --inventory vars.ini caller.yml
+compare hit-list-renamed "$r" run --args-file host-override/vars.args.yaml host-override/caller.rcl
+
 cat >roles/show/tasks/main.yml <<'YML'
 - debug: {msg: 'hit-missed-host'}
   vars: {inventory_hostname: elsewhere}

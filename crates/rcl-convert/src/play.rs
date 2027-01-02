@@ -1583,9 +1583,12 @@ impl<'a> Play<'a> {
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
             }
-            // A host_vars file can override the built-in host identity or
-            // group list. First let a later variable of the play resolve.
-            None if crate::expr::host_variable(name) && self.project.in_inventory(name) => {
+            // A caller can supply a host field to the role. Without a local
+            // value or a caller, the inventory and the field are ambiguous.
+            None if crate::expr::host_variable(name)
+                && self.project.in_inventory(name)
+                && !self.has_outside(name) =>
+            {
                 return Err(format!(
                     "the inventory also defines {name}. Give that variable another name"
                 ));
