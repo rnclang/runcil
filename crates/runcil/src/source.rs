@@ -462,13 +462,17 @@ pub fn checked_plan(
         return Ok(None);
     };
     let Some(login) = login else {
-        return Ok(Some(Input::from((project, checked))));
+        let inventory =
+            inventory.map(|plays| crate::inventory::program_text(&project, None, &plays));
+        let mut input = Input::from((project, checked));
+        input.inventory = inventory;
+        return Ok(Some(input));
     };
 
     let entry = checked.plan;
     let wrapper = Wrapper::new(&entry, login, project.plays());
     let inventory =
-        inventory.map(|plays| crate::inventory::program_text(&project, &wrapper, &plays));
+        inventory.map(|plays| crate::inventory::program_text(&project, Some(&wrapper), &plays));
     let (project, mut checked) = wrapped(path, &wrapper, target, options)?;
     wrapper.complete(&entry, &mut checked.plan);
     let mut input = Input::from((project, checked));

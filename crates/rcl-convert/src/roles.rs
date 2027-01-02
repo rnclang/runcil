@@ -10,7 +10,7 @@ mod variables;
 
 use variables::Variables;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +34,8 @@ use crate::{Conversion, Error, Line, Origin};
 #[derive(Default)]
 pub struct Project {
     shared: RefCell<Shared>,
+    /// Available for one playbook paired with its original inventory.
+    pub(crate) order: OnceCell<crate::rollout::Order>,
     /// Only a play that reads the inventory login can take it as local data.
     pub(crate) reads_login: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
@@ -971,6 +973,8 @@ pub(crate) struct SourceScope {
     pub(crate) book: Option<PathBuf>,
     /// Whether this play names exactly one loopback host.
     pub(crate) one_local_host: bool,
+    /// A complete play runs once for each batch of one remote host.
+    pub(crate) one_host_batch: bool,
     /// A short name can designate different roles in different directories.
     pub(crate) role: Option<(String, PathBuf)>,
     /// The directories of the roles that call this one, the nearest first.
@@ -999,6 +1003,7 @@ impl SourceScope {
         Self {
             book: self.book.clone(),
             one_local_host: self.one_local_host,
+            one_host_batch: self.one_host_batch,
             role: Some((name.to_owned(), dir.to_owned())),
             callers: (self.role.iter().map(|(_, dir)| dir))
                 .chain(&self.callers)
@@ -1011,6 +1016,7 @@ impl SourceScope {
         module.sources.as_ref().is_none_or(|bound| {
             bound.book == self.book
                 && bound.one_local_host == self.one_local_host
+                && bound.one_host_batch == self.one_host_batch
                 && bound.role == self.role
                 && (!module.by_caller || bound.callers == self.callers)
         })

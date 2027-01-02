@@ -43,6 +43,7 @@ mod recurse;
 mod repeated;
 mod results;
 mod roles;
+mod rollout;
 mod sets;
 mod sops;
 mod source;
@@ -292,8 +293,9 @@ fn converted(
         }
     }
     let mut local = None;
+    let paired = paths.len() == 2 && playbooks.len() == 1;
     for (path, text) in &inventories {
-        if let Some(args) = inventory::convert(&project, path, text, &dirs)? {
+        if let Some(args) = inventory::convert(&project, path, text, &dirs, paired)? {
             if paths.len() != 1 + playbooks.len() || playbooks.len() > 1 {
                 return Err(Error::new(
                     "convert a local inventory alone or with one playbook".to_owned(),
@@ -870,14 +872,26 @@ impl Playbook {
 
     /// Converts the play with this index into the scenario `name`, and gives
     /// what its steps need.
-    fn play(&self, project: &Project, index: usize, name: &Path) -> Result<plays::Done, Error> {
+    fn play(
+        &self,
+        project: &Project,
+        index: usize,
+        name: &Path,
+        single: bool,
+    ) -> Result<plays::Done, Error> {
         let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
         let hosts = hosts(&self.shown, &self.plays[index]);
+        let rollout = project
+            .order
+            .get()
+            .filter(|_| single && self.plays.len() == 1)
+            .and_then(|order| order.select(&self.plays[index], &hosts));
         let one_local_host = matches!(hosts.entries.as_deref(), Some([name]) if is_here(name));
         project.runs_on(hosts);
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
         play.outer.sources.book = Some(self.dir.clone());
         play.outer.sources.one_local_host = one_local_host;
+        play.outer.sources.one_host_batch = rollout.is_some();
         let file = play.play(&self.plays[index], end);
         project.report(&mut play.st.lines);
         let mut done = play.done(&self.plays[index]);
@@ -885,7 +899,18 @@ impl Playbook {
             for (path, bytes) in play.st.embedded.drain(..) {
                 project.add(path, bytes)?;
             }
-            project.write(name, &file)?;
+            if let Some(rollout) = rollout {
+                rollout.write(
+                    project,
+                    name,
+                    &file,
+                    &done,
+                    &self.shown,
+                    !play.protects.is_empty(),
+                )?;
+            } else {
+                project.write(name, &file)?;
+            }
             done.steps = file.has_steps();
             for (take, param) in &mut done.takes {
                 *param = file.params.iter().find(|p| p.name == take.ident).cloned();
@@ -944,7 +969,7 @@ fn playbook(
             }]);
         }
         let before = project.facts();
-        let done = input.play(project, i, Path::new(&name))?;
+        let done = input.play(project, i, Path::new(&name), imported.is_none())?;
         if let Some(args) = local {
             args.export(project, Some(&done))?;
         }

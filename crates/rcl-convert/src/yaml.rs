@@ -122,13 +122,20 @@ pub fn parse(text: &str) -> Result<Node, Error> {
 
 /// Reads one document in which no key occurs twice.
 pub fn strict(text: &str) -> Result<Node, Error> {
-    let (doc, repeated) = noting(text)?;
-    match repeated.into_iter().next() {
+    strict_with_merges(text).map(|(doc, _)| doc)
+}
+
+/// A merged mapping preserves the winning values but can lose the
+/// positions at which Ansible first inserted its keys. An inventory used
+/// for a rollout needs to know whether the reader expanded any such key.
+pub(crate) fn strict_with_merges(text: &str) -> Result<(Node, bool), Error> {
+    let (doc, notes) = document(text)?;
+    match notes.repeated.into_iter().next() {
         Some(Repeated { line, key }) => Err(Error {
             line,
             message: format!("the key {key:?} occurs twice"),
         }),
-        None => Ok(doc),
+        None => Ok((doc, notes.merged)),
     }
 }
 
@@ -141,6 +148,16 @@ pub fn strict(text: &str) -> Result<Node, Error> {
 /// its key, such as a `}}"` at the start of a line, and YAML does not. The
 /// indentation of such a line is no part of the value, so it gets more.
 pub fn noting(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
+    document(text).map(|(doc, notes)| (doc, notes.repeated))
+}
+
+#[derive(Default)]
+struct Notes {
+    repeated: Vec<Repeated>,
+    merged: bool,
+}
+
+fn document(text: &str) -> Result<(Node, Notes), Error> {
     let mut text = std::borrow::Cow::Borrowed(text);
     for _ in 0..1000 {
         match read(&text) {
@@ -187,12 +204,12 @@ fn indented(text: &str, line: usize) -> Option<String> {
     Some(lines.join("\n") + "\n")
 }
 
-fn read(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
+fn read(text: &str) -> Result<(Node, Notes), Error> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
         budget: BUDGET,
-        repeated: Vec::new(),
+        notes: Notes::default(),
     };
     let (event, span) = reader.next()?;
     if event != Event::StreamStart {
@@ -211,7 +228,7 @@ fn read(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
                     quiet: false,
                 }),
             };
-            return Ok((empty, Vec::new()));
+            return Ok((empty, Notes::default()));
         }
         Event::DocumentStart(_) => {
             let (event, span) = reader.next()?;
@@ -227,7 +244,7 @@ fn read(text: &str) -> Result<(Node, Vec<Repeated>), Error> {
     if event != Event::StreamEnd {
         return Err(error(&span, "a file holds one YAML document"));
     }
-    Ok((doc, reader.repeated))
+    Ok((doc, reader.notes))
 }
 
 fn error(span: &Span, message: &str) -> Error {
@@ -241,7 +258,7 @@ struct Reader<'a> {
     parser: Parser<'a, saphyr_parser::StrInput<'a>>,
     anchors: HashMap<usize, Node>,
     budget: usize,
-    repeated: Vec<Repeated>,
+    notes: Notes,
 }
 
 impl<'a> Reader<'a> {
@@ -323,7 +340,7 @@ impl<'a> Reader<'a> {
                                 message: format!("the key {text:?} occurs twice"),
                             });
                         }
-                        self.repeated.push(Repeated {
+                        self.notes.repeated.push(Repeated {
                             line: key.line,
                             key: text.to_owned(),
                         });
@@ -335,7 +352,7 @@ impl<'a> Reader<'a> {
                         None => entries.push((key, value)),
                     }
                 }
-                let kind = Kind::Map(merged(entries)?);
+                let kind = Kind::Map(merged(entries, &mut self.notes)?);
                 (anchor, tagged(tag_name(tag.as_deref()), kind))
             }
             Event::Alias(id) => {
@@ -400,7 +417,7 @@ fn quiet(kind: &mut Kind) {
 /// The entries with the merge key `<<` of YAML 1.1 replaced by the entries
 /// of its mapping, or of its list of mappings. A key of the mapping itself
 /// wins over a merged one, and an earlier mapping of the list over a later.
-fn merged(entries: Vec<(Node, Node)>) -> Result<Vec<(Node, Node)>, Error> {
+fn merged(entries: Vec<(Node, Node)>, notes: &mut Notes) -> Result<Vec<(Node, Node)>, Error> {
     let is_merge = |k: &Node| {
         k.scalar()
             .is_some_and(|s| s.plain && s.tag.is_none() && s.text == "<<")
@@ -408,6 +425,7 @@ fn merged(entries: Vec<(Node, Node)>) -> Result<Vec<(Node, Node)>, Error> {
     if !entries.iter().any(|(k, _)| is_merge(k)) {
         return Ok(entries);
     }
+    notes.merged = true;
     let (merges, own): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(k, _)| is_merge(k));
     let mut out: Vec<(Node, Node)> = Vec::new();
     for (key, value) in merges {

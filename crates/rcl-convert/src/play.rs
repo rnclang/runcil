@@ -2019,6 +2019,10 @@ impl<'a> Play<'a> {
                 // Both success and refusal depend on this caller. A role
                 // used by a later play has to make its own decision.
                 self.scoped_source = true;
+                if self.outer.sources.one_host_batch {
+                    self.note(value.line, "run_once runs once per one-host batch".into());
+                    return Ok(());
+                }
                 if !self.outer.sources.one_local_host {
                     return Err(keyword_reason("run_once"));
                 }
@@ -3857,6 +3861,9 @@ impl<'a> Play<'a> {
             if PLAY_KEYS.contains(&key) {
                 continue;
             }
+            if key == "serial" && self.outer.sources.one_host_batch {
+                continue;
+            }
             if CONNECTION_KEYS.contains(&key) {
                 self.report(
                     k.line,
@@ -3864,7 +3871,13 @@ impl<'a> Play<'a> {
                 );
                 continue;
             }
-            let reason = keyword_reason(key);
+            let reason = if key == "serial" && v.text() == Some("1") {
+                "serial is not converted: give one remote play with the default schedule and its \
+                 static Ansible inventory. Select one flat group with a known order and an explicit \
+                 SSH login for each host. In YAML, quote non-text names and expand merge keys".into()
+            } else {
+                keyword_reason(key)
+            };
             let mut stop = self.not_converted(k, (v.line + 1).max(k.line + 1), reason);
             // A task selected by tag still needs the play's scheduling rules.
             if matches!(

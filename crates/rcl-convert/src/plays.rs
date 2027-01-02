@@ -332,12 +332,18 @@ pub(crate) struct Done {
 }
 
 impl Done {
+    /// Includes parameters embedded from roles. A role that sets the
+    /// variable itself takes no value from its caller.
+    pub(crate) fn parameters(&self) -> impl Iterator<Item = &(Take, Option<Param>)> {
+        self.takes
+            .iter()
+            .filter(|(take, _)| take.give != Give::Nothing || take.default.is_none())
+    }
+
     /// The variables that the play reads and gets from an earlier play in
     /// Ansible. `before` has those that the tasks of the earlier plays set.
     pub(crate) fn lost(&self, before: &Facts) -> Vec<&String> {
-        let takes = self.takes.iter().map(|(take, _)| take);
-        // A role that sets the variable itself takes none.
-        let takes = takes.filter(|t| t.give != Give::Nothing || t.default.is_none());
+        let takes = self.parameters().map(|(take, _)| take);
         let names = takes.map(|take| (&take.name, &false));
         let read = self.early.iter().chain(names);
         let read = read.filter(|(name, included)| before.reaches(name, **included));
@@ -501,7 +507,7 @@ pub(crate) fn join(
             name.clone()
         };
         let before = project.facts();
-        let mut done = book.play(project, *i, &file)?;
+        let mut done = book.play(project, *i, &file, books.len() == 1)?;
         if let Some(args) = local {
             out.local_arguments = Some(args.arguments(project, Some(&done))?);
             hosts.local = true;
@@ -585,12 +591,7 @@ impl Entry {
     /// Adds a play, and gives the reasons why it cannot stand behind the
     /// others. `before` has the variables that their tasks set.
     fn add(&mut self, place: &Place<'_>, done: &Done, before: &Facts) -> Vec<String> {
-        let takes = || {
-            done.takes
-                .iter()
-                // A role that sets the variable itself takes none.
-                .filter(|(take, _)| take.give != Give::Nothing || take.default.is_none())
-        };
+        let takes = || done.parameters();
         let lost = done.lost(before);
         let mut out: Vec<String> = lost.iter().map(|name| unseen(name)).collect();
         let mut call = Call {

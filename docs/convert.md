@@ -80,7 +80,7 @@ Nothing of the result stays then, so the command can run again.
 |---|---|
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
-| `run_once` | Literal `false` keeps the per-host behavior. Literal `true` requires a play naming exactly one of `localhost`, `127.0.0.1` or `::1`. Run that exported play once without an inventory. A local connection alone can still select several hosts. A check on the first host can give a different answer on the second, so the same restrictions apply to assertions and imports. |
+| `run_once` | Literal `false` keeps the per-host behavior. Literal `true` runs once per one-host batch (see below) or in a play naming exactly one of `localhost`, `127.0.0.1` or `::1`. Run the latter once without an inventory. A local connection alone can still select several hosts. The same rules apply to assertions and imports. |
 | `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A host task runs the selected items in order. A failure reaches `rescue` after the last item. The generated `maxFailures` is one above the item count, so even if every item fails, the whole task can finish. A task that cannot use this limit reports when it could stop early. A task with several steps for an item uses a `group` with `each`. A registered group reports whether the task changed, failed or skipped every item. The converter reports `no_log` on a group and `register` on a group that includes a command. |
 | `with_subelements`, `loop` with the `subelements` filter | Iterate over pairs from a list of records and one named list field. An `each` over two nested comprehensions preserves order and duplicates. Read the parent as `item.0` and the child as `item[1]`. The lookup omits the child list from its copy of the parent. The filter keeps it. Neither changes the source. A Boolean `skip_missing` permits a missing list. A null value or a scalar still fails. A lookup needs at least one other field, all other fields required, and no `skipped` flag. Nested keys, a whole pair as a value, and computed indices need a manual step. |
 | `with_dict: "{{ labels }}"` | A loop over `labels` with `dict2items`. Each item has `key` and `value`. With `when: labels is defined`, both forms use an empty map if `labels` is missing. Other conditions still apply to each pair. A fixed record keeps the order of its fields. A map gives the keys in sorted order and the report says so. A literal YAML mapping, a list of mappings or text around the expression still needs a manual step. A task with two loop keywords is reported. |
@@ -119,8 +119,8 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `throttle` of a task or a block, `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list`, `with_dict` and `with_subelements`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
-| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `serial`, `strategy`. Review the order, batches and failure rules before running the export |
+| In part, as the table above says | `serial: 1` as described below, `throttle` of a task or a block, `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list`, `with_dict` and `with_subelements`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `strategy`. Other batch sizes also need review. Check the order, batches and failure rules before running the export |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
 
@@ -130,6 +130,42 @@ with `run_once: true` runs once per batch. For hosts in the order `zulu`,
 can also reach `alpha`. With `serial: 1` each host forms a batch of its own.
 If the first host fails, that can end the play before the next batch.
 Selecting one host with `--limit` loses these boundaries and shared results.
+
+For one remote play with `serial: 1` or `serial: "1"`, give the converter
+the original static inventory. In this example the `web` group lists
+`zulu`, `alpha`, then `beta`. Both commands visit `zulu` before `beta`.
+
+```sh
+runcil run --inventory hosts.ini site.yml --limit beta,zulu
+runcil convert site.yml hosts.ini -o out
+runcil run --inventory out/hosts.yaml out/site.rcl --limit beta,zulu
+```
+
+The entry takes an `Inventory` and calls `site-host.rcl` once per selected
+host. Run the entry. The module contains the steps for one host. Each
+host finishes its handlers before the next starts. An unhandled failure
+stops the play before the next session. There is no separate connection
+check on later hosts. If `no_log` protects inputs, a note explains why
+the per-host call also hides its arguments and unused result.
+
+- Use the default schedule and a single literal group without children.
+  The first appearance of each host in that group sets its position.
+  `all` and `*` work when one flat group lists every host and no other
+  group lists any host. Use the paired inventory. Convert again after
+  changing the order or the group. A newly selected name with no known
+  position prevents every host from starting.
+- In YAML, expand merge keys (`<<`). A merge can change the first
+  position of a name. The usual [inventory rules](#inventories) also
+  apply to typed names and ranges.
+- Set an explicit SSH user for each selected host in the inventory.
+  The session uses the agent and known host keys. Supply inputs through
+  the inventory and defaults. A play that needs a secret stops at
+  `serial`. The converter cannot infer a secret source for each host.
+  The usual options of a run through the host wrapper, such as
+  `--identity-file` and `--forks`, do not apply.
+- If the original inventory is absent or the order or connection is
+  uncertain, the converter reports `serial`. A converted inventory alone
+  cannot recover the order of the source.
 
 Runcil orders an inventory by host name. `--forks` limits concurrent work.
 `--max-failures` sets a failure threshold for the run. Neither option gives
