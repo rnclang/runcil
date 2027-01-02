@@ -1773,6 +1773,11 @@ file "/etc/app.conf":
   to case. Both loop names are local. As in a template file, a loop over
   values of different scalar types can print them directly. A condition
   or calculation on those values needs a common type.
+- If successive records have the same keys in different orders, the
+  converter reports a loop that needs the original order. This applies
+  to `.items()` and `dict2items`, including loops in template files.
+  An explicit `dictsort` can establish an order unless keys tie after
+  case folding, as `A` and `a` do. Ansible preserves the input order of ties.
 - A bare loop, a mapping with unknown keys, nested blocks inside the loop,
   a loop that reads `loop.index` and loops in multiline strings are reported.
   For these layouts, see the rules for template files below.

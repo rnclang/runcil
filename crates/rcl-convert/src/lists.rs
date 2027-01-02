@@ -357,10 +357,31 @@ impl Play<'_> {
                 .iter()
                 .all(|field| matches!(field.ty, Ty::Str | Ty::Int | Ty::Bool))
             && fields.windows(2).any(|pair| pair[0].ty != pair[1].ty);
+        // A list can unify records with different input orders into the
+        // first record's type. A stable sort still needs that input order
+        // when two keys compare equal, for example `a` and `A` in dictsort.
         let mut fields: Vec<&Field> = fields.iter().collect();
+        let known = map
+            .given
+            .keys()
+            .is_some_and(|keys| keys.eq(fields.iter().map(|f| f.name.as_str())));
         match folded {
+            None if fields.len() > 1 && !known => {
+                return Err("the input order of the record keys is unknown".into());
+            }
             None => {}
-            Some(true) => fields.sort_by_key(|f| f.name.to_lowercase()),
+            Some(true) => {
+                fields.sort_by_key(|f| f.name.to_lowercase());
+                if !known
+                    && fields
+                        .windows(2)
+                        .any(|p| p[0].name.to_lowercase() == p[1].name.to_lowercase())
+                {
+                    return Err(
+                        "dictsort needs the input order of keys that differ only in case".into(),
+                    );
+                }
+            }
             Some(false) => fields.sort_by_key(|f| &f.name),
         }
         for f in fields {

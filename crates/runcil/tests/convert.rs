@@ -13673,6 +13673,46 @@ fn an_empty_list_cannot_supply_a_mapping_loop() {
 }
 
 #[test]
+fn inline_pairs_do_not_use_the_first_records_order_for_the_whole_list() {
+    let same = "[{z: 1, a: 2}, {z: 4, a: 3}]";
+    let changed = "[{z: 1, a: 2}, {a: 3, z: 4}]";
+    let ties = "[{a: 1, A: 2}, {A: 3, a: 4}]";
+    for (i, (source, rows, accepted)) in [
+        ("item.items()", same, true),
+        ("item.items()", changed, false),
+        ("item.items()", ties, false),
+        ("item | dictsort", changed, true),
+        ("item | dictsort", ties, false),
+        ("item.items() | sort", ties, true),
+        (
+            "item.conf.items()",
+            "[{conf: {z: 1, a: 2}}, {conf: {a: 3, z: 4}}]",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text =
+            "x:{% for k, v in SOURCE %}{{ k }}={{ v }};{% endfor %}".replace("SOURCE", source);
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - copy:\n        dest: /tmp/summary\n        content: \"{text}\"\n        mode: '0600'\n      loop: {rows}\n"
+        );
+        let (dir, status, rcl, log) = convert_text(&format!("inline-record-order-{i}"), &play);
+        assert_eq!(status, i32::from(!accepted), "{play}\n{log}\n{rcl}");
+        if accepted {
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{log}\n{rcl}");
+            }
+        } else {
+            assert!(log.contains("order"), "{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn inline_pairs_keep_their_bindings_local_and_require_known_order() {
     for (i, (text, accepted)) in [
         (
