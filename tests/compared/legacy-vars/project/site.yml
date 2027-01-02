@@ -1,0 +1,33 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    - color: red
+    - shade: "{{ chosen }}"
+    - chosen: amber
+  tasks:
+    - copy:
+        dest: "{{ out }}/play"
+        content: "{{ color }} {{ shade }}"
+        mode: "0600"
+    - copy:
+        dest: "{{ out }}/task"
+        content: "{{ color }}"
+        mode: "0600"
+      vars:
+        - color: yellow
+        - color: green
+      when: color == "green"
+    - block:
+        - copy:
+            dest: "{{ out }}/block"
+            content: "{{ color }}"
+            mode: "0600"
+      vars: [{color: orange}]
+    - include_role: {name: sample}
+      vars:
+        - color: purple
+    - copy:
+        dest: "{{ out }}/after"
+        content: "{{ color }}"
+        mode: "0600"
+      vars: []

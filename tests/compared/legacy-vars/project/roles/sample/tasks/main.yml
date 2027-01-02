@@ -1,0 +1,9 @@
+- copy:
+    dest: "{{ out }}/role"
+    content: "{{ color }}"
+    mode: "0600"
+- copy:
+    dest: "{{ out }}/inner"
+    content: "{{ color }} {{ suffix }}"
+    mode: "0600"
+  vars: [{suffix: blue}]

@@ -1571,6 +1571,34 @@ number with a text, and a list or a mapping in a text.
 element, as in Jinja2: `when: name` becomes `when: name != ""`. ansible-core
 2.19 accepts only a Boolean there.
 
+**Older variable lists.** Before ansible-core 2.18, a play, task or block
+could give `vars` as a list of mappings. This includes an `include_role`
+call. The converter reads the list in order and reports the version
+boundary. An empty list adds no variables. A later value of the same name
+replaces the earlier value in this scope. A reference can use a variable
+defined farther down the list.
+
+```yaml
+- include_role: {name: sample}
+  vars:
+    - color: red
+    - color: "{{ shade }}"
+    - shade: green
+```
+
+The role sees `green`. A later task outside the call keeps its own view
+of `color`. The converter checks every mapping and key, even if a later
+entry replaces a value. It reports a repeated mapping value because the
+controller's `hash_behaviour` can change the result. It also reports
+lists on `roles` and `import_role`. In tests with core 2.13.2 the next
+task saw the role's variable. With 2.17.14 it saw the outer value. Check
+the intended scope before rewriting such a call.
+
+The [comparison](../tests/compared/legacy-vars/check.sh) checks six files
+from the original and the exported scenario. Run the same fixture with
+`sh tests/compared/legacy-vars/check.sh --reference` in the environment
+of either historical controller. Use only a disposable test environment.
+
 **Variables.** A variable that nothing in the playbook defines becomes a
 parameter. Its default is that of the filter `default`, if every use gives
 the same one. With several defaults, or with a test for `defined`, the
