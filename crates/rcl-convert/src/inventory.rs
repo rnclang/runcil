@@ -16,6 +16,7 @@ use crate::args::{Arg, Key, plain_words};
 use crate::over::{self, Given};
 use crate::roles::{Give, Project};
 use crate::source;
+use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
 use crate::vaults::{SEALED, is_sealed, vaulted};
 use crate::yaml::{self, Node};
@@ -54,7 +55,7 @@ struct Inventory<'a> {
     lines: Vec<Line>,
     shown: String,
     /// The variables that the result holds, with the types of their values.
-    names: Vec<(String, Arg)>,
+    names: Vec<(String, Option<Ty>)>,
     /// The variables that need a value under a vault.
     secrets: HashSet<String>,
     /// A file of variables is under a vault as a whole.
@@ -401,8 +402,8 @@ fn read<'a>(
     let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
     inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
     let out = inv.write(project, &group_files, &host_files, &depths)?;
-    for (name, value) in inv.names.drain(..) {
-        project.set_by_inventory(&name, &value);
+    for (name, ty) in inv.names.drain(..) {
+        project.set_by_inventory(&name, ty);
     }
     inv.lines
         .sort_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)));
@@ -1112,7 +1113,7 @@ impl Inventory<'_> {
                 );
                 continue;
             }
-            self.names.push((name.clone(), var.value.clone()));
+            self.names.push((name.clone(), Ty::of(&var.value)));
             values.insert(name, inline(&var.value, false));
         }
         Some(Local {
@@ -1130,6 +1131,23 @@ impl Inventory<'_> {
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
+        for (host, own, _, all) in &hosts {
+            let mut names = self.or_ungrouped(host);
+            names.extend([host.clone(), "all".into()]);
+            let connection = all.get("ansible_connection");
+            let local = self.run.is_none()
+                && self.hosts.len() == 1
+                && connection.is_some_and(|var| var.value.literal_text() == Some("local"));
+            let mut vars = all.clone();
+            vars.extend(own.clone());
+            for (name, var) in &vars {
+                let value = &var.value;
+                let data = not_data(value).is_none() && !protected(value);
+                if is_name(name) && !name.starts_with("ansible_") && data {
+                    project.host_has(name, value, &names, local);
+                }
+            }
+        }
         if self.run.is_none()
             && self.hosts.len() == 1
             && let [(host, own, _, all)] = hosts.as_slice()
@@ -1290,7 +1308,7 @@ impl Inventory<'_> {
                     format!("the variable {name} is named {key}, as the parameter of a scenario"),
                 );
             }
-            self.names.push((name.clone(), var.value.clone()));
+            self.names.push((name.clone(), Ty::of(&var.value)));
             let text = format!("{key}: {}", inline(&var.value, false));
             out.push((text, (var.file.clone(), var.line)));
         }

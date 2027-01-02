@@ -306,8 +306,6 @@ pub struct State {
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
-    /// The names of Booleans and numbers that are true, as their texts are.
-    pub(crate) true_values: HashSet<String>,
     /// How many elements the lists of the play have that the input writes out.
     pub(crate) sizes: HashMap<String, usize>,
     /// The modules whose handlers run before those of the file, and have a
@@ -994,6 +992,12 @@ pub struct Play<'a> {
     /// empty, also in the modules that this file invokes. `false` and 0 are
     /// not true in Ansible, and the texts of them are.
     pub(crate) weighed: HashSet<String>,
+    /// The variables with a Boolean or a number that go to such a text, where
+    /// the value has to be true. Also in the modules that this file invokes.
+    pub(crate) nonzero: HashSet<String>,
+    /// The hosts and groups of the play, or nothing for a pattern. A module
+    /// does not know them.
+    pub(crate) targets: Option<Vec<String>>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
@@ -1081,6 +1085,8 @@ impl<'a> Play<'a> {
             exports: BTreeMap::new(),
             compared: HashSet::new(),
             weighed: HashSet::new(),
+            nonzero: HashSet::new(),
+            targets: None,
             protects: BTreeSet::new(),
             left: HashMap::new(),
             mixed: HashSet::new(),
@@ -3962,6 +3968,7 @@ impl<'a> Play<'a> {
                 a => a.literal_text().unwrap_or_default().to_owned(),
             };
             about.push_str(&format!(" Ansible ran the play on the hosts {hosts}."));
+            self.targets = Some(crate::roles::plain_targets(&hosts));
         }
         file.doc.push(about);
         let mut first = Vec::new();
@@ -4781,9 +4788,6 @@ impl<'a> Play<'a> {
     fn remember(&mut self, ident: &str, arg: &Arg, default: bool) {
         if let (Arg::List(items), false) = (arg, default) {
             self.st.sizes.insert(ident.to_owned(), items.len());
-        }
-        if !default && crate::roles::Plain::of(arg).is_some_and(|value| value.holds) {
-            self.st.true_values.insert(ident.to_owned());
         }
         let reads: Reads = names_read(arg)
             .into_iter()

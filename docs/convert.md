@@ -1150,15 +1150,18 @@ parameter the type. With `domain: ""` in the role, a caller that writes
 `domain: false` gives it the text `False`. That is enough to print it. In a
 condition it is not: `false` and `0` are not true in Ansible, and their texts
 are. So the converter reports such a call if the role tests the value, as in
-`if domain`, `default('none', true)` or `ternary`, or compares it with a text
-that can also be a number or a Boolean, as in `port == '80'`. Give a text, such
-as `domain: ""`, or write a default of the same type in the role. A value that
-is true in both, such as `port: 8080` under `if port`, needs no change.
+`if domain`, `default('none', true)` or `domain is false`, or compares it with a
+text that can also be a number or a Boolean, as in `port == '80'`. Give a text,
+such as `domain: ""`, or write a default of the same type in the role. A value
+that is true in both, such as `port: 8080` under `if port`, needs no change. It
+can also come from the default of an outer role, if no call gives that role 0.
 
-The same holds for a variable of the inventory. There a Boolean for a text
-prints as `true` or `false`, and as `True` or `False` in Ansible. A note says
-so. A text in the inventory for a role with a number or a Boolean as the default
-is reported, because a run would stop.
+An inventory has to give a text too. A run over hosts accepts no number or
+Boolean for a text, so the converter reports it. It looks at the value that each
+host of the play has in the end, from its groups and files. For a single host
+with `ansible_connection: local` a number can stand for a text that no condition
+tests. An empty value, a list, or a text for a number is reported as well,
+because the run would stop.
 
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
