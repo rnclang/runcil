@@ -112,9 +112,7 @@ pub(crate) fn repeated_text(pieces: &[Piece]) -> Option<Vec<Node>> {
     let nodes = tree(numbered, Blocks::default(), &|_| None).ok()?;
     let plain = |node: &Node| matches!(node, Node::Text(..) | Node::Insert(..));
     let supported = nodes.iter().all(|node| match node {
-        Node::For {
-            key: None, body, ..
-        } => body.iter().all(plain),
+        Node::For { body, .. } => body.iter().all(plain),
         _ => plain(node),
     });
     let text = nodes

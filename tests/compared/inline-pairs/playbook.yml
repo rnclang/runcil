@@ -1,0 +1,27 @@
+- hosts: all
+  gather_facts: false
+  connection: local
+  vars:
+    k: outer
+    v: tail
+    settings: {z.last: 1, a: 0, A: mixed, B: true, x: false, port: 9000}
+  tasks:
+    - copy:
+        dest: "{{ out }}/conf"
+        content: "{{ k }}:{% for k, v in settings.items() %} {{ k }}={{ v }}{% endfor %} -- {{ v }}"
+        mode: "0600"
+      no_log: true
+    - copy:
+        dest: "{{ out }}/ports"
+        content: "ports:{% for k, v in settings.items() if v %} {{ k }}={{ v + 1 }}{% endfor %}"
+        mode: "0640"
+      vars:
+        settings: {api.host: 80, ignored: 0, other-key: 81}
+    - copy:
+        dest: "{{ out }}/sorted"
+        content: "line:{% for k, v in settings | dictsort %} {{ k }}={{ v }}{% endfor %}"
+        mode: "0600"
+    - copy:
+        dest: "{{ out }}/selected"
+        content: "line:{% for k, v in settings.items() if k != 'port' %} {{ k | upper }}:{{ v }}{% endfor %}"
+        mode: "0600"

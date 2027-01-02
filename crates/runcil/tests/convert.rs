@@ -13673,6 +13673,76 @@ fn an_empty_list_cannot_supply_a_mapping_loop() {
 }
 
 #[test]
+fn inline_pairs_keep_their_bindings_local_and_require_known_order() {
+    for (i, (text, accepted)) in [
+        (
+            "label:{% for k, v in settings.items() %} {{ k }}={{ v }}{% endfor %}",
+            true,
+        ),
+        (
+            "line:{% for k, v in settings.items() if k != 'port' %} {{ k | upper }}:{{ v }}{% endfor %}",
+            true,
+        ),
+        (
+            "{{ k }}:{% for k, v in settings | dictsort %} {{ v }}{% endfor %}:{{ v }}",
+            true,
+        ),
+        (
+            "ports:{% for k, v in ports.items() if v %} {{ v + 1 }}{% endfor %}",
+            true,
+        ),
+        (
+            "a:{% for k, v in candidate.items() %}{{ k }}={{ v }}{% endfor %}",
+            false,
+        ),
+        (
+            "a:{% for k, v in [].items() %}{{ k }}={{ v }}{% endfor %}",
+            false,
+        ),
+        (
+            "a:{% for k, v in settings.items() if v %}{{ k }}{% endfor %}",
+            false,
+        ),
+        (
+            "a:{% for k, v in settings.items() %}{{ v | lower }}{% endfor %}",
+            false,
+        ),
+        ("{% for k, v in ports.items() %}{{ v }}{% endfor %}", false),
+        (
+            "a:{% for k, v in ports.items() %}{% if v %}ok{% endif %}{% endfor %}",
+            false,
+        ),
+        ("a:{% for k, v in ports.items() %}{{ k }}={{ v }}", false),
+        (
+            "a:{% for k, v in ports.items() %}{{ k }}\\n{{ v }}{% endfor %}",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    k: outer\n    v: tail\n    ports: {{z.last: 9, a-first: 0}}\n    settings: {{z: true, a: 0, A: text}}\n  tasks:\n    - copy:\n        dest: /tmp/summary\n        content: \"{text}\"\n        mode: '0600'\n      no_log: true\n"
+        );
+        let (dir, status, rcl, log) = convert_text(&format!("inline-pairs-{i}"), &play);
+        assert_eq!(status, i32::from(!accepted), "{text}\n{log}\n{rcl}");
+        if accepted {
+            assert!(rcl.contains("join(["), "{rcl}");
+            assert!(rcl.contains("sensitive: true"), "{rcl}");
+            assert!(!rcl.contains("param "), "{rcl}");
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{log}\n{rcl}");
+            }
+        } else {
+            assert!(log.contains("not converted:"), "{log}");
+            assert!(!log.contains(text), "{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
     for (i, (text, accepted)) in [
         (
@@ -13719,6 +13789,7 @@ fn loops_in_strings_have_local_names_and_keep_secrets_hidden() {
         "labels: {% for n in names %}{{ secret_result.stdout }}{% endfor %}",
         "labels: {% for n in secret_result.stdout_lines %}{{ n }}{% endfor %}",
         "labels: {% for n in names if n in secret_result.stdout %}{{ n }}{% endfor %}",
+        "labels: {% for k, v in {'label': secret_result.stdout}.items() %}{{ v }}{% endfor %}",
     ]
     .iter()
     .enumerate()
