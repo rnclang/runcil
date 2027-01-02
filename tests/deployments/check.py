@@ -77,6 +77,102 @@ def same_keys(data, keys, message):
     require(isinstance(data, dict) and set(data) == set(keys), message)
 
 
+def stable_version(value):
+    return isinstance(value, str) and re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", value)
+
+
+def descriptions(value):
+    return isinstance(value, list) and all(isinstance(s, str) and s.strip() for s in value)
+
+
+def references(projects):
+    """Only a reviewed, project-specific reference can earn deployment credit."""
+    folder = HERE / "controllers"
+    require(folder.is_dir() and not folder.is_symlink(), "missing reference controllers")
+    pins = {}
+    for path in sorted(folder.iterdir()):
+        item = path.stem
+        require(item in projects and path.name == item + ".json" and
+                path.is_file() and not path.is_symlink(), f"unexpected reference {path.name}")
+        raw = path.read_bytes()
+        pin = json.loads(raw, object_pairs_hook=unique)
+        fields = {"id", "revision", "blob", "basis", "core", "python", "dependencies",
+                  "reason", "limitations"}
+        controller = {"pin": hashlib.sha256(raw).hexdigest()}
+        if isinstance(pin, dict) and "unsupported" in pin:
+            require(descriptions(pin["unsupported"]) and pin["unsupported"],
+                    f"{item} document each unsupported version constraint")
+            fields.add("unsupported")
+            controller["unsupported"] = pin["unsupported"]
+        same_keys(pin, fields, f"{item} incomplete reference")
+        require(pin["id"] == item and all(pin[key] == projects[item][key] for key in ("revision", "blob")),
+                f"{item} reference for a different source")
+        require(pin["basis"] in ("author", "latest-compatible"), f"{item} unknown reference policy")
+        require(stable_version(pin["core"]) and stable_version(pin["python"]),
+                f"{item} pin a stable controller and Python version")
+        for field in ("reason", "limitations"):
+            require(isinstance(pin[field], str) and pin[field].strip(), f"{item} document {field}")
+        deps = pin["dependencies"]
+        require(isinstance(deps, dict) and deps and all(
+            name.strip() and digest(value) and value != EMPTY for name, value in deps.items()
+        ), f"{item} pin the controller dependencies")
+        controller["core"] = pin["core"]
+        pins[item] = controller, deps
+    return pins
+
+
+def controllers(projects):
+    return {key: controller for key, (controller, _) in references(projects).items()}
+
+
+def check_freeze(base):
+    """A new controller needs a separate review before the comparison."""
+    require(re.fullmatch("[0-9a-f]{40}", base), "expected the base commit")
+    changes = subprocess.check_output(
+        ["git", "diff", "--cached", "--no-renames", "--name-status", "-z", base, "--",
+         "tests/deployments/controllers", "tests/deployments/evidence.json"], cwd=ROOT,
+    ).decode().split("\0")
+    changed = dict(zip(changes[1::2], changes[:-1:2], strict=True))
+    evidence = changed.pop("tests/deployments/evidence.json", None)
+    require(all(status == "A" for status in changed.values()), "a frozen reference changed")
+    require(not changed or evidence in (None, "D"), "freeze references before reporting results")
+
+
+def current_status(projects):
+    """Compatibility of original sources with the current controller is independent."""
+    data = json.loads((HERE / "current.json").read_bytes(), object_pairs_hook=unique)
+    same_keys(data, ("core", "observations"), "invalid current version report")
+    require(stable_version(data["core"]), "pin the current controller")
+    seen, counts = set(), Counter()
+    require(isinstance(data["observations"], list), "invalid observation list")
+    for result in data["observations"]:
+        same_keys(result, ("id", "revision", "blob", "core", "status", "exits", "evidence"),
+                  "invalid observation")
+        item, status = result["id"], result["status"]
+        require(item in projects and item not in seen, "unknown or duplicate observation")
+        require(result["core"] == data["core"], f"{item} wrong current controller")
+        require(all(result[key] == projects[item][key] for key in ("revision", "blob")),
+                f"{item} changed current source")
+        require(status in ("passed", "failed", "blocked", "substituted"),
+                f"{item} unknown current status")
+        codes = result["exits"]
+        require(isinstance(codes, list) and len(codes) <= 3 and
+                all(type(c) is int and 0 <= c <= 255 for c in codes), f"{item} invalid phase exits")
+        if status == "blocked":
+            require(not codes, f"{item} blocked before any phase")
+        elif status == "failed":
+            require(codes and codes[-1] != 0 and not any(codes[:-1]), f"{item} expected first failure")
+        else:
+            require(codes == [0, 0, 0], f"{item} expected three successful phases")
+        require(isinstance(result["evidence"], str) and result["evidence"].strip(),
+                f"{item} missing current evidence")
+        seen.add(item)
+        counts[status] += 1
+    return (f"Original sources on ansible-core {data['core']}: {counts['passed']}/{len(projects)} passed, "
+            f"{counts['failed']} failed, {counts['blocked']} blocked, "
+            f"{counts['substituted']} with substituted data, {len(projects) - len(seen)} untested")
+
+
 def change_log(actions):
     require(isinstance(actions, list) and all(
         isinstance(s, str) and s.strip() and "\n" not in s and "\r" not in s for s in actions
@@ -144,9 +240,28 @@ def host_run(phases):
     return start != end
 
 
-def workflow(record, project):
-    same_keys(record, ("id", "revision", "blob", "status", "hosts", "unresolved", "omitted", *SIDES),
-              "incomplete evidence")
+def validate_original(review, runs, dependencies):
+    """An unsupported stack must deliver the reviewed outcome on every host."""
+    same_keys(review, ("original", "dependencies", "warnings", "log", "checks", "expected"),
+              "incomplete original run review")
+    require(review["original"] is True, "the original sources must be unchanged")
+    require(dependencies and review["dependencies"] == dependencies,
+            "the observed dependencies differ from the pin")
+    require(descriptions(review["warnings"]), "record the original warnings")
+    require(digest(review["log"]) and review["log"] != EMPTY, "missing original execution log")
+    require(isinstance(review["checks"], str) and review["checks"].strip(),
+            "describe the result checks")
+    same_keys(review["expected"], runs, "review the results of every host")
+    for host, expected in review["expected"].items():
+        require(expected != EMPTY and expected == runs[host]["apply"][1] == runs[host]["repeat"][1],
+                "the original deployment did not reach the expected state")
+
+
+def workflow(record, project, dependencies=None):
+    fields = {"id", "revision", "blob", "controller", "status", "hosts", "unresolved", "omitted", *SIDES}
+    if "unsupported" in record["controller"]:
+        fields.add("validation")
+    same_keys(record, fields, "incomplete evidence")
     require(record["unresolved"] == [] and record["omitted"] == [], "manual or omitted work")
     hosts = record["hosts"]
     require(isinstance(hosts, list) and all(isinstance(h, str) and h.strip() for h in hosts),
@@ -159,18 +274,22 @@ def workflow(record, project):
         changed = [host_run(record[side][h]) for h in hosts]
         require(any(changed), "nothing was deployed")
         require(record[side] == record["ansible"], "the host observations differ from Ansible")
+    if "validation" in record:
+        validate_original(record["validation"], record["ansible"], dependencies)
     repeat_actions(project["id"], record["ansible"])
     for host, phases in record["ansible"].items():
         forecast(project["id"], host, phases["preview"][2], phases["apply"][2])
 
 
 def score(projects, report, traces):
+    pins = references(projects)
     same_keys(report, ("inputs", "cases"), "invalid report")
     require(report["inputs"] == inputs(), "stale evidence")
     cases = report["cases"]
     require(isinstance(cases, list) and len(cases) == len(projects), "incomplete coverage")
     seen, logs, blockers, issues = set(), set(), set(), set()
     passed, residual = Counter(), Counter()
+    validated = []
     for entry in cases:
         same_keys(entry, ("id", "log"), "invalid case")
         item = entry["id"]
@@ -189,15 +308,22 @@ def score(projects, report, traces):
         require(isinstance(record, dict) and record.get("id") == item, "wrong trace")
         require(record.get("revision") == project["revision"], f"{item} has a different revision")
         require(record.get("blob") == project["blob"], f"{item} has a different playbook")
+        require(item in pins, f"{item} has no frozen reference")
+        controller, dependencies = pins[item]
+        require(record.get("controller") == controller,
+                f"{item} needs a comparison on its frozen reference")
         status = record.get("status")
         if status == "measured":
             try:
-                workflow(record, project)
+                workflow(record, project, dependencies)
             except ValueError as exc:
                 raise ValueError(f"{item} {exc}") from exc
             passed[project["group"]] += 1
+            if "validation" in record:
+                validated.append(item)
         elif status == "edge":
-            same_keys(record, ("id", "revision", "blob", "failure", "status", "blocker", "priority", "issue"),
+            same_keys(record, ("id", "revision", "blob", "controller", "failure", "status",
+                               "blocker", "priority", "issue"),
                       "incomplete failure report")
             blocker, priority, issue = record["blocker"], record["priority"], record["issue"]
             require(isinstance(blocker, str) and re.fullmatch("[a-z][a-z0-9-]+", blocker),
@@ -218,7 +344,10 @@ def score(projects, report, traces):
         require(100 * passed[group] >= 95 * n, f"{group} has {passed[group]}/{n} below 95%")
     require(100 * total >= 95 * len(projects), "below 95% overall")
     require([residual[k] for k in PRIORITIES] == allocate(len(blockers)), "wrong residual priorities")
-    return " ".join([f"{total}/{len(projects)}"] + [f"{k} {passed[k]}/{sizes[k]}" for k in GROUPS])
+    summary = " ".join([f"{total}/{len(projects)}"] + [f"{k} {passed[k]}/{sizes[k]}" for k in GROUPS])
+    if validated:
+        summary += "\nunsupported but empirically validated: " + ", ".join(sorted(validated))
+    return summary
 
 
 def main():
@@ -228,14 +357,27 @@ def main():
     modes.add_argument("--inputs", action="store_true")
     modes.add_argument("--allocate", type=int)
     modes.add_argument("--require", action="store_true")
+    modes.add_argument("--references", action="store_true")
+    modes.add_argument("--current", action="store_true")
+    modes.add_argument("--verify-base", metavar="COMMIT")
     args = parser.parse_args()
     if args.inputs:
         print(inputs())
     elif args.allocate is not None:
         print(json.dumps(allocate(args.allocate)))
+    elif args.references:
+        pins = controllers(manifest())
+        print(json.dumps(pins, sort_keys=True))
+    elif args.current:
+        print(current_status(manifest()))
+    elif args.verify_base is not None:
+        check_freeze(args.verify_base)
+        controllers(manifest())
     else:
         projects = manifest()
         if not args.evidence.is_file():
+            pins = controllers(projects)
+            print(f"{len(pins)}/{len(projects)} reference controllers pinned")
             print(f"0/{len(projects)} verified, {len(projects)} unmeasured")
             return int(args.require)
         data = json.loads(args.evidence.read_bytes(), object_pairs_hook=unique)

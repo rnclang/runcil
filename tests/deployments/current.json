@@ -1,0 +1,32 @@
+{
+  "core": "2.22.1",
+  "observations": [
+    {
+      "id": "p0034",
+      "revision": "69a505a481679e1e41ef856a0569afc4471e39c9",
+      "blob": "d2d9358e2c30b413d7ee64fa57f436271ff0b16b",
+      "core": "2.22.1",
+      "status": "failed",
+      "exits": [2],
+      "evidence": "On a clean Linux arm64 target, preview planned the Go download and exited 2 on extraction because the archive was absent. The preview regression covers this difference. No credit."
+    },
+    {
+      "id": "p0070",
+      "revision": "07a04d08ed6fb5ea6b51796f809581b58a82e48a",
+      "blob": "7b24fb78459db126aec15e4173bce22e57235b9a",
+      "core": "2.22.1",
+      "status": "substituted",
+      "exits": [0, 0, 0],
+      "evidence": "Alpine amd64. The SSH fixture replaced the user and key data. The five source files were unchanged. All three Ansible phases completed. Log SHA-256 e5f01d775a3c262203eb5cb747beca330a36ca523a074f610fea462820d2c13c"
+    },
+    {
+      "id": "p0445",
+      "revision": "ad3e48ff8842b74664a44e5800eaee60633e8cfb",
+      "blob": "1e5623b14e3c6f8074ca26d2d5495bc591d20d30",
+      "core": "2.22.1",
+      "status": "passed",
+      "exits": [0, 0, 0],
+      "evidence": "Debian amd64. The unmodified upgrade completed preview, apply and repeat on the reviewed offline APT archive. Log SHA-256 d8dc33c1de2543959da720c456639f60deaea19e0f6497662cbfdbdbcc86ded9"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "p0088",
+  "revision": "a760c29f4f5963d75a26def30d1e6aeefc855401",
+  "blob": "4452bf54115f681c2ffddaddc54c9d5d6ddd96fe",
+  "basis": "latest-compatible",
+  "core": "2.17.14",
+  "python": "3.10.22",
+  "dependencies": {
+    "python@linux/amd64": "5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370",
+    "ansible_core-2.17.14-py3-none-any.whl": "34a49582a57c2f2af17ede2cefd3b3602a2d55d22089f3928570d52030cafa35",
+    "cffi-2.1.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": "194cffa889098ced9976c3fc6340305e43f6303657d298da55366907c05c22d6",
+    "cryptography-51.0.1-cp39-abi3-manylinux_2_34_x86_64.whl": "0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c",
+    "jinja2-3.1.6-py3-none-any.whl": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+    "markupsafe-3.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": "d1aca03ede943eb80ab3d63bb082c84b7aab85ea83bd0fd0c200260945fb49d9",
+    "packaging-26.4-py3-none-any.whl": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    "pycparser-3.11-py3-none-any.whl": "51d5a8ba2be0bbe440b99d2112604c95bbbc3c2748a64260186c541e1729cd80",
+    "pyyaml-6.0.5-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": "b8af7b47814023c0a0be0a7d33e1d33100c02d11a3adbd77c04eb9e1d25c32b6",
+    "resolvelib-1.0.1-py2.py3-none-any.whl": "d2da45d1a8dfee81bdd591647783e340ef3bcb104b54c383f70d422ef5cc7dbf",
+    "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+    "ansible.posix-2.2.2@e98d9a0756458be1ac710988498000973889075c.tar.gz": "84042a5ae0e49af125828a33c9f434337fcf4521e0537a3ec5d4d0a0e99ee036",
+    "community.general-14.1.0@cc761228a823927e5e9e85a6d8b0683aa0269ddd.tar.gz": "d55c6607567c43606586225aceb21044ed0a01ff55546d31db7969625a3c2042",
+    "community.sops-2.5.2@1fafe5529a53e5900db9995b5b5ef60fd944d9b7.tar.gz": "b4f85f2ee95d7d929ad3f0decf50c05b52feccc8ab9229b2efd9853f015e2e22"
+  },
+  "reason": "No exact core version is specified. The Debian and Red Hat SSH setup tasks need list-form vars, removed in 2.18. The latest stable 2.17 release accepts it. The collection versions match ansible/requirements.yaml. Source archives use the collection tag commits.",
+  "unsupported": [
+    "community.general 14.1.0 requires ansible-core >=2.19.0. Its pamd module loads on core 2.17.14 with a warning."
+  ],
+  "limitations": "Linux amd64. Loading modules and parsing a probe do not establish that the original deployment works. Require a full run of the unchanged project, the recorded dependencies and independent checks of the resulting machine before credit."
+}
