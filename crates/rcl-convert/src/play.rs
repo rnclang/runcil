@@ -1410,13 +1410,14 @@ impl<'a> Play<'a> {
     /// The task item remains visible and the value can contain its own loop.
     pub(crate) fn variable_value(
         &mut self,
+        name: &str,
         value: &Arg,
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
         let depth = std::mem::take(&mut self.st.local_depth);
         let locals = self.st.scopes.split_off(self.st.scopes.len() - depth);
-        let result = self.arg(value, want, line);
+        let result = self.variable_arg(name, value, want, line);
         self.st.scopes.extend(locals);
         self.st.local_depth = depth;
         result
@@ -1612,6 +1613,43 @@ impl<'a> Play<'a> {
         self.uses.get(name).is_some_and(|u| u.combined)
     }
 
+    /// Some configuration keys cannot name record fields. Keep their
+    /// exact order separately from the map used for lookups. A caller
+    /// can replace a role default, so its original keys are not fixed.
+    fn variable_arg(
+        &mut self,
+        name: &str,
+        value: &Arg,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let used = self.uses.get(name).and_then(|u| u.ty.as_ref());
+        if !self.defaults
+            && !self.is_combined(name)
+            && matches!(want.or(used), Some(Ty::Map(_)))
+            && let Arg::Map(entries) = value
+            && entries.iter().any(|(key, _)| !value::is_name(&key.text))
+        {
+            if entries.iter().any(|(key, _)| !key.string) {
+                return Err("a configuration mapping needs fixed string keys".into());
+            }
+            let mut record = self.arg(value, None, line)?;
+            if let Ty::Record(fields) = &record.ty
+                && let [first, rest @ ..] = fields.as_slice()
+                && first.ty.is_scalar()
+                && rest.iter().all(|field| field.ty == first.ty)
+            {
+                record.ty = Ty::Map(Box::new(first.ty.clone()));
+                return self.closed(record, name);
+            }
+            // A loop may need only the keys, or it may take a field
+            // from each entry. Keep the record until that use decides
+            // which values need a common type.
+            return Ok(record);
+        }
+        self.arg(value, want, line)
+    }
+
     /// The value of a variable that is data and always there. An empty list
     /// has no type yet.
     pub(crate) fn plain_value(
@@ -1647,7 +1685,7 @@ impl<'a> Play<'a> {
                 }
                 t
             }
-            _ => self.arg(a, None, line)?,
+            _ => self.variable_arg(name, a, None, line)?,
         };
         match t.ty {
             Ty::Distribution | Ty::Family => {

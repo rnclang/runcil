@@ -1,0 +1,46 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    size: large
+    settings:
+      z.last: "{{ size }}"
+      a-first: blue
+      A.tail: enabled
+      A.First: mixed
+  roles: [show]
+  tasks:
+    - template: {src: config.j2, dest: "{{ out }}/play", mode: "0640"}
+    - template: {src: config.j2, dest: "{{ out }}/task", mode: "0640"}
+      vars:
+        settings: {task.only: new, earlier-key: "{{ size }}", TASK.only: upper}
+    - template: {src: config.j2, dest: "{{ out }}/play-again", mode: "0640"}
+    - copy:
+        dest: "{{ out }}/{{ item.key }}"
+        content: "{{ item.value }}"
+        mode: "0600"
+      loop: "{{ settings | dict2items }}"
+    - copy:
+        dest: "{{ out }}/{{ item.key }}"
+        content: "{{ item.value + 10 }}"
+        mode: "0600"
+      with_dict: "{{ limits }}"
+      vars:
+        limits: {service.high: 17, service.low: 0}
+    - template: {src: config.j2, dest: "{{ out }}/flags", mode: "0640"}
+      vars:
+        settings: {z.enabled: true, a.enabled: false}
+    - copy:
+        dest: "{{ out }}/{{ item }}"
+        content: selected
+        mode: "0600"
+      loop: "{{ flags.keys() | list }}"
+      vars:
+        flags: {z.on: 10, a-first-flag: active}
+    - copy:
+        dest: "{{ out }}/{{ item.key }}"
+        content: "{{ item.value.port + 1 }}"
+        mode: "0640"
+      loop: "{{ servers | dict2items }}"
+      vars:
+        servers: {z.example: {port: 80}, a-host: {port: 81}}

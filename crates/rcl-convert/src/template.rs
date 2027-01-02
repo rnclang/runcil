@@ -583,12 +583,15 @@ impl Play<'_> {
         };
         let want = Ty::Map(Box::new(Ty::Str));
         let before = self.st.clone();
-        let seen = self.expr(list, Some(&want), line).map(|t| t.ty);
-        let Ty::Map(value) = seen? else {
-            self.st = before;
-            return self.over_known((name, key), *order, list, guard, line, |p, each| {
-                f(p, each, None)
-            });
+        let seen = self.expr(list, Some(&want), line)?;
+        let value = match seen.ty {
+            Ty::Map(value) if seen.given.keys().is_none() => value,
+            _ => {
+                self.st = before;
+                return self.over_known((name, key), *order, list, guard, line, |p, each| {
+                    f(p, each, None)
+                });
+            }
         };
         self.st = before;
         let mut map = self.expr(list, Some(&want), line)?.present()?;
