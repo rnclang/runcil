@@ -15,7 +15,7 @@ impl Play<'_> {
     pub fn text_of(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
         let t = match a {
             Arg::Scalar { text: Some(s), .. } => Typed::text(s),
-            _ => self.arg(a, Some(&Ty::Str), line)?,
+            _ => self.system_text(line, |p| p.arg(a, Some(&Ty::Str), line))?,
         };
         if t.absent == Absent::Omit {
             return Err("default(omit) of this option is not converted".into());

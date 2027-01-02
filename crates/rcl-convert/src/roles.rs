@@ -732,6 +732,8 @@ pub enum Give {
     Manager,
     /// The release of the kernel running at the start of the play.
     KernelRelease,
+    /// The OS identifier for a name used in text.
+    SystemId(crate::system_text::SystemName),
     /// Nothing: the role itself sets the variable.
     Nothing,
 }
@@ -4786,7 +4788,9 @@ impl Play<'_> {
                 && !self.st.loops.contains(&take.ident)
                 && match take.give {
                     Give::Nothing => true,
-                    Give::Secret | Give::Manager | Give::KernelRelease => false,
+                    Give::Secret | Give::Manager | Give::KernelRelease | Give::SystemId(..) => {
+                        false
+                    }
                     Give::Host => self.st.host.is_none(),
                     Give::Value | Give::Omitted => self.lookup(&take.name).is_none(),
                 }
@@ -4856,6 +4860,9 @@ impl Play<'_> {
                 Give::KernelRelease => {
                     let value = self.kernel_release()?;
                     given.push((take.ident.clone(), value.code));
+                }
+                Give::SystemId(field) => {
+                    given.push((take.ident.clone(), self.system_id(field)?));
                 }
                 Give::Host => {
                     let host = self.host(line);
@@ -5439,6 +5446,7 @@ impl Play<'_> {
                 | Give::Secret
                 | Give::Manager
                 | Give::KernelRelease
+                | Give::SystemId(..)
                 | Give::Nothing => {}
             }
             if !matches!(take.give, Give::Value | Give::Omitted) {
