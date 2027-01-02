@@ -15232,6 +15232,95 @@ fn preserved_permissions_belong_to_the_file_that_supplies_the_bytes() {
 
 #[cfg(unix)]
 #[test]
+fn local_action_uses_the_same_session_and_arguments_as_delegation() {
+    for (i, (short, full)) in [
+        ("wait_for path=/tmp/example timeout=2", "wait_for: path=/tmp/example timeout=2"),
+        ("ansible.builtin.wait_for\n      args: {path: /tmp/example, timeout: 1}",
+         "ansible.builtin.wait_for:\n      args: {path: /tmp/example, timeout: 1}"),
+        ("{module: file, path: /tmp/cache, state: directory, mode: '0700'}",
+         "file: {path: /tmp/cache, state: directory, mode: '0700'}"),
+        ("{module: ansible.builtin.copy, content: '{{ value }}', dest: /tmp/message, mode: '0600'}",
+         "ansible.builtin.copy: {content: '{{ value }}', dest: /tmp/message, mode: '0600'}"),
+        ("copy content='hello world' dest=/tmp/message mode=0600", "copy: content='hello world' dest=/tmp/message mode=0600"),
+    ].iter().enumerate() {
+        let task = |action: &str| format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - {action}\n      when: ready\n      become: false\n      no_log: true\n    - stat: {{path: /tmp/remote}}\n"
+        );
+        let (dir, status, expected, log) = convert_text(
+            &format!("delegated-{i}"), &task(&format!("{full}\n      delegate_to: localhost")),
+        );
+        assert_eq!(status, 0, "{full}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+        let (dir, status, got, log) = convert_text(
+            &format!("local-action-{i}"), &task(&format!("local_action: {short}")),
+        );
+        assert_eq!(status, 0, "{short}: {log}");
+        assert_eq!(got, expected, "{short}");
+        assert!(got.contains("local.") && got.contains("sensitive: true"), "{got}");
+        assert!(got.contains("\nfs.stat \"/tmp/remote\""), "{got}");
+        assert!(log.contains("local_action runs on the machine"), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn local_action_keeps_conflicts_and_unproven_delegation_manual() {
+    for (i, action) in [
+        "wait_for path=/tmp/ready\n      delegate_to: other",
+        "wait_for path=/tmp/ready\n      delegate_to: localhost",
+        "wait_for path=/tmp/ready\n      action: wait_for path=/tmp/other",
+        "wait_for path=/tmp/ready\n      file: {path: /tmp/data, state: absent}",
+        "wait_for path=/tmp/ready\n      become: true",
+        "wait_for path=/tmp/ready\n      args: {path: /tmp/other}",
+        "wait_for path=/tmp/ready unused=true",
+        "wait_for null",
+        "!unsafe wait_for path=/tmp/ready",
+        "'{{ choice }} path=/tmp/ready'",
+        "{module: '{{ choice }}', path: /tmp/ready}",
+        "{module: 'wait_for timeout=2', path: /tmp/ready}",
+        "{module: other.collection.file, path: /tmp/cache}",
+        "{module: file, args: {path: /tmp/cache}}",
+        "{path: /tmp/ready}",
+        "[file, /tmp/cache]",
+        "include_tasks other.yml",
+        "shell echo other",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - local_action: {action}\n"
+        );
+        let (dir, status, scenario, log) = convert_text(&format!("local-invalid-{i}"), &text);
+        assert_eq!(status, 1, "{action}: {scenario}\n{log}");
+        assert!(log.contains("not converted:"), "{log}");
+        assert!(scenario.contains("fail \"Not converted:"), "{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn local_action_does_not_interpret_task_data_or_inherit_sudo() {
+    let data = "- hosts: web\n  gather_facts: false\n  vars:\n    sample: {local_action: 'file path=/tmp/cache state=directory'}\n  tasks:\n    - debug: {msg: '{{ sample.local_action }}'}\n";
+    let (dir, code, rcl, log) = convert_text("local-action-as-data", data);
+    assert_eq!(code, 0, "{log}");
+    assert!(!log.contains("local_action runs"), "{log}");
+    assert!(!rcl.contains("local.directory"), "{rcl}");
+    assert!(
+        rcl.contains("file path=/tmp/cache state=directory"),
+        "{rcl}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+
+    let play = "- hosts: web\n  gather_facts: false\n  become: true\n  tasks:\n    - block:\n        - local_action: wait_for path=/tmp/example timeout=2\n";
+    let (dir, code, _, log) = convert_text("local-action-inherited", play);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("delegate_to localhost with become"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn preserved_permissions_need_an_ordinary_local_source() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir =

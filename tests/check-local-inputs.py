@@ -74,6 +74,23 @@ def check(binary, work):
     reject(consent, "--inventory", host, entry=work / "render")
     (base / "tasks.yml").write_text(original.split("  tasks:\n")[1])
     reject(consent, "--inventory", host, entry=base / "tasks.yml")
+    # Choosing the controller for one task does not authorize an inventory
+    # host to run on the controller. Check both sides with the same play.
+    action = base / "action.yml"
+    action.write_text("""- hosts: builder
+  gather_facts: false
+  tasks:
+    - local_action:
+        module: copy
+        content: ready
+        dest: "{{ output }}"
+        mode: "0600"
+""")
+    reject("--inventory", host, entry=action)
+    dest = work / "authorized"
+    run(binary, "run", consent, "--inventory", host, action, "--output-var", dest)
+    assert dest.read_bytes() == b"ready"
+
     for engine in ["ansible", "converted", "direct"]:
         dest = work / (engine + "-file")
         if engine == "ansible":

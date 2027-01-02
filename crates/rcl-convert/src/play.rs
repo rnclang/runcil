@@ -671,7 +671,7 @@ pub(crate) fn keyword_reason(key: &str) -> String {
                           another host declare an ssh session and write the step on it"
             .into(),
         "local_action" => {
-            "local_action is not converted: write the step with the session local".into()
+            "local_action needs a single file, copy or wait_for task with a literal module name and no other action or delegation".into()
         }
         "vars_files" => "vars_files is not converted: give the values as parameters".into(),
         "vars_prompt" => "vars_prompt is not converted: give the values as parameters".into(),
