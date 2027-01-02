@@ -83,7 +83,7 @@ impl Play<'_> {
     /// every run that invokes it.
     pub(crate) fn outputs(&mut self, path: &Path, sets: &[String]) -> Vec<Output> {
         // A run of other tags leaves tasks of the module out.
-        if self.st.tagged || self.st.never {
+        if !self.st.step_tags.is_empty() {
             return Vec::new();
         }
         let facts = self.changes.facts.set.iter();

@@ -9347,12 +9347,12 @@ e: from-r
             ),
         ],
         paths: &["a.yml"],
-        status: 0,
+        status: 1,
         has: &[
             "a.yml:6: note: values has no tags: a run with --tags has these values too",
-            "a.yml:9: note: a run with --tags selects the tasks of d by their own tags",
+            "a.yml:9: not converted: --tags t1 can select a task",
         ],
-        lacks: &["a.yml:10: note: a run with --tags"],
+        lacks: &["a.yml:10: not converted:"],
     },
     Row {
         name: "the old include with a literal file",
@@ -13248,6 +13248,80 @@ fn apt_permissions_and_selections_remain_separate() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn dynamic_include_tags_must_admit_every_child_selection() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("include-tags-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("roles/show/tasks")).unwrap();
+    let file = "include_tasks: {file: child.yml, apply: {tags: outer}}\n      tags: outer";
+    let role = "include_role: {name: show, apply: {tags: outer}}\n      tags: outer";
+    for (i, (task, child, accepted)) in [
+        ("include_tasks: child.yml", "inner", false),
+        ("ansible.builtin.include_role: {name: show}", "inner", false),
+        (file, "inner", false),
+        (role, "inner", false),
+        ("block:\n        - include_tasks: child.yml\n      tags: outer", "inner", false),
+        (file, "always", false),
+        (role, "never", false),
+        ("include_tasks: child.yml", "skip_ansible_lint", false),
+        (file, "outer", true),
+        (role, "outer", true),
+        ("include_tasks: {file: child.yml, apply: {tags: [inner, outer]}}\n      tags: [outer, inner]", "inner", true),
+        ("include_tasks: {file: child.yml, apply: {tags: always}}\n      tags: always", "inner", true),
+        ("include_tasks: middle.yml", "inner", false),
+        ("include_tasks: in-place.yml", "inner", false),
+        ("include_tasks: in-place.yml", "", true),
+        ("include_tasks: child.yml\n      loop: [one, two]", "inner", false),
+        ("import_tasks: child.yml\n      tags: outer", "inner", true),
+        ("ansible.builtin.import_role: {name: show}\n      tags: outer", "inner", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {{msg: control}}\n      tags: inner\n    - {task}\n"
+        );
+        let mut body = "- debug: {msg: child}\n".to_owned();
+        if !child.is_empty() {
+            body.push_str(&format!("  tags: {child}\n"));
+        }
+        fs::write(dir.join("site.yml"), &play).unwrap();
+        fs::write(dir.join("roles/show/tasks/main.yml"), &body).unwrap();
+        fs::write(dir.join("child.yml"), &body).unwrap();
+        fs::write(dir.join("middle.yml"), "- import_role: {name: show}\n").unwrap();
+        fs::write(dir.join("in-place.yml"), format!("{body}- meta: flush_handlers\n")).unwrap();
+        let out = format!("out{i}");
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(status, i32::from(!accepted), "{play}{body}{log}");
+        if accepted {
+            for entry in ["site.yml".to_owned(), format!("{out}/site.rcl")] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", &entry]);
+                assert_eq!(code, 0, "{play}{body}{log}");
+            }
+        } else {
+            let source = if task.contains("include_role") || task.contains("middle.yml") {
+                "roles/show/tasks/main.yml"
+            } else if task.contains("in-place.yml") {
+                "in-place.yml"
+            } else {
+                "child.yml"
+            };
+            let selection = match child {
+                "always" => "--tags can select a task tagged always".to_owned(),
+                "never" => "--tags never explicitly selects a task".to_owned(),
+                _ => format!("--tags {child} can select a task"),
+            };
+            assert!(
+                log.contains(&format!("not converted: {selection}"))
+                    && log.contains(&format!("dynamic include ({source}:2)")),
+                "{play}{body}{log}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

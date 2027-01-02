@@ -227,8 +227,6 @@ does. No parameter and no condition is written for a tag.
   run, and a note says so. It is reported if it sets a name again, or has the
   tag `never`. Ansible leaves a `set_fact` or an `include_vars` without a tag
   out of a run with `--tags`. One note says so in a file with tags.
-- A task with a tag runs with `--tags` where `include_tasks` or `include_role`
-  around it has no tag. Ansible does not reach such a task, and a note says so.
 - The steps of `rescue` and `always` run with their block, whatever tags a run
   selects. Ansible selects each of these tasks by its own tags, so it can leave
   a cleanup out with `--tags`, and run it alone with `--skip-tags`. A note says
@@ -247,8 +245,22 @@ The step gets its other tags.
 
 The tags of a role, of `import_role` and of `import_tasks` stand before the
 invocation of the module and pass down to its steps. So do those of
-`include_role` and `include_tasks` if their `apply` has the same tags. A role
-is one module for every place that uses it, so these are reported at the place:
+`include_role` and `include_tasks` if their `apply` has the same tags.
+
+Ansible selects a dynamic include before it reads the tasks inside.
+For example, `--tags inner` skips an include tagged `outer` even if the
+include applies `outer` to a task tagged `inner`. In Runcil, either tag
+would select the task. The converter reports the include and leaves out
+the call if a tag below it could do this. The report names the file and
+line of the tag below the include. A task tagged `always` can run even
+when another tag was requested. A task tagged `never` can run on an
+explicit `--tags never`. This check also applies to an include
+without tags, which used to get a note. An include that passes down
+`always` or covers all the tags below it needs no such restriction.
+The check also covers nested modules and tasks placed directly in the
+caller. Static imports have no separate selection.
+
+A role is one module for every place that uses it, so these are reported at the place:
 a role with a task that has the tag `never`, under other tags, and a role with
 a task that has a tag of its own, under `never`. Ansible runs such a task for
 the tags of either place.

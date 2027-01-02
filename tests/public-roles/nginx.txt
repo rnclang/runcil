@@ -4,7 +4,7 @@ nginx/tasks/main.yml:3: note: values has no tags: a run with --tags has these va
 nginx/tasks/main.yml:6: note: the variable nginx_user became the parameter nginx_user
 nginx/tasks/main.yml:6: note: the variable nginx_user is named nginx_user_3
 nginx/tasks/main.yml:12: not converted: Rocky is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'RedHat' or ansible_facts.os_fami...
-nginx/tasks/main.yml:15: note: a run with --tags selects the tasks of setup-Ubuntu by their own tags, and Ansible does not reach them there, because the include has no tag
+nginx/tasks/main.yml:15: not converted: --tags skip_ansible_lint can select a task while Ansible skips this dynamic include (nginx/tasks/setup-Ubuntu.yml:20)
 nginx/tasks/main.yml:21: note: the task is left out: Runcil does not run on the systems that its condition names
 nginx/tasks/main.yml:24: note: the task is left out: Runcil does not run on the systems that its condition names
 nginx/tasks/main.yml:37: not converted: the tag block of Jinja2 at line 6 of the template is not converted, in the template nginx.conf.j2
