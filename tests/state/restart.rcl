@@ -1,0 +1,10 @@
+# Read both paths, including the second after a newer first path.
+import "std/systemd" as systemd
+
+param config: string
+param other: string
+
+systemd.restart "runcil-state" as restart:
+    ifNewer: [config, other]
+
+output: restart.changed
