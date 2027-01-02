@@ -99,3 +99,44 @@ for side in ansible direct converted; do
         fi
     done
 done
+
+# The gathered dictionary wins over a role default. A role variable wins
+# over the dictionary, including when a name reads it on an earlier line.
+mkdir -p roles/show/tasks roles/show/defaults
+cat >read.yml <<'YAML'
+- hosts: all
+  connection: local
+  roles: [show]
+YAML
+cat >roles/show/tasks/main.yml <<'YAML'
+- copy:
+    dest: "{{ out }}/manager"
+    mode: "0600"
+    content: "{{ selected }}"
+YAML
+cat >roles/show/defaults/main.yml <<'YAML'
+selected: "{{ ansible_facts.pkg_mgr }}"
+ansible_facts: {pkg_mgr: FixtureData}
+YAML
+mkdir reference
+ansible-playbook -c local -i localhost, read.yml -e "out=$work/reference" >log 2>&1 ||
+    { cat log; exit 1; }
+cmp ansible/role reference/manager
+if "$runcil" convert read.yml -o conflict >log 2>&1; then
+    echo 'accepted a default that conflicts with gathered facts'
+    exit 1
+fi
+grep -F 'ansible_facts' log | grep -F 'default' || { cat log; exit 1; }
+
+mv roles/show/defaults roles/show/vars
+ansible-playbook -c local -i localhost, read.yml -e "out=$work/reference" >log 2>&1 ||
+    { cat log; exit 1; }
+printf 'FixtureData' | cmp - reference/manager
+"$runcil" convert read.yml -o explicit
+for entry in read.yml explicit/read.rcl; do
+    mkdir result
+    "$runcil" run "$entry" --out "$work/result" >log 2>&1 || { cat log; exit 1; }
+    cmp reference/manager result/manager
+    rm result/manager
+    rmdir result
+done

@@ -1734,6 +1734,12 @@ For example, `ansible_distribution in ['Debian', 'Ubuntu'] | list` selects
 the same systems as the plain list. This rule does not turn a variable or
 a string into a list of platform names.
 
+The gathered dictionary takes precedence over a role default named
+`ansible_facts`. A read of the package manager through such a default
+is reported. Give the default its own name. An explicit dictionary in
+the variables of a play, role or task can supply `pkg_mgr`, even when
+the name that reads it comes first in the same mapping.
+
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation
 in `generated/package-manager.sh`. Changing a package tool later in the play

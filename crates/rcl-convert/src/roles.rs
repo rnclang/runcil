@@ -1983,7 +1983,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     });
     p.role_reads = reads.collect();
     for name in role.defaults.names() {
-        if crate::expr::is_fact(name) {
+        if name == "ansible_facts" || crate::expr::is_fact(name) {
             let reason = format!(
                 "{name} is a default of the role {} and the name of a fact, and a gathered fact wins over a default: give the default another name",
                 role.name
