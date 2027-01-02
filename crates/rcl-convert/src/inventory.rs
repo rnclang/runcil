@@ -540,15 +540,46 @@ impl Inventory<'_> {
     fn read_yaml(&mut self, text: &str) -> Result<(), Error> {
         let doc = yaml::strict(text).map_err(|e| self.error(e.line, e.message))?;
         for (name, group) in doc.entries().unwrap_or_default() {
-            self.group(name.text().unwrap_or_default(), name.line);
-            self.yaml_group(name.text().unwrap_or_default(), group, 0)?;
+            let group_name = self.yaml_name(name)?;
+            self.group(group_name, name.line);
+            self.yaml_group(group_name, group, 0)?;
         }
         Ok(())
+    }
+
+    /// Validate names before using their spelling as a host or group.
+    /// Ansible can stop reading the inventory at a key of the wrong type.
+    fn yaml_name<'n>(&self, node: &'n Node) -> Result<&'n str, Error> {
+        let invalid = || {
+            self.error(
+                node.line,
+                "a host or group name must be text: put the name in quotes without a type tag",
+            )
+        };
+        let s = node.scalar().ok_or_else(invalid)?;
+        match s.tag.as_deref() {
+            Some("!!str") => return Ok(&s.text),
+            None if !s.plain => return Ok(&s.text),
+            // Ansible resolves these tags even on quoted names.
+            None | Some("!" | "!unsafe") => {}
+            _ => return Err(invalid()),
+        }
+        // A date remains unchanged as text in a template, but the
+        // inventory reader needs a string key, not a date.
+        let date = s.text.split('-').map(str::len).eq([4, 2, 2])
+            && s.text.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        if date || !matches!(crate::value::plain(&s.text), Scalar::Str(_)) {
+            return Err(invalid());
+        }
+        Ok(&s.text)
     }
 
     fn yaml_group(&mut self, name: &str, node: &Node, depth: usize) -> Result<(), Error> {
         if depth > 64 {
             return Err(self.error(node.line, "the groups are nested too deeply"));
+        }
+        if !node.is_null() && node.entries().is_none() {
+            return Err(self.error(node.line, "a group needs a mapping or an empty value"));
         }
         for (key, value) in node.entries().unwrap_or_default() {
             let section = key.text().unwrap_or_default();
@@ -556,18 +587,25 @@ impl Inventory<'_> {
                 continue;
             }
             // A single name can stand in the place of a mapping.
-            let single = match value.text() {
-                Some(text) => vec![(text.to_owned(), None, value.line)],
-                None => Vec::new(),
+            let names = matches!(section, "hosts" | "children");
+            let entries: Vec<_> = match value.entries() {
+                Some(list) => list.iter().map(|(key, item)| (key, Some(item))).collect(),
+                None if names && value.scalar().is_some() => vec![(value, None)],
+                None => {
+                    return Err(self.error(
+                        value.line,
+                        format!("the {section} section of a group needs a mapping"),
+                    ));
+                }
             };
-            let entries: Vec<(String, Option<&Node>, usize)> = match value.entries() {
-                Some(list) => list
-                    .iter()
-                    .map(|(k, v)| (k.text().unwrap_or_default().to_owned(), Some(v), k.line))
-                    .collect(),
-                None => single,
-            };
-            for (entry, value, line) in entries {
+            for (key, value) in entries {
+                let line = key.line;
+                let entry = if names {
+                    self.yaml_name(key)?
+                } else {
+                    key.text().unwrap_or_default()
+                }
+                .to_owned();
                 match section {
                     "vars" => {
                         if let Some(value) = value {
@@ -583,6 +621,14 @@ impl Inventory<'_> {
                         self.group(name, line).children.insert(entry);
                     }
                     "hosts" => {
+                        if let Some(v) = value
+                            && v.entries().is_none()
+                            && !empty_host_vars(v)
+                        {
+                            return Err(
+                                self.error(v.line, "a host needs a mapping or an empty value")
+                            );
+                        }
                         let vars = value.and_then(Node::entries).unwrap_or_default();
                         let vars = vars
                             .iter()
@@ -1310,6 +1356,25 @@ fn port_of(a: &Arg) -> Option<i64> {
     (1..=65535).contains(&n).then_some(n)
 }
 
+/// At a host key Ansible treats a false value as an empty variable map.
+/// A nonempty string, including the text "false", is not such a value.
+fn empty_host_vars(node: &Node) -> bool {
+    if let Some(items) = node.items() {
+        return items.is_empty();
+    }
+    let value = match node.scalar() {
+        Some(s) if matches!(s.tag.as_deref(), Some("!" | "!unsafe")) => {
+            Some(crate::value::plain(&s.text))
+        }
+        _ => crate::value::scalar(node),
+    };
+    match value {
+        Some(Scalar::Bool(false) | Scalar::Int(0) | Scalar::Float(0.0) | Scalar::Null) => true,
+        Some(Scalar::Str(text)) => text.is_empty(),
+        _ => false,
+    }
+}
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -1439,8 +1504,15 @@ fn ranges(pattern: &str, depth: usize) -> Result<Vec<String>, String> {
     };
     let first = if first.is_empty() { "0" } else { first };
     let middle: Vec<String> = match (first.as_bytes(), last.as_bytes()) {
-        ([a], [b]) if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() && a <= b => {
-            (*a..=*b).map(|c| char::from(c).to_string()).collect()
+        ([a], [b]) if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => {
+            // The order of string.ascii_letters puts A immediately after z.
+            const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            let index = |c: u8| LETTERS.find(char::from(c)).ok_or_else(bad);
+            let (start, end) = (index(*a)?, index(*b)?);
+            if start > end {
+                return Err(bad());
+            }
+            LETTERS[start..=end].chars().map(String::from).collect()
         }
         _ => {
             let (a, b): (usize, usize) = (
@@ -1448,6 +1520,12 @@ fn ranges(pattern: &str, depth: usize) -> Result<Vec<String>, String> {
                 last.parse().map_err(|_| bad())?,
             );
             let width = if first.len() > 1 && first.starts_with('0') {
+                if last.len() != first.len() {
+                    return Err(format!(
+                        "{}: use the same width for both ends of a padded range",
+                        bad()
+                    ));
+                }
                 first.len()
             } else {
                 0
@@ -1739,11 +1817,15 @@ mod tests {
 
     #[test]
     fn ranges_expand() {
-        let rows: [(&str, &[&str]); 5] = [
+        let rows: [(&str, &[&str]); 9] = [
             ("web", &["web"]),
             ("web[1:3]", &["web1", "web2", "web3"]),
             ("db[08:10].x", &["db08.x", "db09.x", "db10.x"]),
+            ("db[1:03]", &["db1", "db2", "db3"]),
+            ("db[01:05:2]", &["db01", "db03", "db05"]),
             ("n[a:c]", &["na", "nb", "nc"]),
+            ("n[y:B]", &["ny", "nz", "nA", "nB"]),
+            ("n[z:C:2]", &["nz", "nB"]),
             (
                 "r[1:5:2]-[0:1]",
                 &["r1-0", "r1-1", "r3-0", "r3-1", "r5-0", "r5-1"],
@@ -1752,7 +1834,17 @@ mod tests {
         for (pattern, want) in rows {
             assert_eq!(ranges(pattern, 0).unwrap(), want, "{pattern}");
         }
-        for bad in ["a[1", "a[1:x]", "a[1:9:0]", "a[1]"] {
+        for bad in [
+            "a[1",
+            "a[1:x]",
+            "a[1:9:0]",
+            "a[1]",
+            "a[01:3]",
+            "a[00:001]",
+            "a[1:2][02:9:2]",
+            "a[A:b:5]",
+            "a[A:z]",
+        ] {
             assert!(ranges(bad, 0).is_err(), "{bad}");
         }
     }

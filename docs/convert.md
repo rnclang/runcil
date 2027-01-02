@@ -1779,6 +1779,21 @@ A run of the playbook itself takes the inventory as it is:
 | Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
 | Variables of a group or a host | `vars` of the group or the host |
 
+**Host names.** In a YAML inventory, quote host and group names that YAML
+would read as other types. Write `"no"`, `"123"` or `"2026-03-01"`. An
+explicit `!!str` also works. In INI those names need no quotes. Use a
+mapping under a host or leave its value empty if it has no variables.
+Write group variables as a mapping under `vars`. For a single name
+without a value, write `vars: {label: null}` in place of `vars: label`.
+Conversion and a direct run stop on a name or entry that could cause
+Ansible to stop reading the group. Otherwise later hosts could run by
+mistake.
+
+If a range starts with a padded number, write both ends with the same
+width. `web[01:05:2]` gives `web01`, `web03` and `web05`. `web[01:5]` is
+an error. Letter ranges run from `a` through `z` and then `A` through `Z`.
+For example, `node[z:A]` gives `nodez` and `nodeA`.
+
 A variable that an inventory sets decides about the parameters of the
 scenario. It gives the parameter its type, also for a list of mappings. A
 default of a role that the inventory sets becomes a parameter of the scenario,

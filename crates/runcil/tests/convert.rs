@@ -19814,6 +19814,152 @@ fn converted_inventory(name: &str, text: &str) -> (i32, String, String) {
 
 #[cfg(unix)]
 #[test]
+fn inventory_names_reject_unproven_targets_before_export_or_run() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: unreachable}\n";
+    let quote = "put the name in quotes";
+    let range = "the range of";
+    let mapping = "a mapping";
+    let mut failures = Vec::new();
+    for (i, (file, hosts, reason)) in [
+        ("hosts.ini", "[web]\nzulu\nnode[01:3]\nbeta\n", range),
+        ("hosts.ini", "[web]\nzulu\nnode[A:b:5]\nbeta\n", range),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, 'node[00:001]': {}, beta: {}}\n",
+            range,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, no: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, ! no: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, !unsafe off: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, !!int 123: {}, beta: {}}\n",
+            quote,
+        ),
+        ("hosts.yml", "web:\n  hosts: 3\n", quote),
+        ("hosts.yml", "web:\n  hosts: {2026-03-01: {}}\n", quote),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, ! '2026-03-01': {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  children: {no: {hosts: {alpha: {}}}}\n",
+            quote,
+        ),
+        ("hosts.yml", "no:\n  hosts: {alpha: {}}\n", quote),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, alpha: wrong, beta: {}}\n",
+            mapping,
+        ),
+        ("hosts.yml", "web:\n  hosts: [alpha, beta]\n", mapping),
+        (
+            "hosts.yml",
+            "web:\n  vars: yes\n  hosts: {alpha: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  vars: label\n  hosts: {alpha: {}}\n",
+            mapping,
+        ),
+        ("hosts.yml", "web:\n  children: {group: [alpha]}\n", mapping),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: 'false', beta: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: [x], beta: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: true, beta: {}}\n",
+            mapping,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = layout(
+            &format!("inventory-name-{i}"),
+            &[(file, hosts), ("site.yml", play)],
+        );
+        for args in [
+            &["convert", file, "-o", "out"][..],
+            &["run", "--inventory", file, "site.yml", "--limit", "absent"],
+        ] {
+            let (code, log) = runcil(&dir, args);
+            if code != 2
+                || !log.contains(file)
+                || !log.contains(reason)
+                || dir.join("out/hosts.yaml").exists()
+            {
+                failures.push(format!("{i} {args:?}: {code}: {log}"));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_names_keep_explicit_strings_ini_names_and_valid_ranges() {
+    for (file, hosts) in [
+        (
+            "hosts.ini",
+            "[web]\nno\n123\n2026-03-01\nnode[z:A][01:03:2]\n",
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {'no': false, !!str 123: 0, \"2026-03-01\": [], 'node[z:A][01:03:2]': ''}\n",
+        ),
+    ] {
+        let dir = layout(&format!("inventory-ok-{file}"), &[(file, hosts)]);
+        let (code, log) = runcil(&dir, &["convert", file, "-o", "out"]);
+        assert_eq!(code, 0, "{log}");
+        let text = fs::read_to_string(dir.join("out/hosts.yaml")).unwrap();
+        let names = text
+            .lines()
+            .filter_map(|s| s.strip_prefix("  ")?.split_once(':'))
+            .map(|(key, _)| key.trim_matches('"'))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "123",
+                "2026-03-01",
+                "no",
+                "nodeA01",
+                "nodeA03",
+                "nodez01",
+                "nodez03"
+            ],
+            "{text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn inventory_login_keeps_the_selected_hosts_value() {
     let play = r#"- hosts: web
   gather_facts: false

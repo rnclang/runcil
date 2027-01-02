@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compare the converted fields with what Ansible sees on each host. The
-# assertion is a controller action. Neither host accepts a connection.
+# assertions run on the controller. No inventory host needs a connection.
 set -eu
 cli=$1
 work=$(mktemp -d)
@@ -50,3 +50,37 @@ cat > compare.yml <<'EOF'
 EOF
 "$cli" convert hosts.yml -o converted
 ansible-playbook -i hosts.yml -c local compare.yml
+
+# These forms must name the same machines, including the transition
+# from lowercase to uppercase and an empty set of host variables.
+cat > names.ini <<'EOF'
+[web]
+no
+123
+2026-03-01
+node[z:A][01:03:2]
+EOF
+cat > names.yml <<'EOF'
+web:
+  hosts:
+    "no": false
+    !!str 123: 0
+    "2026-03-01": []
+    "node[z:A][01:03:2]": ""
+EOF
+cat > check-names.yml <<'EOF'
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    result: "{{ lookup('file', output) | from_yaml }}"
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - groups.web | sort == ['123', '2026-03-01', 'no', 'nodeA01', 'nodeA03', 'nodez01', 'nodez03']
+          - result.hosts | list | sort == groups.web | sort
+EOF
+for ext in ini yml; do
+    "$cli" convert "names.$ext" -o "converted-$ext"
+    ansible-playbook -i "names.$ext" -c local -e "output=converted-$ext/names.yaml" check-names.yml
+done
