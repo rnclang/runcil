@@ -8,6 +8,7 @@ import re
 
 import check
 from check import require
+from ssh import controller
 
 PHASES = ("preview", "apply", "repeat")
 HOST = "test_server"
@@ -187,12 +188,15 @@ def read(side, log):
     return result
 
 
-def observation(logs):
+def observation(logs, *, current=False):
     project = check.manifest()["p0070"]
     record = {k: project[k] for k in ("id", "revision", "blob")}
-    # This capture still observes the current controller with synthetic
-    # account data. It cannot certify the author's 2.11.12 environment.
-    record["controller"] = {"core": "2.22.1", "pin": None}
+    pin = controller.locked()
+    versions = "2.22.1 3.14.11" if current else f"{pin['core']} {pin['python']}"
+    require(re.findall(r"^controller (.+)$", logs["ansible"], re.M) == [versions],
+            "wrong or missing Ansible controller")
+    record["controller"] = ({"core": "2.22.1", "pin": None} if current else
+                            {"core": pin["core"], "pin": controller.PIN})
     record.update(status="measured", hosts=[HOST], unresolved=[], omitted=[])
     for side in check.SIDES:
         record[side] = {HOST: read(side, logs[side])}

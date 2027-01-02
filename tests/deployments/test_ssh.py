@@ -11,7 +11,7 @@ from unittest.mock import patch
 import capture_ssh
 from capture import git_blob
 import check
-from ssh import review
+from ssh import controller, review
 
 
 def reference(phase):
@@ -95,6 +95,8 @@ def snapshot(phase):
 
 def log(side):
     lines = [snapshot("initial")]
+    if side == "ansible":
+        lines.insert(0, "controller 2.11.12 3.8.20")
     for phase in ["preview", "apply", "repeat"]:
         lines += [f"begin {side} {phase}", (reference if side == "ansible" else events)(phase),
                   f"status {phase} 0", "service restarted" if phase == "apply" else "service unchanged",
@@ -113,7 +115,7 @@ class SshDeployment(unittest.TestCase):
     def test_all_items(self):
         item = review.observation(self.logs)
         self.assertEqual(item["id"], "p0070")
-        self.assertEqual(item["controller"], {"core": "2.22.1", "pin": None})
+        self.assertEqual(item["controller"], check.controllers(check.manifest())["p0070"])
         phases = item["ansible"]["test_server"]
         self.assertEqual(phases["preview"][2], phases["apply"][2])
         self.assertNotEqual(phases["apply"][2], check.EMPTY)
@@ -180,6 +182,40 @@ class SshDeployment(unittest.TestCase):
                     capture_ssh.sources(root)
         with self.assertRaisesRegex(ValueError, "report"):
             capture_ssh.review_notes("an extra note\n")
+
+    def test_reject_a_different_or_missing_reference(self):
+        for marker in ["", "controller 2.11.12 3.10.22", "controller 2.13.2 3.8.20",
+                       "controller 2.11.12 3.8.20\ncontroller 2.11.12 3.8.20",
+                       "controller 2.22.1 3.14.11"]:
+            logs = {**self.logs, "ansible": self.logs["ansible"].replace(
+                "controller 2.11.12 3.8.20", marker)}
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "controller"):
+                review.observation(logs)
+        current = review.observation(logs, current=True)
+        self.assertEqual(current["controller"], {"core": "2.22.1", "pin": None})
+        with self.assertRaisesRegex(ValueError, "controller"):
+            review.observation(self.logs, current=True)
+
+    def test_controller_inputs_match_the_lock(self):
+        with tempfile.TemporaryDirectory() as work:
+            packages = Path(work)
+            deps = {"python@linux/amd64": "image"}
+            for name in ("Pipfile.lock", "dependency.whl"):
+                deps[name] = hashlib.sha256(name.encode()).hexdigest()
+                (packages / name).write_bytes(name.encode())
+            files = controller.inputs(packages, deps)
+            self.assertEqual(set(files), {"dependency.whl", "SHA256SUMS"})
+            self.assertEqual(files["SHA256SUMS"], f"{deps['dependency.whl']}  dependency.whl\n".encode())
+            for name in ("Pipfile.lock", "dependency.whl"):
+                with self.subTest(name=name):
+                    path = packages / name
+                    path.write_bytes(b"other")
+                    with self.assertRaisesRegex(ValueError, "wrong content"):
+                        controller.inputs(packages, deps)
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "regular file"):
+                        controller.inputs(packages, deps)
+                    path.write_bytes(name.encode())
 
 
 if __name__ == "__main__":

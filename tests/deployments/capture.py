@@ -19,11 +19,13 @@ def git_blob(data):
     return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
 
 
-def dependencies(fixture, packages, extension):
+def dependencies(fixture, packages, extension, *, wheels=True):
     files = {"target.sh": (fixture / "target.sh").read_bytes()}
     for line in (fixture / "files.sha256").read_text().splitlines():
         digest, name = line.split("  ")
         require(Path(name).name == name and name.endswith((extension, ".whl")), "bad dependency name")
+        if not wheels and name.endswith(".whl"):
+            continue
         data = (packages / name).read_bytes()
         require(hashlib.sha256(data).hexdigest() == digest, f"wrong content for {name}")
         files[f"deps/{name}"] = data
@@ -51,7 +53,7 @@ def capture(context, image, shell, files, side, log):
 
 
 def record(args, case, image, files, sources, review_notes, observation, *,
-           options=(), shell="bash", review=None):
+           options=(), shell="bash", review=None, reference_files=None):
     """Never execute a playbook or a resulting program on the controller."""
     root = args.out.absolute()
     cli = args.cli.resolve(strict=True)
@@ -73,7 +75,7 @@ def record(args, case, image, files, sources, review_notes, observation, *,
         run("convert", "--project-root", ".", *options, book, "-o", "exported", stderr=report)
     review_notes((root / "conversion.log").read_text())
     logs = {"ansible": root / "ansible.log"}
-    capture(args.context, image, shell, files, "ansible", logs["ansible"])
+    capture(args.context, image, shell, {**files, **(reference_files or {})}, "ansible", logs["ansible"])
     results = []
     for mode in MODES:
         folder = root / mode
@@ -99,8 +101,11 @@ def record(args, case, image, files, sources, review_notes, observation, *,
     print(f"{case} matched Ansible in preview, apply and repeat in both link modes.")
 
 
-def arguments(description, source):
+def arguments(description, source, *, current=False):
     parser = argparse.ArgumentParser(description=description)
+    if current:
+        parser.add_argument("--current", action="store_true",
+                            help="observe the current controller separately, without migration credit")
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--context", required=True, help="Docker context for disposable targets")
     parser.add_argument(source, type=Path, required=True)
