@@ -1139,8 +1139,12 @@ impl Inventory<'_> {
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
         for (host, own, _, all) in &hosts {
-            let mut names = self.or_ungrouped(host);
-            names.extend([host.clone(), "all".into()]);
+            let mut names = BTreeSet::from([host.clone()]);
+            // An implicit localhost is in no group.
+            if !self.local.contains(host) {
+                names.extend(self.or_ungrouped(host));
+                names.insert("all".into());
+            }
             let connection = all.get("ansible_connection");
             let local = self.run.is_none()
                 && self.hosts.len() == 1

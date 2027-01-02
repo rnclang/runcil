@@ -3025,6 +3025,9 @@ impl Play<'_> {
                 t.code
             ));
         }
+        if t.ty == Ty::Str {
+            self.reads_text(&t.given, true)?;
+        }
         // A caller can supply another type before its arguments are adapted.
         // Keep the requirement even if this assertion was the only task.
         if matches!(name, "string" | "boolean" | "integer" | "float" | "mapping")

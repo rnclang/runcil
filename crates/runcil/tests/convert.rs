@@ -16932,6 +16932,16 @@ fn a_condition_on_a_text_default_needs_a_text_from_the_caller() {
         ("{{ 'on' if '80' in [a, '443'] else 'off' }}", "80", false),
         ("{{ ['80'] | difference([a]) | join(',') }}", "80", false),
         ("{{ ['5', a] | unique | length }}", "5", false),
+        (
+            "{{ 'on' if (a | default('x')) is string else 'off' }}",
+            "5",
+            false,
+        ),
+        (
+            "{{ 'on' if (a | default('x')) is iterable else 'off' }}",
+            "true",
+            false,
+        ),
         // Both are true.
         (truth, "true", true),
         (truth, "5", true),
@@ -17130,6 +17140,10 @@ fn a_text_default_needs_a_text_from_the_inventory() {
         ("all", true),
         ("web, db", true),
         ("all:!web", true),
+        // With a comma in it, a colon does not separate names.
+        ("db, web:&web", true),
+        ("db,all:!db", true),
+        ("web,, web2", false),
         // The hosts of a pattern or a template are not known here.
         ("w*", true),
         ("[web, '{{ more }}']", true),

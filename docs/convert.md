@@ -1161,7 +1161,8 @@ Boolean for a text, so the converter reports it. It looks at the value that each
 host of the play has in the end, from its groups and files. For a single host
 with `ansible_connection: local` a number can stand for a text that no condition
 tests. If the default is a text, a number or a Boolean, an empty value, a list
-and a value of another type are reported as well, because the run would stop.
+and a value of another type are reported as well. The run would stop, or print
+another number.
 
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:

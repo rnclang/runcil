@@ -869,8 +869,14 @@ impl Targets {
         };
         let mut out = Targets::default();
         let items: Vec<&str> = items.unwrap_or_else(|| vec!["*"]);
-        for term in items.iter().flat_map(|text| text.split([',', ':'])) {
-            let term = term.trim();
+        // With a comma in a text, Ansible reads a colon as a part of a name.
+        let terms = items.iter().flat_map(|text| {
+            let sign = if text.contains(',') { ',' } else { ':' };
+            text.split(sign)
+                .map(str::trim)
+                .filter(|term| !term.is_empty())
+        });
+        for term in terms {
             let (names, name) = match term.split_at_checked(1) {
                 Some(("!", name)) => (&mut out.none, name),
                 Some(("&", name)) => (&mut out.every, name),
