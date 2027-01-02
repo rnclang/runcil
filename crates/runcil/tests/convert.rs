@@ -13265,6 +13265,8 @@ fn dynamic_include_tags_must_admit_every_child_selection() {
         (role, "inner", false),
         ("block:\n        - include_tasks: child.yml\n      tags: outer", "inner", false),
         (file, "always", false),
+        (role, "never", false),
+        ("include_tasks: child.yml", "skip_ansible_lint", false),
         (file, "outer", true),
         (role, "outer", true),
         ("include_tasks: {file: child.yml, apply: {tags: [inner, outer]}}\n      tags: [outer, inner]", "inner", true),
@@ -13300,8 +13302,21 @@ fn dynamic_include_tags_must_admit_every_child_selection() {
                 assert_eq!(code, 0, "{play}{body}{log}");
             }
         } else {
+            let source = if task.contains("include_role") || task.contains("middle.yml") {
+                "roles/show/tasks/main.yml"
+            } else if task.contains("in-place.yml") {
+                "in-place.yml"
+            } else {
+                "child.yml"
+            };
+            let selection = match child {
+                "always" => "--tags can select a task tagged always".to_owned(),
+                "never" => "--tags never explicitly selects a task".to_owned(),
+                _ => format!("--tags {child} can select a task"),
+            };
             assert!(
-                log.contains("not converted: --tags") && log.contains("dynamic include"),
+                log.contains(&format!("not converted: {selection}"))
+                    && log.contains(&format!("dynamic include ({source}:2)")),
                 "{play}{body}{log}"
             );
         }

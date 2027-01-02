@@ -903,7 +903,7 @@ pub struct Module {
     /// It has a step, so it can be invoked.
     pub steps: bool,
     /// Tags of its steps and of the modules it invokes.
-    step_tags: BTreeSet<String>,
+    step_tags: crate::play::StepTags,
     /// It can fail after it has notified handlers that are lost then.
     pub(crate) loses: bool,
     /// It can fail after a module inside gave it handlers. They are lost if
@@ -2298,15 +2298,24 @@ fn loop_name(node: &Node) -> Option<String> {
 
 /// Ansible selects a dynamic include before it sees the tasks below it.
 /// A tag in the generated module can also select a task on its own.
-fn check_include_tags(node: &Node, inh: &Inherit, tags: &BTreeSet<String>) -> Result<(), Reason> {
+fn check_include_tags(
+    node: &Node,
+    inh: &Inherit,
+    tags: &crate::play::StepTags,
+) -> Result<(), Reason> {
     if !inh.hook
         && !inh.handler
         && crate::play::evaluated_once(node)
         && !inh.tags.iter().any(|tag| tag == "always")
-        && let Some(tag) = tags.iter().find(|tag| !inh.tags.contains(tag))
+        && let Some((tag, (file, line))) = tags.iter().find(|(tag, _)| !inh.tags.contains(tag))
     {
+        let selection = match tag.as_str() {
+            "always" => "--tags can select a task tagged always for any requested tag".to_owned(),
+            "never" => "--tags never explicitly selects a task".to_owned(),
+            _ => format!("--tags {tag} can select a task"),
+        };
         return Err(format!(
-            "--tags {tag} can select a task that Ansible skips at this dynamic include"
+            "{selection} while Ansible skips this dynamic include ({file}:{line})"
         ));
     }
     Ok(())
@@ -5168,7 +5177,7 @@ impl Play<'_> {
             return Ok(());
         }
         let name = &module.name;
-        if inh.hook && module.step_tags.contains("never") {
+        if inh.hook && module.step_tags.contains_key("never") {
             return Err(format!(
                 "a task of {name} has the tag never, and every step of a module runs inside rescue or always of a block"
             ));
@@ -5189,7 +5198,7 @@ impl Play<'_> {
                 line,
                 format!("a tag of a task in {name} does not open the module, as it does in Ansible: only the tags in the list with never do. Write never on the tasks of {name}"),
             );
-        } else if !inh.tags.is_empty() && module.step_tags.contains("never") {
+        } else if !inh.tags.is_empty() && module.step_tags.contains_key("never") {
             self.report(
                 line,
                 format!(
@@ -5199,7 +5208,12 @@ impl Play<'_> {
             );
         }
         check_include_tags(node, inh, &module.step_tags)?;
-        self.st.step_tags.extend(module.step_tags.iter().cloned());
+        for (tag, origin) in &module.step_tags {
+            self.st
+                .step_tags
+                .entry(tag.clone())
+                .or_insert_with(|| origin.clone());
+        }
         Ok(())
     }
 

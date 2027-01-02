@@ -169,6 +169,9 @@ pub(crate) enum Found {
     Hidden(String),
 }
 
+/// The first place each step tag occurs, including steps in called modules.
+pub(crate) type StepTags = BTreeMap<String, (Rc<str>, usize)>;
+
 /// The state that a task changes. A task that is not converted leaves it
 /// as it was.
 #[derive(Debug, Clone, Default)]
@@ -218,7 +221,7 @@ pub struct State {
     /// The same for handlers that go to the caller of this file.
     pub(crate) passes: bool,
     /// Tags of the steps in the file and in every module it invokes.
-    pub(crate) step_tags: BTreeSet<String>,
+    pub(crate) step_tags: StepTags,
     /// The notes for a file in which a task has a tag.
     if_tagged: Vec<Line>,
     /// The parameters of the file, for the callers of a module.
@@ -1978,7 +1981,12 @@ impl<'a> Play<'a> {
             }
             return;
         }
-        self.st.step_tags.extend(own.iter().cloned());
+        for tag in &own {
+            self.st
+                .step_tags
+                .entry(tag.clone())
+                .or_insert_with(|| (self.input.path.clone(), line));
+        }
         if matches!(include_of(node), Some("include_tasks" | "include_role"))
             && !own.is_empty()
             && !applies_tags(node)

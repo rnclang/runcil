@@ -251,7 +251,10 @@ Ansible selects a dynamic include before it reads the tasks inside.
 For example, `--tags inner` skips an include tagged `outer` even if the
 include applies `outer` to a task tagged `inner`. In Runcil, either tag
 would select the task. The converter reports the include and leaves out
-the call if a tag below it could do this. This also applies to an include
+the call if a tag below it could do this. The report names the file and
+line of the tag below the include. A task tagged `always` can run even
+when another tag was requested. A task tagged `never` can run on an
+explicit `--tags never`. This check also applies to an include
 without tags, which used to get a note. An include that passes down
 `always` or covers all the tags below it needs no such restriction.
 The check also covers nested modules and tasks placed directly in the
