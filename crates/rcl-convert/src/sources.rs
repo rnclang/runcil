@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::args::Arg;
+use crate::args::{Arg, Args, Form};
 use crate::by_system::{self, Names};
 use crate::jinja::{self, Expr, Op, Piece};
 use crate::play::{Found, Inherit, Play, Reason, names_in};
@@ -338,13 +338,6 @@ impl Play<'_> {
         module: &str,
         ignores: bool,
     ) -> Result<Option<Vec<Node>>, Reason> {
-        let Some(src) = node.get(key).and_then(|o| o.get("src")) else {
-            return Ok(None);
-        };
-        let file = Arg::of(src);
-        let Some(Scalar::Template(text)) = file.scalar() else {
-            return Ok(None);
-        };
         if let Some(tasks) = each_item(node, key) {
             if ignores && node.get("register").is_some() {
                 return Err("a registered file loop that ignores errors is not converted".into());
@@ -352,6 +345,13 @@ impl Play<'_> {
             self.note(node.line, crate::modules::ENDS_EARLY.to_owned());
             return Ok(Some(tasks));
         }
+        let Some(src) = node.get(key).and_then(|o| o.get("src")) else {
+            return Ok(None);
+        };
+        let file = Arg::of(src);
+        let Some(Scalar::Template(text)) = file.scalar() else {
+            return Ok(None);
+        };
         // Two steps cannot give one result.
         let one = node.get("register").is_some();
         let put = |task: &mut Node, name: &str| {
@@ -607,11 +607,55 @@ pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
     Some(out)
 }
 
-/// A separate task for each file known at conversion time.
-pub(crate) fn each_item(node: &Node, key: &str) -> Option<Vec<Node>> {
+/// Split a short call before substituting the item. A space or an equals
+/// sign in a file name must not create another option. The values of
+/// `key=value` are strings, even when YAML would read a number or a Boolean.
+fn paired_task(node: &Node, key: &str) -> Option<Node> {
     let options = node.get(key)?;
-    let src = options.get("src")?.text()?;
+    if options.scalar()?.quiet {
+        return None;
+    }
+    let args = Args::of(key, options, Form::Pairs).ok()?;
+    if !args.has(&["src"]) {
+        return None;
+    }
+    let string = |text: &str| Node {
+        kind: Kind::Scalar(crate::yaml::Scalar {
+            text: text.to_owned(),
+            plain: false,
+            tag: None,
+            quiet: false,
+        }),
+        ..options.clone()
+    };
+    let mut entries = Vec::new();
+    for (name, value) in args.entries {
+        entries.push((string(&name), string(value.raw()?)));
+    }
+    let mut task = node.clone();
+    by_system::set(
+        &mut task,
+        key,
+        Node {
+            kind: Kind::Map(entries),
+            ..options.clone()
+        },
+    );
+    Some(task)
+}
+
+/// A separate task for each file known at conversion time. Template
+/// variable discovery and the conversion itself see the same arguments.
+pub(crate) fn each_item(node: &Node, key: &str) -> Option<Vec<Node>> {
     let list = LOOPS.iter().find_map(|k| node.get(k))?;
+    let items = list.items()?;
+    let paired = paired_task(node, key);
+    let node = paired.as_ref().unwrap_or(node);
+    let options = node.get(key)?;
+    let source = Arg::of(options.get("src")?);
+    let Scalar::Template(src) = source.scalar()? else {
+        return None;
+    };
     let mut item = "item";
     if let Some(control) = node.get("loop_control") {
         for (k, v) in control.entries()? {
@@ -640,7 +684,6 @@ pub(crate) fn each_item(node: &Node, key: &str) -> Option<Vec<Node>> {
             return None;
         }
     }
-    let items = list.items()?;
     let plain = |n: &Node| match n.entries() {
         Some(fields) => fields.iter().all(|(_, v)| literal(v)),
         None => literal(n),

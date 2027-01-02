@@ -1,0 +1,21 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    tier: regional
+  tasks:
+    - name: Render both configurations
+      template: src={{item}}.j2 dest={{out}}/{{item}} mode=0640
+      with_items: [blue, green]
+      register: configs
+    - name: Record a change to the configuration
+      copy: {content: "ready\n", dest: "{{ out }}/marker", mode: "0600"}
+      when: configs.changed
+    - name: Install two files in their selected paths
+      ansible.builtin.copy: src="{{ entry.name }}" dest="{{ entry.path }}" mode='600'
+      loop:
+        - name: "no"
+          path: "{{ out }}/first copy"
+        - name: "green"
+          path: "{{ out }}/second copy"
+      loop_control: {loop_var: entry}

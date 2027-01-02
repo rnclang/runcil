@@ -922,6 +922,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_short_template_loop_reads_the_inputs_of_each_file() {
+        let files = Files {
+            template: &|path| match path {
+                "blue.j2" => vec!["{{ listen }}".into()],
+                "green.j2" => vec!["{{ address }}".into()],
+                _ => Vec::new(),
+            },
+            part: &|_| None,
+            tasks: &|_| None,
+            known: &Known::new(),
+        };
+        let tasks = "- ansible.builtin.template: src={{item}}.j2 dest=/etc/{{item}}\n  with_items: [blue, green]\n";
+        let mut out = HashMap::new();
+        collect(&crate::yaml::parse(tasks).expect("yaml"), &files, &mut out);
+        assert!(out.contains_key("listen") && out.contains_key("address"));
+        assert!(!out.contains_key("item"));
+    }
+
+    #[test]
     fn a_loop_says_what_a_list_holds() {
         let tasks = "- template: {src: site.j2, dest: '/etc/{{ item.name }}'}\n  \
             loop: '{{ sites }}'\n  when: item.state | default('on') != 'off'\n\

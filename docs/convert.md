@@ -1353,7 +1353,14 @@ For other computed names, the converter can write a step for each file
 that the input has for it.
 
 - A loop over literal items, as in `src: "{{ item }}.j2"`, becomes a step for
-  each item. With `register`, the result is changed if any file changed and
+  each item. The short form works too. For example, with
+  `with_items: [blue, green]`, the task
+  `template: src={{item}}.j2 dest=/etc/{{item}} mode=0640` reads both
+  `blue.j2` and `green.j2` at conversion time. The converter splits the
+  options before substituting the item. A space in a file name stays
+  in the name, and `mode=644` means the string `"644"`. A source chosen
+  only at run time still needs a rewrite.
+  With `register`, the result is changed if any file changed and
   skipped if every item was skipped. For example, a later task can use
   `when: files.changed` to reload a service once. Per-item results, a loop
   that reads its own result, and registered file loops that ignore errors
