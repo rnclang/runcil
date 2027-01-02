@@ -201,6 +201,8 @@ purging. The fresh APT index satisfies the age check. The upgrade itself
 requests an index update and ends before `autoclean`. A change to either
 conversion note requires review.
 
+The Runcil recap includes one successful read of facts before the named
+tasks. This step has no title, so only the recap counts it in text mode.
 Inspect `conversion.log`, the export, `ansible.log`, both pairs of logs
 under `merged/` and `objects/`, and the build identifiers in `run.json`.
 The state includes the installed package database, automatic package
@@ -251,7 +253,9 @@ test keys. The parent directories are new and the destinations are regular
 files. The three conversion notes about existing homes, intermediate
 directories and symbolic links must stay accounted for.
 
-Check the raw recap and events alongside `p0070.json`. The Ansible recap
+Check the raw recap and events alongside `p0070.json`. Runcil must read
+facts before starting the role. Each account also reads facts inside the
+role. The review checks these reads separately. The Ansible recap
 counts a loop once. Runcil reports the enclosing calls as well. The review
 checks both sets of counts and the nested commands, then compares each
 task item in order. Preview and application each have eight changes, two

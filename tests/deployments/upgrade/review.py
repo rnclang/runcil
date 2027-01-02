@@ -76,7 +76,8 @@ def changes(side, index, text):
         status = "planned" if index == 0 else "changed"
         expected = [(n, status if n in changed else "ok") for n in TASKS if n not in skipped]
         actual = [(n, s) for s, n in re.findall(r"^(\w+) {2,}(.+)$", text, re.M)]
-        count = len(expected) - len(changed)
+        # The recap includes the play's initial facts. The step has no title.
+        count = 1 + len(expected) - len(changed)
         applied = 0 if index == 0 else len(changed)
         recap = f"Success: {count} ok, {applied} changed, {len(skipped)} skipped, 0 failed"
         if index == 0:
