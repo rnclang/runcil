@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,23 @@ def proof(item, count, revision, blob):
         "converted": copy.deepcopy(machine),
         "unresolved": [], "omitted": [],
     }
+
+
+def synthetic_pins(harness, cases):
+    folder = harness / "controllers"
+    folder.mkdir()
+    for case in cases:
+        pin = {key: case[key] for key in ("id", "revision", "blob")}
+        pin.update(basis="latest-compatible", core="2.22.1", python="3.13.18",
+                   dependencies={"fixture": digest("pinned files")}, reason="test only",
+                   limitations="Synthetic controller")
+        raw = json.dumps(pin)
+        (folder / (case["id"] + ".json")).write_text(raw)
+        case["controller"] = {"core": pin["core"], "pin": digest(raw)}
+
+
+def stage(checkout):
+    subprocess.run(["git", "add", "."], cwd=checkout, check=True)
 
 
 class Delivery(unittest.TestCase):
@@ -108,15 +126,118 @@ class Delivery(unittest.TestCase):
             self.assertNotEqual(stamp(), initial)
 
 
+class ControllerPolicy(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.checkout = Path(temp.name)
+        self.harness = self.checkout / "tests/deployments"
+        self.harness.mkdir(parents=True)
+        for name in ("check.py", "projects.tsv", "current.json"):
+            shutil.copyfile(HERE / name, self.harness / name)
+        self.pins = self.harness / "controllers"
+        self.pins.mkdir()
+        self.pin = self.pins / "p0595.json"
+        source = (HERE / "controllers" / self.pin.name).read_text()
+        self.pin.write_text(source)
+        self.data = json.loads(source)
+        self.command = [sys.executable, "-B", str(self.harness / "check.py")]
+
+    def test_controller_is_specific_to_the_frozen_source(self):
+        got = run("--references", command=self.command)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), {
+            "p0595": {"core": "2.13.2", "pin": digest(self.pin.read_text())}
+        })
+        for key, value in (("id", "p0070"), ("revision", "0" * 40), ("blob", "0" * 40),
+                           ("core", "2.13"), ("core", "2.13.2rc1"), ("python", "3.10.x"),
+                           ("basis", "best-result"), ("dependencies", {}), ("dependencies", {"x": ""}),
+                           ("reason", " "), ("limitations", None)):
+            with self.subTest(key=key):
+                self.pin.write_text(json.dumps({**self.data, key: value}))
+                self.assertNotEqual(run("--references", command=self.command).returncode, 0)
+        self.pin.write_text(json.dumps(self.data)[:-1] + ', "core":"2.13.2"}')
+        self.assertNotEqual(run("--references", command=self.command).returncode, 0)
+        self.pin.unlink()
+        self.pin.symlink_to(HERE / "controllers" / self.pin.name)
+        self.assertNotEqual(run("--references", command=self.command).returncode, 0)
+
+    def test_a_pin_can_only_be_added_in_advance(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.checkout, text=True).strip()
+
+        git("init", "-q")
+        stage(self.checkout)
+        # A tree suffices in this synthetic repository. CI passes the base commit.
+        base = git("write-tree")
+
+        def verify(accepted):
+            stage(self.checkout)
+            got = run("--verify-base", base, command=self.command)
+            self.assertEqual(got.returncode == 0, accepted, got.stderr)
+
+        verify(True)
+        self.pin.write_text(json.dumps({**self.data, "core": "2.22.1"}))
+        verify(False)
+        self.pin.unlink()
+        verify(False)
+        self.pin.write_bytes((HERE / "controllers" / self.pin.name).read_bytes())
+        shutil.copyfile(HERE / "controllers/p0445.json", self.pins / "p0445.json")
+        verify(True)
+        (self.harness / "evidence.json").write_text("{}")
+        verify(False)
+
+    def test_current_results_do_not_count_toward_migration(self):
+        path = self.harness / "current.json"
+        row = {key: self.data[key] for key in ("id", "revision", "blob")}
+        row.update(core="2.22.1", status="passed", exits=[0, 0, 0], evidence="Synthetic full deployment")
+
+        def current(rows):
+            path.write_text(json.dumps({"core": "2.22.1", "observations": rows}))
+            return run("--current", command=self.command)
+
+        for status, codes in (("passed", [0, 0, 0]), ("failed", [0, 2]),
+                              ("blocked", []), ("substituted", [0, 0, 0])):
+            got = current([{**row, "status": status, "exits": codes}])
+            self.assertEqual(got.returncode, 0, got.stderr)
+            expected = 1 if status == "passed" else 0
+            self.assertIn(f"{expected}/80 passed", got.stdout)
+            self.assertIn("79 untested", got.stdout)
+            self.assertNotEqual(run("--require", command=self.command).returncode, 0)
+            self.assertIn("0/80 verified", run(command=self.command).stdout)
+        for rows in ([row, row], [{**row, "core": "2.13.2"}], [{**row, "status": "parsed"}],
+                     [{**row, "exits": [0]}], [{**row, "exits": [0, 0, 2]}],
+                     [{**row, "exits": [False, 0, 0]}], [{**row, "status": "failed"}],
+                     [{**row, "blob": "a" * 40}], [{**row, "evidence": " "}]):
+            self.assertNotEqual(current(rows).returncode, 0)
+
+    def test_ci_compares_the_merge_to_the_pull_request_base(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("fetch-depth: 2", workflow)
+        self.assertIn("github.event.pull_request.base.sha", workflow)
+        self.assertIn('tests/deployments/check.py --verify-base "$BASE"', workflow)
+        self.assertIn("tests/deployments/check.py --current", workflow)
+
+
 class Acceptance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        source = run("--inputs")
-        assert source.returncode == 0, source.stderr
         cases = []
         for line in MANIFEST.read_text().splitlines()[1:]:
             item, _, _, size, _, revision, _, blob = line.split("\t")
             cases.append(proof(item, int(size), revision, blob))
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        checkout = Path(temp.name)
+        harness = checkout / "tests/deployments"
+        shutil.copytree(HERE, harness, ignore=shutil.ignore_patterns(
+            "controllers", "evidence.json", "traces", "__pycache__"))
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        synthetic_pins(harness, cases)
+        stage(checkout)
+        cls.command = [sys.executable, "-B", str(harness / "check.py")]
+        source = run("--inputs", command=cls.command)
+        assert source.returncode == 0, source.stderr
         cls.report = {"inputs": source.stdout.strip(), "cases": cases}
 
     def setUp(self):
@@ -125,7 +246,7 @@ class Acceptance(unittest.TestCase):
         self.first = self.cases[0]
         self.multi = next(c for c in self.cases if len(c["hosts"]) > 1)
 
-    def verify(self, *args, passed=False, fault=None, command=COMMAND):
+    def verify(self, *args, passed=False, fault=None, command=None):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "report.json"
             logs = path.parent / "traces"
@@ -144,7 +265,7 @@ class Acceptance(unittest.TestCase):
             if fault == "swap":
                 entries[0]["log"] = entries[1]["log"]
             path.write_text(json.dumps({"inputs": self.data["inputs"], "cases": entries}))
-            got = run("--evidence", str(path), "--require", *args, command=command)
+            got = run("--evidence", str(path), "--require", *args, command=command or self.command)
         if passed:
             self.assertEqual(got.returncode, 0, got.stderr)
         else:
@@ -271,6 +392,7 @@ class Acceptance(unittest.TestCase):
             harness = checkout / "tests/deployments"
             reviews = harness / "forecasts"
             reviews.mkdir(parents=True)
+            synthetic_pins(harness, self.cases)
             for name in ("check.py", "projects.tsv"):
                 (harness / name).write_bytes((HERE / name).read_bytes())
             stem = self.multi["id"] + ".repeat"
@@ -372,11 +494,25 @@ class Acceptance(unittest.TestCase):
             index = next(i for i, row in enumerate(rows)
                          if row[1] == group and self.cases[i]["status"] == "measured")
             self.cases[index] = {
+                "controller": self.cases[index]["controller"],
                 "id": rows[index][0], "blob": rows[index][-1], "status": "edge",
                 "blocker": f"special-case-{number}", "priority": "plan" if number < 3 else "stretch",
                 "issue": number + 1, "revision": rows[index][5],
                 "failure": "The last step did not run on the secondary server.",
             }
+
+    def test_reference_cannot_change_after_comparison(self):
+        for field in ("pin", "core", "controller"):
+            for edge in (False, True):
+                with self.subTest(field=field, edge=edge):
+                    self.setUp()
+                    if edge:
+                        self.residual(["server"])
+                    if field == "controller":
+                        del self.cases[0][field]
+                    else:
+                        self.cases[0]["controller"][field] = "2.13.2" if field == "core" else digest("other")
+                    self.assertIn("reference", self.verify())
 
     def test_boundary_and_priorities(self):
         self.residual(["server", "app", "fleet", "rollout"])

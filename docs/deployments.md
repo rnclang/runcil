@@ -71,6 +71,65 @@ and gives no estimate of the prevalence of a feature across all Ansible
 users. A common missing operation blocks acceptance independently of the
 score.
 
+## Choosing the reference before a comparison
+
+The migration test asks whether Runcil can run an existing deployment.
+The author's playbook may use syntax that a later controller removed.
+Keep the original sources and all 80 entries. Keep the tests of frequent
+tasks separate.
+
+1. Read the manifests, locks, CI and documentation at the selected
+   revision. Use the author's exact version of Ansible. If an Ansible
+   distribution bundles a specific core, record both. Otherwise, when
+   there is no exact version, use the latest compatible stable version.
+   Honor the author's constraints. Work from newer releases to older
+   ones using the unmodified sources and the reference controller alone.
+   A syntax check can rule out a version. It cannot prove a deployment.
+2. Record the choice in `tests/deployments/controllers/<id>.json`.
+   Copy `id`, `revision` and `blob` from the selection. Set `basis` to
+   `author` or `latest-compatible`. Give the exact `core` and `python`
+   versions and the SHA-256 of each named dependency. Include the
+   controller image, archives, collection versions and external roles
+   where applicable. Explain the evidence and version exclusions in
+   `reason`. Record remaining constraints in `limitations`. Pin target
+   artifacts and review the inventory before comparing the three paths.
+3. If the choice is unresolved, document the blocker and keep the case
+   unmeasured. For example, p0088 uses a list for `vars`, which core 2.18
+   removed. Its pinned community.general 14.1.0 declares core 2.19 or
+   later. Loading one module with a warning cannot certify this stack.
+   A missing dependency or unsupported common task earns no edge credit.
+4. Merge the reference before comparing Runcil. CI rejects deletion or
+   replacement of existing pins and a change that adds pins together with
+   new migration evidence. Never select a release based on a Runcil
+   result. Historical spellings belong in the converter.
+
+Run `python3 -B tests/deployments/check.py --references` to list the
+recorded controller versions and the SHA-256 of each exact pin file.
+Match the controller and dependency digests in the lab before recording
+that pair in the trace. Review the raw invocation logs and image metadata.
+The verifier checks the records. It cannot establish when a private lab
+ran a command. Freeze the choice in the repository first.
+
+### Source compatibility on the current controller
+
+`python3 -B tests/deployments/check.py --current` reports a separate
+survey from [current.json](../tests/deployments/current.json). The first
+snapshot on ansible-core 2.22.1 covers the same 80 entries. The original
+p0445 completed all three phases. The original p0034 failed its first
+preview. The p0070 run used the approved synthetic SSH data and is shown
+separately. The other 77 are untested. This is a partial survey. Neither
+the number of successes nor a syntax check gives a migration score.
+
+For each observation, record the same source identity, the current core,
+the status and supporting evidence. Record the exit codes of preview,
+apply and repeat in order, stopping at the first failure. `passed`
+requires three successful phases on the original project. `failed`
+records a failed phase. `blocked` records a known prerequisite that
+prevents the first phase. `substituted` records a completed run with
+reviewed test data in place of project data. Omit untested projects.
+When updating the current version, start a new survey and preserve the
+previous snapshot in Git history. Do not copy observations across versions.
+
 ## Evidence
 
 Review every entry and dependency before running it. Use disposable, isolated
@@ -92,8 +151,10 @@ local evidence only. CI does not download or execute the public projects.
    review. A digest binds the reviewed observations. It cannot prove
    that a collector captured every effect or that a gap is rare.
 
-Every observation has the manifest's `id`, `revision` and `blob` and a
-`status`. A successful observation has status `measured`, the complete
+Every observation, including a failure, has the manifest's `id`,
+`revision` and `blob`, a `status` and a `controller` object with the
+exact `core` and `pin` listed by `--references` for that entry.
+A successful observation has status `measured`, the complete
 `hosts` list, empty `unresolved` and `omitted` lists and three maps named
 `ansible`, `direct` and `converted`. Each map has exactly those hosts.
 Each host has a `preview`, `apply` and `repeat` array. The four entries are
@@ -211,6 +272,11 @@ command leaves the release report untouched. CI runs only the synthetic
 tests of the reader.
 
 ### Reproduce the pinned SSH deployment
+
+This capture uses the current controller. Its `controller.pin` is null.
+The author locked core 2.11.12 in `Pipfile.lock`. A fresh comparison on
+the [author's controller](../tests/deployments/controllers/p0070.json)
+is required for migration credit.
 
 The [SSH capture](../tests/deployments/capture_ssh.py) runs p0070 on
 Alpine 3.25.1 amd64. Use the same CLI and toolchain requirements as for

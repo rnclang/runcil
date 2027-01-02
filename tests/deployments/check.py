@@ -77,6 +77,86 @@ def same_keys(data, keys, message):
     require(isinstance(data, dict) and set(data) == set(keys), message)
 
 
+def stable_version(value):
+    return isinstance(value, str) and re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", value)
+
+
+def controllers(projects):
+    """Only a reviewed, project-specific reference can earn deployment credit."""
+    folder = HERE / "controllers"
+    require(folder.is_dir() and not folder.is_symlink(), "missing reference controllers")
+    pins = {}
+    for path in sorted(folder.iterdir()):
+        item = path.stem
+        require(item in projects and path.name == item + ".json" and
+                path.is_file() and not path.is_symlink(), f"unexpected reference {path.name}")
+        raw = path.read_bytes()
+        pin = json.loads(raw, object_pairs_hook=unique)
+        same_keys(pin, ("id", "revision", "blob", "basis", "core", "python", "dependencies",
+                        "reason", "limitations"), f"{item} incomplete reference")
+        require(pin["id"] == item and all(pin[key] == projects[item][key] for key in ("revision", "blob")),
+                f"{item} reference for a different source")
+        require(pin["basis"] in ("author", "latest-compatible"), f"{item} unknown reference policy")
+        require(stable_version(pin["core"]) and stable_version(pin["python"]),
+                f"{item} pin a stable controller and Python version")
+        for field in ("reason", "limitations"):
+            require(isinstance(pin[field], str) and pin[field].strip(), f"{item} document {field}")
+        deps = pin["dependencies"]
+        require(isinstance(deps, dict) and deps and all(
+            name.strip() and digest(value) and value != EMPTY for name, value in deps.items()
+        ), f"{item} pin the controller dependencies")
+        pins[item] = {"core": pin["core"], "pin": hashlib.sha256(raw).hexdigest()}
+    return pins
+
+
+def check_freeze(base):
+    """A new controller needs a separate review before the comparison."""
+    require(re.fullmatch("[0-9a-f]{40}", base), "expected the base commit")
+    changes = subprocess.check_output(
+        ["git", "diff", "--cached", "--no-renames", "--name-status", "-z", base, "--",
+         "tests/deployments/controllers", "tests/deployments/evidence.json"], cwd=ROOT,
+    ).decode().split("\0")
+    changed = dict(zip(changes[1::2], changes[:-1:2], strict=True))
+    evidence = changed.pop("tests/deployments/evidence.json", None)
+    require(all(status == "A" for status in changed.values()), "a frozen reference changed")
+    require(not changed or evidence in (None, "D"), "freeze references before reporting results")
+
+
+def current_status(projects):
+    """Compatibility of original sources with the current controller is independent."""
+    data = json.loads((HERE / "current.json").read_bytes(), object_pairs_hook=unique)
+    same_keys(data, ("core", "observations"), "invalid current version report")
+    require(stable_version(data["core"]), "pin the current controller")
+    seen, counts = set(), Counter()
+    require(isinstance(data["observations"], list), "invalid observation list")
+    for result in data["observations"]:
+        same_keys(result, ("id", "revision", "blob", "core", "status", "exits", "evidence"),
+                  "invalid observation")
+        item, status = result["id"], result["status"]
+        require(item in projects and item not in seen, "unknown or duplicate observation")
+        require(result["core"] == data["core"], f"{item} wrong current controller")
+        require(all(result[key] == projects[item][key] for key in ("revision", "blob")),
+                f"{item} changed current source")
+        require(status in ("passed", "failed", "blocked", "substituted"),
+                f"{item} unknown current status")
+        codes = result["exits"]
+        require(isinstance(codes, list) and len(codes) <= 3 and
+                all(type(c) is int and 0 <= c <= 255 for c in codes), f"{item} invalid phase exits")
+        if status == "blocked":
+            require(not codes, f"{item} blocked before any phase")
+        elif status == "failed":
+            require(codes and codes[-1] != 0 and not any(codes[:-1]), f"{item} expected first failure")
+        else:
+            require(codes == [0, 0, 0], f"{item} expected three successful phases")
+        require(isinstance(result["evidence"], str) and result["evidence"].strip(),
+                f"{item} missing current evidence")
+        seen.add(item)
+        counts[status] += 1
+    return (f"Original sources on ansible-core {data['core']}: {counts['passed']}/{len(projects)} passed, "
+            f"{counts['failed']} failed, {counts['blocked']} blocked, "
+            f"{counts['substituted']} with substituted data, {len(projects) - len(seen)} untested")
+
+
 def change_log(actions):
     require(isinstance(actions, list) and all(
         isinstance(s, str) and s.strip() and "\n" not in s and "\r" not in s for s in actions
@@ -145,7 +225,7 @@ def host_run(phases):
 
 
 def workflow(record, project):
-    same_keys(record, ("id", "revision", "blob", "status", "hosts", "unresolved", "omitted", *SIDES),
+    same_keys(record, ("id", "revision", "blob", "controller", "status", "hosts", "unresolved", "omitted", *SIDES),
               "incomplete evidence")
     require(record["unresolved"] == [] and record["omitted"] == [], "manual or omitted work")
     hosts = record["hosts"]
@@ -165,6 +245,7 @@ def workflow(record, project):
 
 
 def score(projects, report, traces):
+    pins = controllers(projects)
     same_keys(report, ("inputs", "cases"), "invalid report")
     require(report["inputs"] == inputs(), "stale evidence")
     cases = report["cases"]
@@ -189,6 +270,8 @@ def score(projects, report, traces):
         require(isinstance(record, dict) and record.get("id") == item, "wrong trace")
         require(record.get("revision") == project["revision"], f"{item} has a different revision")
         require(record.get("blob") == project["blob"], f"{item} has a different playbook")
+        require(item in pins and record.get("controller") == pins[item],
+                f"{item} needs a comparison on its frozen reference")
         status = record.get("status")
         if status == "measured":
             try:
@@ -197,7 +280,8 @@ def score(projects, report, traces):
                 raise ValueError(f"{item} {exc}") from exc
             passed[project["group"]] += 1
         elif status == "edge":
-            same_keys(record, ("id", "revision", "blob", "failure", "status", "blocker", "priority", "issue"),
+            same_keys(record, ("id", "revision", "blob", "controller", "failure", "status",
+                               "blocker", "priority", "issue"),
                       "incomplete failure report")
             blocker, priority, issue = record["blocker"], record["priority"], record["issue"]
             require(isinstance(blocker, str) and re.fullmatch("[a-z][a-z0-9-]+", blocker),
@@ -228,14 +312,27 @@ def main():
     modes.add_argument("--inputs", action="store_true")
     modes.add_argument("--allocate", type=int)
     modes.add_argument("--require", action="store_true")
+    modes.add_argument("--references", action="store_true")
+    modes.add_argument("--current", action="store_true")
+    modes.add_argument("--verify-base", metavar="COMMIT")
     args = parser.parse_args()
     if args.inputs:
         print(inputs())
     elif args.allocate is not None:
         print(json.dumps(allocate(args.allocate)))
+    elif args.references:
+        pins = controllers(manifest())
+        print(json.dumps(pins, sort_keys=True))
+    elif args.current:
+        print(current_status(manifest()))
+    elif args.verify_base is not None:
+        check_freeze(args.verify_base)
+        controllers(manifest())
     else:
         projects = manifest()
         if not args.evidence.is_file():
+            pins = controllers(projects)
+            print(f"{len(pins)}/{len(projects)} reference controllers pinned")
             print(f"0/{len(projects)} verified, {len(projects)} unmeasured")
             return int(args.require)
         data = json.loads(args.evidence.read_bytes(), object_pairs_hook=unique)

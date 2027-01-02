@@ -1,0 +1,24 @@
+{
+  "id": "p0070",
+  "revision": "07a04d08ed6fb5ea6b51796f809581b58a82e48a",
+  "blob": "7b24fb78459db126aec15e4173bce22e57235b9a",
+  "basis": "author",
+  "core": "2.11.12",
+  "python": "3.8.20",
+  "dependencies": {
+    "python@linux/amd64": "314bc2fb0714b7807bf5699c98f0c73817e579799f2d91567ab7e9510f5601a5",
+    "Jinja2-3.1.2-py3-none-any.whl": "6088930bfe239f0e6710546ab9c19c9ef35e29792895fed6e6e31a023a182a61",
+    "MarkupSafe-2.1.2-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": "4cf06cdc1dda95223e9d2d3c58d3b178aa5dacb35ee7e3bbac10e4e1faacb419",
+    "PyYAML-6.0-cp38-cp38-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_12_x86_64.manylinux2010_x86_64.whl": "277a0ef2981ca40581a47093e9e2d13b3f1fbbeffae064c1d21bfceba2030287",
+    "ansible-4.2.0.tar.gz": "737d819ffbd7a80c28795b4edd93e59ad21e6e6d53af0d19f57412814f9260d0",
+    "ansible-core-2.11.12.tar.gz": "9159cc3b85e2d115f62f975b5155d96466e2a09a1c2e9b91de0c781f9089fc54",
+    "cffi-1.16.0-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": "6602bc8dc6f3a9e02b6c22c4fc1e47aa50f8f8e6d3f78a5e16ac33ef5fefa324",
+    "cryptography-41.0.6-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": "da46e2b5df770070412c46f87bac0849b8d685c5f2679771de277a422c7d0b86",
+    "packaging-23.0-py3-none-any.whl": "714ac14496c3e68c99c29b00845f7a2b85f3bb6f1078fd9f72fd20f0570002b2",
+    "pycparser-2.21-py2.py3-none-any.whl": "8ee45429555515e1f6b185e78100aea234072576aa43ab53aefcae078162fca9",
+    "resolvelib-0.5.4-py2.py3-none-any.whl": "8113ae3ed6d33c6be0bcbf03ffeb06c0995c099b7b8aaa5ddf2e9b3b3df4e915",
+    "Pipfile.lock": "ba2766720f6a60e13e9b79798a02bcde310d0955850608daec201634a3e3bb63"
+  },
+  "reason": "At this revision Pipfile leaves the version open. Pipfile.lock pins Python 3.8, Ansible 4.2.0 and ansible-core 2.11.12 in the default environment. Use the last 3.8 patch with all ten application dependencies from the lock.",
+  "limitations": "Linux amd64. Keep the five original logic files. Use the reviewed synthetic SSH data from the SSH capture. The existing capture on 2.22.1 cannot establish a match on this controller."
+}

@@ -1,0 +1,24 @@
+{
+  "id": "p0595",
+  "revision": "80211e95bcd18359ce684989eefe29b9c69b078f",
+  "blob": "d2991fa8930dc29ccc95df3b9783a4ebf1402894",
+  "basis": "author",
+  "core": "2.13.2",
+  "python": "3.10.22",
+  "dependencies": {
+    "python@linux/amd64": "5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370",
+    "ansible-6.1.0-py3-none-any.whl": "52c89558d4ab8238828f1b98f653b148738065895cefbef9c174beb663bea3a0",
+    "ansible_core-2.13.2-py3-none-any.whl": "331b869cf3bf9bab875f62b9a8586257bbcfb95b1db6c8d43424d70804996143",
+    "cffi-2.1.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": "194cffa889098ced9976c3fc6340305e43f6303657d298da55366907c05c22d6",
+    "cryptography-51.0.1-cp39-abi3-manylinux_2_34_x86_64.whl": "0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c",
+    "jinja2-3.1.6-py3-none-any.whl": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+    "markupsafe-3.0.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": "d1aca03ede943eb80ab3d63bb082c84b7aab85ea83bd0fd0c200260945fb49d9",
+    "packaging-26.4-py3-none-any.whl": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    "pycparser-3.11-py3-none-any.whl": "51d5a8ba2be0bbe440b99d2112604c95bbbc3c2748a64260186c541e1729cd80",
+    "pyyaml-6.0.5-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": "b8af7b47814023c0a0be0a7d33e1d33100c02d11a3adbd77c04eb9e1d25c32b6",
+    "resolvelib-0.8.1-py2.py3-none-any.whl": "d9b7907f055c3b3a2cfc56c914ffd940122915826ff5fb5b1de0c99778f4de98",
+    "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+  },
+  "reason": "Readme.md lines 195 and 196 give Ansible 6.1.0 and core 2.13.2 as tested versions. This release accepts the list of mappings in the role call.",
+  "limitations": "Linux amd64. The controller pins do not cover the target services. Their artifacts and the three-host topology still need review before a deployment."
+}
