@@ -293,11 +293,16 @@ pub fn select(
 /// # Panics
 ///
 /// If the project has no inventory that was read.
-pub fn program_text(project: &Project, wrapper: &Wrapper, plays: &[BTreeSet<String>]) -> String {
+pub fn program_text(
+    project: &Project,
+    wrapper: Option<&Wrapper>,
+    plays: &[BTreeSet<String>],
+) -> String {
     let inventory = project.inventory().and_then(Result::ok);
     let inventory = inventory.expect("select read the inventory");
     let hosts: BTreeSet<&String> = plays.iter().flatten().collect();
-    let plays = plays.iter().zip(wrapper.params_of_plays());
+    let params = wrapper.into_iter().flat_map(Wrapper::params_of_plays);
+    let plays = plays.iter().zip(params);
     let plays: Vec<_> = plays
         .map(|(hosts, params)| serde_json::json!({"hosts": hosts, "params": params}))
         .collect();

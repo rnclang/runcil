@@ -23243,6 +23243,218 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
+fn one_host_batches_keep_the_order_of_the_selected_group() {
+    let ini = "[earlier]\nbeta\nalpha\n[web]\nzulu\nalpha\nbeta\nalpha\n[all:vars]\nansible_user=deploy\n";
+    let yaml = "all:\n  vars: {ansible_user: deploy}\n  children:\n    earlier:\n      hosts: {beta: {}, alpha: {}}\n    web:\n      hosts: {zulu: {}, alpha: {}, beta: {}}\n";
+    for (i, (inventory, text, hosts, serial)) in [
+        ("hosts.ini", ini, "web", "1"),
+        ("pool.yml", yaml, "web", "'1'"),
+        (
+            "hosts.ini",
+            "[web]\nzulu\nalpha\nbeta\n[web:vars]\nansible_user=deploy\n",
+            "all",
+            "1",
+        ),
+        (
+            "pool.yml",
+            "all:\n  vars: {ansible_user: deploy}\n  hosts: {zulu: {}, alpha: {}, beta: {}}\n",
+            "'*'",
+            "1",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {hosts}\n  serial: {serial}\n  gather_facts: false\n  roles: [show]\n"
+        );
+        let dir = layout(
+            &format!("ordered-{i}"),
+            &[
+                ("site.yml", &play),
+                (inventory, text),
+                (
+                    "roles/show/tasks/main.yml",
+                    "- debug: {msg: 'start-{{ inventory_hostname }}'}\n  run_once: true\n",
+                ),
+            ],
+        );
+        let (status, report) = runcil(&dir, &["convert", "site.yml", inventory, "-o", "out"]);
+        assert_eq!(status, 0, "{i}: {report}");
+        assert!(report.contains("serial: 1"), "{i}: {report}");
+        let entry = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        for part in [
+            "param inventory: Inventory",
+            r#"["zulu", "alpha", "beta"]"#,
+            "concurrency: 1",
+            "maxFailures: 1",
+            "on: remote",
+        ] {
+            assert!(entry.contains(part), "{i}: {entry}");
+        }
+        for args in [
+            &["check", "--os", "linux", "out/site.rcl"][..],
+            &["fmt", "--check", "out"][..],
+        ] {
+            let (status, why) = runcil(&dir, args);
+            assert_eq!(status, 0, "{i}: {args:?}: {why}\n{entry}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_one_host_batch_needs_an_explicit_list_of_host_names() {
+    let play =
+        "- hosts: web\n  serial: 1\n  gather_facts: false\n  tasks:\n    - debug: {msg: ready}\n";
+    let order = "site.yml:2: not converted: serial";
+    let name = "put the name in quotes";
+    for (i, (names, code, message)) in [
+        (
+            "{beta: {}, <<: [{zulu: {}, alpha: {}}, {first: {}, second: {}}]}",
+            1,
+            order,
+        ),
+        ("{beta: {}, <<: {zulu: {}, alpha: {}}, zulu: {}}", 1, order),
+        ("{zulu: {}, 2: {}, alpha: {}}", 2, name),
+        ("{zulu: {}, no: {}, yes: {}, alpha: {}}", 2, name),
+        ("{zulu: {}, 2026-03-01: {}, alpha: {}}", 2, name),
+        ("{zulu: {}, ! no: {}, alpha: {}}", 2, name),
+        ("{zulu: {}, alpha: [one, two], after: {}}", 2, "a mapping"),
+        ("{zulu: {}, 'node[01:3]': {}, after: {}}", 2, "same width"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let inventory = format!("web:\n  vars: {{ansible_user: deploy}}\n  hosts: {names}\n");
+        let dir = layout(
+            &format!("indirect-order-{i}"),
+            &[("site.yml", play), ("hosts.yml", &inventory)],
+        );
+        let (status, report) = runcil(&dir, &["convert", "site.yml", "hosts.yml", "-o", "out"]);
+        assert_eq!(status, code, "{i}: {report}");
+        assert!(report.contains(message), "{i}: {report}");
+        assert!(!dir.join("out/site-host.rcl").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_one_host_batch_keeps_a_quoted_name_and_skips_an_empty_body() {
+    let inventory = "web:\n  vars: {ansible_user: deploy, note: '<<'}\n  hosts: {zulu: {}, 'no': {}, '2': {}}\n";
+    let dir = layout(
+        "empty-ordered",
+        &[
+            (
+                "site.yml",
+                "- hosts: web\n  gather_facts: false\n  serial: 1\n  tasks: []\n",
+            ),
+            ("hosts.yml", inventory),
+        ],
+    );
+    let (status, report) = runcil(&dir, &["convert", "site.yml", "hosts.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+    assert_eq!(status, 0, "{why}");
+    let entry = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(entry.contains(r#"["zulu", "no", "2"]"#), "{entry}");
+    assert!(!entry.contains("ssh:"), "{entry}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_one_host_batch_does_not_invent_public_arguments_for_secrets() {
+    let play = "- hosts: web\n  serial: 1\n  gather_facts: false\n  vars:\n    synthetic: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      3132\n  tasks:\n    - debug: {msg: '{{ synthetic }}'}\n      no_log: true\n";
+    let dir = layout(
+        "ordered-declared-secret",
+        &[
+            ("site.yml", play),
+            (
+                "hosts.ini",
+                "[web]\nzulu\nalpha\n[all:vars]\nansible_user=deploy\n",
+            ),
+        ],
+    );
+    let (status, report) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 1, "{report}");
+    assert!(
+        report.contains("site.yml:2: not converted: serial"),
+        "{report}"
+    );
+    let entry = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(
+        entry.contains("fail ") && !entry.contains("ssh:"),
+        "{entry}"
+    );
+    assert!(!entry.contains("3132") && !report.contains("3132"));
+    let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+    assert_eq!(status, 0, "{why}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_host_batches_need_an_unambiguous_inventory_and_schedule() {
+    let ini = "[web]\nzulu\nalpha\n[web:vars]\nansible_user=deploy\n";
+    for (i, (top, hosts)) in [
+        ("- hosts: web\n  serial: 1", ""),
+        ("- hosts: web\n  serial: 1", "[web]\nzulu\nalpha\n"),
+        (
+            "- hosts: all\n  serial: 1",
+            "[db]\nzulu\n[web]\nalpha\n[all:vars]\nansible_user=deploy\n",
+        ),
+        (
+            "- hosts: web\n  serial: 1",
+            "[part]\nzulu ansible_user=deploy\n[web:children]\npart\n",
+        ),
+        ("- hosts: web\n  serial: 2", ini),
+        ("- hosts: web\n  serial: [1, 2]", ini),
+        ("- hosts: web\n  serial: 1\n  order: sorted", ini),
+        ("- hosts: web\n  serial: 1\n  strategy: free", ini),
+        ("- hosts: web\n  serial: 1\n  connection: local", ini),
+        ("- hosts: web\n  serial: 1\n  connection: paramiko", ini),
+        (
+            "- hosts: web\n  serial: 1",
+            "[web]\nzulu ansible_user=deploy ansible_connection=local\nalpha ansible_user=deploy\n",
+        ),
+        (
+            "- hosts: web\n  serial: 1",
+            "[web]\nzulu ansible_user=deploy ansible_private_key_file=other\n",
+        ),
+        ("- hosts: web\n  serial: 1\n  max_fail_percentage: 100", ini),
+        ("- hosts: 'web:!alpha'\n  serial: 1", ini),
+        ("- hosts: '{{ group }}'\n  serial: 1", ini),
+        ("- hosts: web\n  tasks: []\n- hosts: web\n  serial: 1", ini),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!("{top}\n  tasks:\n    - debug: {{msg: stop}}\n");
+        let dir = layout(
+            &format!("unproven-order-{i}"),
+            &[("site.yml", &play), ("hosts.ini", hosts)],
+        );
+        let mut files = vec!["convert", "site.yml", "-o", "out"];
+        if !hosts.is_empty() {
+            files.push("hosts.ini");
+        }
+        let (status, report) = runcil(&dir, &files);
+        assert_eq!(status, 1, "{i}: {report}");
+        assert!(report.contains("not converted: serial"), "{i}: {report}");
+        let entry = if top.matches("- hosts:").count() > 1 {
+            "site-2.rcl"
+        } else {
+            "site.rcl"
+        };
+        let text = fs::read_to_string(dir.join("out").join(entry)).unwrap();
+        assert!(
+            text.contains("fail ") && !text.contains("on: remote"),
+            "{i}: {text}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn a_file_at_a_role_name_never_selects_later_tasks() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-file-{}", std::process::id()));

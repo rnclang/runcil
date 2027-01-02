@@ -161,6 +161,12 @@ content db1 three
 content web1 one
 content web2 three
 
+case="a one-host batch finishes before another SSH server starts work"
+for link in objects merged; do
+    RUNCIL_LINK="$link" ssh-agent sh tests/check-ordered-ssh.sh \
+        "$runcil" "$work" "$port_web2" "$port_web1" "$port_db1"
+done
+
 case="a host that is down stops the run before a host changes"
 $docker stop -t 1 "$prefix-db1" >/dev/null
 hosts four

@@ -38,6 +38,8 @@ struct Group {
     /// Each child and the line that names it.
     children: BTreeMap<String, usize>,
     hosts: BTreeSet<String>,
+    /// First appearance in this group, independent of the other groups.
+    order: Vec<String>,
     /// The first line that names the group.
     line: usize,
 }
@@ -46,6 +48,8 @@ struct Group {
 #[derive(Debug, Default)]
 struct Inventory<'a> {
     groups: BTreeMap<String, Group>,
+    /// YAML merge keys can change where a member first appears.
+    merged_keys: bool,
     /// The hosts with their own variables and the place of each.
     hosts: BTreeMap<String, (Vars, usize)>,
     lines: Vec<Line>,
@@ -60,6 +64,9 @@ struct Inventory<'a> {
     keys: BTreeMap<String, String>,
     /// The hosts that the result does not have.
     left_out: BTreeSet<String>,
+    /// Hosts for which an SSH session with an explicit inventory login
+    /// and the agent alone would not reproduce the requested connection.
+    other_login: BTreeSet<String>,
     /// See [`over::Inventory::local`].
     local: BTreeSet<String>,
     /// The files with the variables.
@@ -266,6 +273,7 @@ pub fn convert(
     path: &Path,
     text: &str,
     playbooks: &[PathBuf],
+    paired: bool,
 ) -> Result<Option<Local>, Error> {
     let (mut inv, out) = read(project, path, text, playbooks, None)?;
     if let Some(args) = out.arguments {
@@ -278,6 +286,9 @@ pub fn convert(
         }
         project.report(&mut inv.lines);
         return Ok(Some(args));
+    }
+    if paired {
+        inv.remember_order(project);
     }
     project.report(&mut inv.lines);
     // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
@@ -298,6 +309,7 @@ pub fn for_run(
 ) -> Result<over::Inventory, Error> {
     let run = Some((given, local));
     let (inv, out) = read(project, &given.path, &given.text, playbooks, run)?;
+    inv.remember_order(project);
     let groups = inv.groups.keys().cloned().collect();
     let kept = inv
         .hosts
@@ -413,6 +425,39 @@ pub fn holds_groups(text: &str) -> bool {
 }
 
 impl Inventory<'_> {
+    /// Ansible enumerates a group's own hosts before visiting its children.
+    /// Its implicit `all` can visit the same groups in a different order
+    /// for INI and YAML. Only one populated group can prove that order here.
+    fn remember_order(&self, project: &Project) {
+        if self.merged_keys
+            || self.lines.iter().any(Line::is_gap)
+            || !self.local.is_empty()
+            || !self.left_out.is_empty()
+        {
+            return;
+        }
+        let mut order = crate::rollout::Order::default();
+        let populated = self.groups.values().filter(|g| !g.hosts.is_empty()).count();
+        for (name, group) in &self.groups {
+            if group.order.is_empty() || !group.hosts.is_disjoint(&self.other_login) {
+                continue;
+            }
+            if !matches!(name.as_str(), "all" | "ungrouped") && group.children.is_empty() {
+                order.groups.insert(name.clone(), group.order.clone());
+            }
+            if populated == 1
+                && group.hosts.len() == self.hosts.len()
+                && self
+                    .groups
+                    .iter()
+                    .all(|(n, g)| n == "all" || g.children.is_empty())
+            {
+                order.groups.insert("all".to_owned(), group.order.clone());
+            }
+        }
+        let _ = project.order.set(order);
+    }
+
     fn error(&self, line: usize, text: impl std::fmt::Display) -> Error {
         Error::at(&self.shown, line, text.to_string())
     }
@@ -475,7 +520,10 @@ impl Inventory<'_> {
                 .entry(name.clone())
                 .or_insert((Vars::new(), line));
             host.0.extend(own);
-            self.group(group, line).hosts.insert(name);
+            let group = self.group(group, line);
+            if group.hosts.insert(name.clone()) {
+                group.order.push(name);
+            }
         }
         Ok(())
     }
@@ -555,7 +603,9 @@ impl Inventory<'_> {
     }
 
     fn read_yaml(&mut self, text: &str) -> Result<(), Error> {
-        let doc = yaml::strict(text).map_err(|e| self.error(e.line, e.message))?;
+        let (doc, merged) =
+            yaml::strict_with_merges(text).map_err(|e| self.error(e.line, e.message))?;
+        self.merged_keys = merged;
         for (name, group) in doc.entries().unwrap_or_default() {
             let group_name = self.yaml_name(name)?;
             self.group(group_name, name.line);
@@ -968,6 +1018,9 @@ impl Inventory<'_> {
             ansible.extend(own.clone());
             // Compare effective values, after all group and host overrides.
             check_login(&host, &ansible)?;
+            if !ordered_login(&ansible) {
+                self.other_login.insert(host.clone());
+            }
             // What Runcil gives it: the groups by their names, then the host.
             let mut runcil = Vars::new();
             let mut names: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
@@ -1351,6 +1404,25 @@ fn for_a_run(given: &Given, name: &str, short: &str, value: &Arg) -> Option<Resu
 const ADDRESS: [&str; 2] = ["ansible_ssh_host", "ansible_host"];
 const PORT: [&str; 2] = ["ansible_ssh_port", "ansible_port"];
 const USER: [&str; 2] = ["ansible_ssh_user", "ansible_user"];
+
+/// A typed inventory cannot take the options that the CLI normally passes
+/// to the host wrapper. Keep only the options the generated session uses.
+fn ordered_login(vars: &Vars) -> bool {
+    let Some(user) = connection(vars, &USER) else {
+        return false;
+    };
+    user.literal_text().is_some_and(|s| !s.trim().is_empty())
+        && vars.iter().all(|(key, var)| {
+            let key = key.as_str();
+            !key.starts_with("ansible_")
+                || ADDRESS.contains(&key)
+                || PORT.contains(&key)
+                || USER.contains(&key)
+                || matches!(key, "ansible_python_interpreter" | "ansible_group_priority")
+                || (key == "ansible_connection"
+                    && matches!(var.value.literal_text(), Some("ssh" | "smart")))
+        })
+}
 
 /// Either spelling reads the same optional field of the inventory host.
 pub(crate) fn is_login(name: &str) -> bool {
