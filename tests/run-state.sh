@@ -572,6 +572,12 @@ if [ -n "${SYSTEMD:-}" ]; then
     sudo cp "$sources/systemd.service" "$unit"
     sudo systemctl daemon-reload
     (box='' programs=$work dir=$work && services)
+    for link in objects merged; do
+        echo "== systemd.restart ($link)"
+        "$runcil" build --link "$link" --target "$target" -o "$work/restart-$link" "$sources/restart.rcl"
+        mkdir "$work/state-$link"
+        sudo bash "$sources/check-restart.sh" "$work/restart-$link" "$work/state-$link"
+    done
 fi
 
 [ -z "$failed" ] || {

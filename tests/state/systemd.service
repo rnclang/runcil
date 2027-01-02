@@ -1,6 +1,8 @@
 # The service of service.rcl for systemd.
 [Unit]
 Description=Test of the service operations of Runcil
+# Exercise repeated starts without hitting a rate limit on a fast runner.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
