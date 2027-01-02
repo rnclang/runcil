@@ -231,6 +231,27 @@ pub(crate) fn host_variable(name: &str) -> bool {
     )
 }
 
+/// The two ends of a literal inventory group. The boolean selects the last.
+fn group_end(e: &Expr) -> Option<(&str, bool)> {
+    let (list, last) = match e {
+        Expr::Index(list, index) => match index.as_ref() {
+            Expr::Int(0) => (list, false),
+            Expr::Int(-1) => (list, true),
+            _ => return None,
+        },
+        Expr::Filter(list, filter, args)
+            if args == &Args::default() && matches!(filter.as_str(), "first" | "last") =>
+        {
+            (list, filter == "last")
+        }
+        _ => return None,
+    };
+    let Expr::Attr(groups, name) = list.as_ref() else {
+        return None;
+    };
+    matches!(groups.as_ref(), Expr::Name(n) if n == "groups").then_some((name, last))
+}
+
 /// Whether the name of a variable is that of a fact that expressions read.
 pub(crate) fn is_fact(name: &str) -> bool {
     matches!(
@@ -2237,6 +2258,15 @@ impl Play<'_> {
         }
     }
 
+    fn inventory_names(&self) -> Result<(), Reason> {
+        for name in ["inventory_hostname", "groups"] {
+            if self.local_binding(name).is_some() {
+                return Err(format!("a loop variable hides {name} in the group test"));
+            }
+        }
+        Ok(())
+    }
+
     fn compare(&mut self, op: Op, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
         let (sign, opposite) = match op {
             Op::Eq => ("==", "!="),
@@ -2248,6 +2278,23 @@ impl Play<'_> {
         };
         let equality = matches!(op, Op::Eq | Op::Ne);
         for (side, other) in [(a, b), (b, a)] {
+            if equality
+                && matches!(side, Expr::Name(name) if name == "inventory_hostname")
+                && let Some((group, last)) = group_end(other)
+            {
+                self.inventory_names()?;
+                let host = self.project.order.get()
+                    .and_then(|order| order.names(group))
+                    .and_then(|names| if last { names.last() } else { names.first() })
+                    .ok_or_else(|| format!(
+                        "the position in group {group} needs a nonempty flat group in the paired Ansible inventory with a known order"
+                    ))?;
+                let host = Expr::Str(host.clone());
+                self.note(line, format!(
+                    "the comparison uses the original group order of {group} before --limit. Convert again if the membership or order changes"
+                ));
+                return self.compare(op, side, &host, line);
+            }
             // Only a text such as "5" or "true" can also be a number or a
             // Boolean with the same letters.
             let plain = matches!(other, Expr::Str(text) if !reads_as_value(text));
@@ -2523,11 +2570,7 @@ impl Play<'_> {
             && n == "inventory_hostname"
             && matches!(groups.as_ref(), Expr::Name(g) if g == "groups")
         {
-            for name in ["inventory_hostname", "groups"] {
-                if self.local_binding(name).is_some() {
-                    return Err(format!("a loop variable hides {name} in the group test"));
-                }
-            }
+            self.inventory_names()?;
             if !self.host_field(n)? {
                 return Err("the group test needs the current host name, but a variable overrides inventory_hostname".into());
             }

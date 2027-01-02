@@ -25124,6 +25124,103 @@ fn one_host_batches_keep_the_order_of_the_selected_group() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn group_position_uses_the_original_group_even_without_a_rollout() {
+    let flat = "[web]\nzulu\nalpha\nbeta\n[db]\nbeta\nzulu\nbeta\n";
+    for (i, (condition, hosts, wanted)) in [
+        ("inventory_hostname == groups.db[0]", flat, Some("beta")),
+        ("groups['db'][-1] != inventory_hostname", flat, Some("zulu")),
+        (
+            "inventory_hostname == groups.db | first",
+            flat,
+            Some("beta"),
+        ),
+        (
+            "groups['db'] | last == inventory_hostname",
+            flat,
+            Some("zulu"),
+        ),
+        (
+            "inventory_hostname == groups.all[0]",
+            "[web]\nzulu\nalpha\n",
+            Some("zulu"),
+        ),
+        ("inventory_hostname == groups.all[0]", flat, None),
+        (
+            "inventory_hostname == groups.db[0]",
+            "[web]\nzulu\n[db]\n",
+            None,
+        ),
+        ("inventory_hostname == groups.nope[0]", flat, None),
+        (
+            "inventory_hostname == groups.db[0]",
+            "[web]\nzulu\n[db:children]\nweb\n",
+            None,
+        ),
+        ("inventory_hostname == groups.db[0]", "", None),
+        ("inventory_hostname == groups.db[index]", flat, None),
+        ("inventory_hostname == groups.db[1]", flat, None),
+        (
+            "inventory_hostname == groups.db | first | upper",
+            flat,
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - debug: {{msg: 'selected'}}\n      when: {condition}\n"
+        );
+        let dir = layout(
+            &format!("group-position-{i}"),
+            &[("site.yml", &play), ("hosts.ini", hosts)],
+        );
+        let mut args = vec!["convert", "site.yml"];
+        if !hosts.is_empty() {
+            args.push("hosts.ini");
+        }
+        args.extend(["-o", "out"]);
+        let (code, log) = runcil(&dir, &args);
+        if let Some(name) = wanted {
+            assert_eq!(code, 0, "{i}: {log}");
+            let rcl = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+            assert!(
+                log.contains("original group order") && rcl.contains(&format!("\"{name}\"")),
+                "{i}: {log}\n{rcl}"
+            );
+            let (code, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+            assert_eq!(code, 0, "{i}: {why}\n{rcl}");
+        } else {
+            assert_ne!(code, 0, "{i}: {log}");
+            assert!(log.contains("not converted:"), "{i}: {log}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_position_refuses_loop_variables_that_shadow_inventory_names() {
+    for (name, rows) in [
+        ("inventory_hostname", "[alpha]"),
+        ("groups", "[{web: [alpha]}]"),
+    ] {
+        let play = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - debug: {{msg: 'selected'}}\n      when: inventory_hostname == groups.web[0]\n      loop: {rows}\n      loop_control: {{loop_var: {name}}}\n"
+        );
+        let dir = layout(
+            &format!("position-{name}"),
+            &[("site.yml", &play), ("hosts.ini", "[web]\nzulu\nalpha\n")],
+        );
+        let (code, log) = runcil(&dir, &["convert", "hosts.ini", "site.yml", "-o", "out"]);
+        assert_ne!(code, 0, "{name}: {log}");
+        assert!(log.contains(&format!("hides {name}")), "{log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn a_one_host_batch_needs_an_explicit_list_of_host_names() {
     let play =
@@ -25219,6 +25316,10 @@ fn one_host_batches_need_an_unambiguous_inventory_and_schedule() {
     for (i, (top, hosts)) in [
         ("- hosts: web\n  serial: 1", ""),
         ("- hosts: web\n  serial: 1", "[web]\nzulu\nalpha\n"),
+        (
+            "- hosts: web\n  serial: 1",
+            "[web]\nzulu ansible_connection=local\n",
+        ),
         (
             "- hosts: all\n  serial: 1",
             "[db]\nzulu\n[web]\nalpha\n[all:vars]\nansible_user=deploy\n",
