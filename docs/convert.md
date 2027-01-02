@@ -437,6 +437,21 @@ case where the converter first makes a separate task for each file.
 
 `apt_key` is reported: give the key to `apt.repository`.
 
+For `community.docker.docker_compose_v2`, a comma in a string separates
+file, profile or service names. Spaces belong to each name. For example,
+`files: 'first.yml, next.yml'` looks for a second file whose name starts
+with a space. Write a YAML list to keep a comma inside a name. The converter
+reports a known empty name. A run rejects one supplied later. For a Runcil
+parameter of type `list[string]`, supply each name separately. A comma in
+one of its elements is part of the name.
+
+When `files` is omitted or empty, Ansible checks the project directory and
+the default Compose file names even during `--check`. It stops if the
+directory or file is missing. Runcil can still show the plan during
+`--dry-run` when an earlier task would create them. Conversion notes this
+difference and reports `check_files_existing: false` when the file list
+can be empty.
+
 `replace` changes all matches in an existing UTF-8 file. For example,
 `regexp: '^(option=)old$'` with `replace: '\1new'` updates every matching
 line. The generated module reads the target of a link, keeps the link and

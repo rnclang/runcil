@@ -120,8 +120,14 @@ pub fn convert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
             }
         }
     }
-    if files.is_none() && opt_bool(p, args, &["check_files_existing"], line)? == Some(false) {
-        return Err("check_files_existing: false is not converted without files: the step needs a file with a usual name".into());
+    if files.is_none() || empty {
+        if opt_bool(p, args, &["check_files_existing"], line)? == Some(false) {
+            return Err("check_files_existing: false is not converted when files can be empty: the step needs a file with a usual name".into());
+        }
+        p.note(
+            line,
+            "with no files listed, Ansible --check stops if the project directory or a default Compose file is missing. Runcil --dry-run can still show the plan".into(),
+        );
     }
     // What Ansible does not read in this state, and what it only checks.
     args.ignore(&["check_files_existing"]);
@@ -160,26 +166,40 @@ fn names(
     option: &Arg,
     line: usize,
 ) -> Result<(String, Vec<String>, bool), Reason> {
-    let commas = |text: &String| text.split(',').map(str::to_owned).collect::<Vec<_>>();
-    if let Arg::List(items) = option {
+    let (code, texts, list) = if let Arg::List(items) = option {
         let mut texts = Vec::new();
         for item in items {
             texts.extend(shown_texts(&p.open_text(item, line)?));
         }
-        return Ok((p.list(option, line, true)?, texts, true));
-    }
-    let value = p.open_arg(option, Some(&Ty::strings()), line)?;
-    let list = matches!(value.ty, Ty::List(_) | Ty::Empty);
-    let texts = match list {
-        true => value.given.element().texts,
-        false => shown_texts(&value).iter().flat_map(commas).collect(),
+        (p.list(option, line, false)?, texts, true)
+    } else {
+        let value = p.open_arg(option, Some(&Ty::strings()), line)?;
+        if matches!(value.ty, Ty::List(_) | Ty::Empty) {
+            (
+                p.list(option, line, false)?,
+                value.given.element().texts,
+                true,
+            )
+        } else {
+            // Compose treats the spaces around each comma as part of the name.
+            let texts = shown_texts(&value)
+                .iter()
+                .flat_map(|text| text.split(',').map(str::to_owned))
+                .collect();
+            let code = if let Some(literal) = option.literal_text() {
+                let parts: Vec<_> = literal.split(',').map(source::string).collect();
+                format!("[{}]", parts.join(", "))
+            } else {
+                let text = p.string(option, line)?;
+                format!("split({text}, \",\")")
+            };
+            (code, texts, false)
+        }
     };
-    // A text in the task is split here. Any other can get commas from outside.
-    if list || option.literal_text().is_some() {
-        return Ok((p.list(option, line, true)?, texts, list));
+    if texts.iter().any(String::is_empty) {
+        return Err("Compose needs a file, profile or service name in each position. An empty name is not converted".into());
     }
-    let text = p.string(option, line)?;
-    Ok((format!("split({text}, \",\")"), texts, false))
+    Ok((code, texts, list))
 }
 
 /// The options that only matter where services start.
