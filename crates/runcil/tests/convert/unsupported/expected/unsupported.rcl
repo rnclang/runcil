@@ -13,6 +13,9 @@ fail "Not converted: serial is not converted: preserve the host order and finish
 @tags(always)
 fail "Not converted: strategy is not converted: review when each host can advance to the next task (unsupported.yml:4)"
 
+@tags(always)
+facts
+
 # - name: Start a long job
 #   command: /usr/local/bin/reindex
 #   async: 600

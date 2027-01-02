@@ -4,6 +4,9 @@
 
 import "std/apt" as apt
 
+@tags(always)
+facts
+
 # - name: Add the key of the repository
 #   apt_key:
 #     url: https://download.docker.com/linux/ubuntu/gpg

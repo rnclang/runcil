@@ -4,6 +4,9 @@
 
 import "std/apt" as apt
 
+@tags(always)
+facts
+
 sudo.package "redis-server":
     title: "Install redis"
     manager: apt.manager

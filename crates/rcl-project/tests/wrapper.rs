@@ -2,7 +2,7 @@
 
 use rcl_contract::{Profiles, Target};
 use rcl_plan::{Hosts, Origin, Plan, Step};
-use rcl_project::{Limits, Login, Project, WRAPPER, Wrapper};
+use rcl_project::{Connect, Limits, Login, Project, WRAPPER, Wrapper};
 
 /// A scenario that uses names of the wrapper.
 const ENTRY: &str = r#"
@@ -134,6 +134,7 @@ fn login(bits: u32) -> Login {
     let is = |bit: u32| bits & 1 << bit != 0;
     let text = |bit, text: &str| is(bit).then(|| text.to_owned());
     Login {
+        connect: is(8).then_some(Connect::Lazy),
         user: text(0, "de\"plo\\y$(x)@example ü"),
         identity: is(1),
         password: is(2),
@@ -149,7 +150,7 @@ fn login(bits: u32) -> Login {
 fn the_wrapper_passes_the_check_with_every_option() {
     for entry in [ENTRY, "message \"x\"\n"] {
         // No option, every pair of options, and all of them without one.
-        let some = (0..1u32 << 8).filter(|bits| !(3..7).contains(&bits.count_ones()));
+        let some = (0..1u32 << 9).filter(|bits| !(3..8).contains(&bits.count_ones()));
         for bits in some {
             wrapped(entry, &login(bits));
         }
@@ -252,6 +253,36 @@ fn a_run_without_options_works_as_the_user_of_the_host() {
     assert!(!source.contains("output:"), "{source}");
 }
 
+#[test]
+fn lazy_connections_skip_only_the_remote_check() {
+    let defaults = login(255);
+    let (_, default) = wrapped(ENTRY, &defaults);
+    let mut options = defaults;
+    options.connect = Some(Connect::Eager);
+    let (_, eager) = wrapped(ENTRY, &options);
+    assert_eq!(default, eager);
+    assert_eq!(eager.matches("fs.stat").count(), 1);
+    options.connect = Some(Connect::Lazy);
+    let (plan, lazy) = wrapped(ENTRY, &options);
+    assert!(!lazy.contains("fs.stat"), "{lazy}");
+    assert!(lazy.contains("bind["), "{lazy}");
+    let sessions: Vec<_> = plan
+        .scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Group(group) => Some(group.steps.sessions.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sessions, [0, 2]);
+    let run = "group \"Run on the hosts\"";
+    assert_eq!(
+        eager.split_once(run).unwrap().1,
+        lazy.split_once(run).unwrap().1
+    );
+}
+
 /// The wrapper runs each play of a playbook in a group of its own.
 #[test]
 fn a_playbook_with_several_plays() {
@@ -280,7 +311,7 @@ fn a_playbook_with_several_plays() {
         }),
         ..Default::default()
     };
-    for bits in 0..1u32 << 8 {
+    for bits in 0..1u32 << 9 {
         let login = login(bits);
         let project = Project::load(&entry, &target(), &options).unwrap();
         let entry_plan = plan(&project, Some(login.os.as_deref().unwrap_or("linux")));
@@ -305,13 +336,18 @@ fn a_playbook_with_several_plays() {
         let count = |want: &Origin| hosts.origins.values().filter(|o| *o == want).count();
         assert_eq!((count(&Origin::Plays), count(&Origin::Given)), (1, 1));
 
-        // The play on this machine has no session.
+        // The local play and a lazy check have no remote sessions.
         let groups = plan.scenario.steps.iter().filter_map(|step| match step {
             Step::Group(group) => Some(group.steps.sessions.len()),
             _ => None,
         });
         let some = 1 + usize::from(login.sudo);
-        assert_eq!(groups.collect::<Vec<_>>(), [some, some, 0, some]);
+        let check = if login.connect == Some(Connect::Lazy) {
+            0
+        } else {
+            some
+        };
+        assert_eq!(groups.collect::<Vec<_>>(), [check, some, 0, some]);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

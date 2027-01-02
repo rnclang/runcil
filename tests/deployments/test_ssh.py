@@ -36,13 +36,15 @@ def events(phase):
 
     def step(op, args=None, title=None, index=None, changed=False, skipped=False, depth=2):
         fields = dict(operation=op, title=title, index=index, depth=depth)
-        if not skipped:
+        if not skipped and op != "sshd":
             log.append(dict(event="started", args=args or {}, **fields))
         result = dict(skipped=skipped, changed=changed, succeeded=not skipped,
                       failed=False, attempts=int(not skipped))
         state = "planned" if changed and phase == "preview" else None
         log.append(dict(event="finished", result=result, state=state, **fields))
 
+    step("facts", depth=0)
+    log.append(dict(event="started", operation="sshd", depth=0))
     step("fail", skipped=True)
     for i, user in enumerate(["fixturea", "fixtureb"]):
         step("facts")
@@ -118,6 +120,15 @@ class SshDeployment(unittest.TestCase):
         self.assertEqual(phases["preview"][2], phases["apply"][2])
         self.assertNotEqual(phases["apply"][2], check.EMPTY)
         self.assertEqual(phases["repeat"][2], check.EMPTY)
+
+    def test_facts_before_role(self):
+        lines = events("apply").splitlines()
+        facts, role = lines[:2], lines[2:]
+        for variant in (role, facts + facts + role, role[:1] + facts + role[1:],
+                        [s.replace('"facts"', '"message"') for s in facts] + role,
+                        [facts[0].replace('"depth": 0', '"depth": 2'), facts[1]] + role):
+            with self.subTest(first=variant[0]), self.assertRaises(ValueError):
+                review.runcil("\n".join(variant), "apply")
 
     def test_reject_drift(self):
         for side, before, after in [

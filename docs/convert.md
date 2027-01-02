@@ -58,7 +58,14 @@ lookups and imports still need paths the converter can resolve at conversion.
 - Every file has its canonical text and passes `runcil check --os linux`, also
   the whole directory at once. A role that runs another role imports a file
   above its own directory, which only a project may do: the result has a
-  `runcil.yaml` then, with nothing but the version of the language.
+  `runcil.yaml` then, with the version of the language.
+- For a play that runs over [inventory hosts](run.md#when-to-connect-to-an-inventory-host),
+  keep the generated `runcil.yaml` with the scenario. It sets
+  `inventory.connect` to `lazy` so that a local step can prepare the
+  host before its first remote operation. To check all the selected
+  servers up front, pass `--connect eager` before the scenario path.
+  A [serial play](#batches-and-host-order) manages its own sessions
+  and rejects `--connect`.
 
 When the output includes `runcil.yaml`, the loader checks who can write
 the manifest and its directory. In such a project `convert` creates
@@ -130,7 +137,9 @@ This is every keyword of a play, a role, a block and a task:
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
 
-**Batches and host order.** Under the default linear strategy, a task
+### Batches and host order
+
+Under the default linear strategy, a task
 with `run_once: true` runs once per batch. For hosts in the order `zulu`,
 `alpha`, `beta`, `serial: 2` runs it on `zulu` and `beta`. The first result
 can also reach `alpha`. With `serial: 1` each host forms a batch of its own.
@@ -224,8 +233,12 @@ does. No parameter and no condition is written for a tag.
   with `never` lets the step run. So a step with `never` gets every tag that
   Ansible gives it in its own list, and the group of a block with `never` gets
   no tags.
-- The step `facts` gets `@tags(always)` in a scenario with tags, because
-  Ansible reads the facts in every run.
+- When nothing reads the gathered facts, the initial `facts` step inherits
+  the play tags. For example, with `deploy` on the play and `prepare` on a
+  delegated task, `--tags prepare` can run the task without opening SSH.
+  With no play tags, gathering gets `@tags(always)` and `--skip-tags always`
+  can skip it. The converter keeps the existing `always` rule for a read
+  that supplies data to other steps in a tagged scenario.
 - A tag whose text is no symbol gets `_` in the place of each character that
   a symbol does not have, and before a digit at the start: `stage:prod` is
   `stage_prod` and `2fa` is `_2fa`. A note names both.
@@ -1760,8 +1773,14 @@ that failed still fails the task in Ansible when the condition is true:
 for each command that failed. Ansible makes no further try there, and Runcil
 does; a note says so.
 
-**Facts.** A play that reads a fact gets the step `facts as system` at its
-start.
+**Facts.** A remote play that gathers facts gets a `facts` step before
+its tasks, even if none of them reads a fact. When the play uses the
+result the step is `facts as system`. A read during a dry run can open
+SSH too. Set `gather_facts: false` in the source to skip the initial
+read. The flag may also refer to a Boolean set in the play variables,
+as in `gather_facts: "{{ collect }}"` with `vars: {collect: false}`.
+The converter reports a flag it cannot decide. An undefined variable
+can stop even a local play before its first task.
 
 Runcil does not run on FreeBSD, OpenBSD, NetBSD, Solaris and AIX, and Ansible
 calls no system `Red Hat Enterprise Linux`. A comparison with such a name is

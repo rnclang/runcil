@@ -12,6 +12,9 @@ params:
 param with_nginx: bool
 param app_version: string
 
+@tags(always)
+facts
+
 values:
     app_user: "shop"
     app_root: "/srv/shop"

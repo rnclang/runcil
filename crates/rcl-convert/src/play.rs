@@ -3953,16 +3953,25 @@ impl<'a> Play<'a> {
             "debugger",
         ];
         self.outer.run = Elevation::outside();
-        if node.get("gather_facts").is_some_and(|flag| {
-            !matches!(
-                Arg::of(flag)
-                    .literal_text()
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("true" | "yes" | "on" | "y" | "1")
-            )
-        }) {
-            self.st.gathering = FactSource::Unavailable;
+        let mut first = Vec::new();
+        if let Some(flag) = node.get("gather_facts") {
+            match gather_facts(node, flag) {
+                Some(true) => {}
+                Some(false) => self.st.gathering = FactSource::Unavailable,
+                None => {
+                    self.st.gathering = FactSource::Unavailable;
+                    let mut stop = self.not_converted(
+                        flag,
+                        flag.line + 1,
+                        "gather_facts needs a Boolean literal or the name of a Boolean in the play variables"
+                            .into(),
+                    );
+                    if let Item::Step(step) = &mut stop {
+                        step.tags.push("always".into());
+                    }
+                    first.push(stop);
+                }
+            }
         }
         self.st.gather_subset = node.get("gather_subset").is_some();
         self.read_play(node);
@@ -3986,7 +3995,6 @@ impl<'a> Play<'a> {
             about.push_str(&format!(" Ansible ran the play on the hosts {hosts}."));
         }
         file.doc.push(about);
-        let mut first = Vec::new();
         for (k, v) in entries {
             let key = k.text().unwrap_or_default();
             if PLAY_KEYS.contains(&key) {
@@ -4163,7 +4171,15 @@ impl<'a> Play<'a> {
                 steps.insert(start, self.not_converted(node, node.line + 1, reason));
             }
         }
-        self.finish(&mut file, steps, start, handlers);
+        // Even when no value is read later, gathering facts is the
+        // play's first remote use. An unreachable machine must stop
+        // the play before a task delegated to the controller can run.
+        let gather = !self.project.is_here()
+            && self.st.gathering == FactSource::Observe
+            && steps[start..]
+                .iter()
+                .any(|s| matches!(s, Item::Step(_) | Item::Group(_)));
+        self.finish(&mut file, steps, start, handlers, gather);
         Some(file)
     }
 
@@ -4269,13 +4285,15 @@ impl<'a> Play<'a> {
     }
 
     /// Puts the declarations and the steps into the file. The step `facts`,
-    /// if an expression reads one, stands before the step `start`.
+    /// when the play gathers them or an expression reads one, stands
+    /// before the step `start`. Only a read needs a name for the result.
     pub(crate) fn finish(
         &mut self,
         file: &mut File,
         mut steps: Vec<Item>,
         start: usize,
         mut handlers: Vec<Handler>,
+        gather: bool,
     ) {
         let waiting = std::mem::take(&mut self.st.notified);
         self.place_handlers(&waiting, &mut steps, &mut handlers);
@@ -4306,11 +4324,20 @@ impl<'a> Play<'a> {
         let reads = [systemd, self.manager_probe(), facts];
         for (mut step, ident) in reads.into_iter().flatten() {
             step.alias = Some(ident);
-            // Ansible reads the facts in a run of any tags.
+            // A step that reads a result still needs its provider.
             if (!self.st.step_tags.is_empty() || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
             {
                 step.tags = vec!["always".to_owned()];
+            }
+            steps.insert(start, Item::Step(step));
+        }
+        if gather && self.st.facts.is_none() {
+            // Ansible gives the implicit read the tags of the play.
+            // With none it gets always, even in an otherwise untagged play.
+            let mut step = Step::new("facts", None);
+            if file.tags.is_empty() {
+                step.tags.push("always".to_owned());
             }
             steps.insert(start, Item::Step(step));
         }
@@ -5220,6 +5247,30 @@ fn shown_type(a: &Arg) -> Ty {
 pub(crate) fn names_in(text: &str, out: &mut Vec<String>) {
     let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     out.extend(words.filter(|w| value::is_name(w)).map(str::to_owned));
+}
+
+/// A play can bind the flag to a Boolean available before any task. An
+/// unbound expression can fail even on localhost, before the first task.
+fn gather_facts(play: &Node, flag: &Node) -> Option<bool> {
+    let arg = Arg::of(flag);
+    if let Some(text) = arg.literal_text() {
+        return match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "y" | "1" => Some(true),
+            "false" | "no" | "off" | "n" | "0" => Some(false),
+            _ => None,
+        };
+    }
+    let Scalar::Template(text) = arg.scalar()? else {
+        return None;
+    };
+    match jinja::pieces(text).ok()?.as_slice() {
+        [Piece::Insert(Expr::Bool(value))] => Some(*value),
+        [Piece::Insert(Expr::Name(name))] => match value::scalar(play.get("vars")?.get(name)?)? {
+            Scalar::Bool(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {

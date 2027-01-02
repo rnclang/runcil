@@ -1393,7 +1393,7 @@ fn run_checks_the_options_of_a_run_over_an_inventory_before_it_needs_a_kit() {
     fs::write(temp.0.join("linux.rcl"), "service \"nginx\"\n").expect("write a source");
     fs::write(temp.0.join("hosts.yaml"), "hosts:\n  web01: {}\n").expect("write a file");
     // Each row: the arguments, the status, and a part of the message.
-    let rows: [(&[&str], i32, &str); 14] = [
+    let rows: [(&[&str], i32, &str); 19] = [
         (
             &["run", "--become", "site.rcl"],
             2,
@@ -1425,6 +1425,28 @@ fn run_checks_the_options_of_a_run_over_an_inventory_before_it_needs_a_kit() {
             "needs --become",
         ),
         (&["run", "--verify=all", "site.rcl"], 2, "--verify"),
+        (&["run", "--connect=next", "site.rcl"], 2, "eager or lazy"),
+        (&["run", "--connect"], 2, "--connect"),
+        (
+            &["run", "--connect", "lazy", "site.rcl"],
+            2,
+            "--connect needs --inventory",
+        ),
+        (
+            &["run", "--connect", "eager", "--connect=lazy", "site.rcl"],
+            2,
+            "twice",
+        ),
+        (
+            &[
+                "run",
+                "--inventory=hosts.yaml",
+                "--connect=lazy",
+                "hosts.rcl",
+            ],
+            2,
+            "parameter of the type Inventory",
+        ),
         (&["run", "--os=windows", "site.rcl"], 2, "--os"),
         (
             &["run", "--max-failures=0", "site.rcl"],

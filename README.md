@@ -267,7 +267,9 @@ hosts:
 runcil run --inventory hosts.yaml --limit web --become motd.rcl --path /etc/motd
 ```
 
-The run works over SSH and reaches every host before it changes the first.
+By default the run checks SSH on every selected host before starting any
+scenario. Use [`--connect lazy`](docs/run.md#when-to-connect-to-an-inventory-host)
+if a local step must prepare the host before SSH is available.
 The [specification](https://github.com/rnclang/rnclang/blob/master/spec/inventory.md)
 describes the file and the options.
 

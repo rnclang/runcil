@@ -472,6 +472,55 @@ With `--name one`, this writes `{"name":"one"}`. Change the last line to
 `output: params` to include `"port":80`. Passing `--port 80` explicitly
 includes the field in both records.
 
+## When to connect to an inventory host
+
+A run over an inventory normally checks every selected SSH server before
+it starts the scenario. This is `eager`. With the default failure limit,
+one unreachable host keeps the scenario from running on any host.
+
+Use `lazy` to prepare a machine from the controller before its SSH server
+exists. Put the option before the scenario.
+
+```sh
+runcil run --inventory hosts.yaml --connect lazy site.rcl
+```
+
+```rcl
+param self: Host
+
+local.exec ["./prepare", self.name]
+facts as machine
+exec.read ["uname", "-r"] as release
+
+output: [machine.output.kernel, release.text]
+```
+
+Here `./prepare` runs on the controller. It can start a VM and wait for
+SSH. The first remote read, `facts`, opens the connection. The command
+reuses it. Each host has its own session. A later play with a new session
+opens its own connection. A skipped remote step opens none. A run with
+only local work can finish while every SSH server is down.
+
+Both modes check the arguments of the selected hosts before starting
+the scenario. The same rules apply to host keys, credentials, the target
+OS and privilege elevation. In lazy mode a connection failure belongs to
+the first operation that needs the host. A read during a dry run can need
+it too. Local work and changes on other hosts may already have happened.
+The failure limit still applies. There is no rollback.
+
+Set the project default in `runcil.yaml`.
+
+```yaml
+language: 1
+inventory:
+  connect: lazy
+```
+
+`--connect eager` overrides this setting for one run. These choices
+apply to the wrapper that runs a scenario on each host. A program that
+takes its own `Inventory` parameter controls its sessions itself and
+does not accept `--connect`.
+
 ## The arguments of one host of an inventory
 
 A run over an inventory gives each host the values in `vars` of its groups and

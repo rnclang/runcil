@@ -356,6 +356,9 @@ fn converted(
         let next = tasks.iter().position(free).unwrap_or(0);
         roles::convert_tasks(&project, tasks.remove(next))?;
     }
+    if local.is_some() {
+        project.connect_on_use.set(false);
+    }
     let wanted = project.wanted();
     Ok((project.finish()?, wanted))
 }
@@ -889,6 +892,9 @@ impl Playbook {
             .filter(|_| single && self.plays.len() == 1)
             .and_then(|order| order.select(&self.plays[index], &hosts));
         let one_local_host = matches!(hosts.entries.as_deref(), Some([name]) if is_here(name));
+        if !hosts.local && rollout.is_none() && !project.is_traced() {
+            project.connect_on_use.set(true);
+        }
         project.runs_on(hosts);
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
         play.outer.sources.book = Some(self.dir.clone());

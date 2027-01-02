@@ -10,6 +10,8 @@ handler restart_shop:
     sudo.service.restart "shop":
         title: "restart shop"
 
+facts
+
 @tags(patch, security)
 sudo.package "openssl":
     title: "Patch the system"

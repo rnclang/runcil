@@ -53,7 +53,7 @@ def fixture(side):
                     status = "ok" if result == "o" else "planned" if plan else "changed"
                     lines.append(f"{status}  {task}")
             lines.append("upgrade_summary: " + summary)
-            recap = f"Success: {8 - count - skip} ok, {0 if plan else count} changed, {skip} skipped, 0 failed"
+            recap = f"Success: {9 - count - skip} ok, {0 if plan else count} changed, {skip} skipped, 0 failed"
             if plan:
                 lines.append("Dry run: 2 operations planned, 0 steps unknown")
                 recap += ", 2 planned, 0 unknown"
@@ -93,6 +93,8 @@ class Upgrade(unittest.TestCase):
             ("direct", "apt-get --simulate dist-upgrade", "apt-get dist-upgrade"),
             ("direct", "index-update", "index-update\nindex-update"),
             ("direct", "0 steps unknown", "1 step unknown"),
+            ("direct", "Success: 4 ok", "Success: 3 ok"),
+            ("converted", "Success: 4 ok", "Success: 5 ok"),
             ("direct", "charts-tool 2", "charts-tool 1"),
             ("converted", "status repeat 0", "status repeat 1"),
             ("converted", "Perform dist upgrade", "unrelated step"),

@@ -2,6 +2,9 @@
 ##
 ## Converted from scripts.yml:1. Ansible ran the play on the hosts build.
 
+@tags(always)
+facts
+
 sh:
     title: "Build the assets"
     script: |-

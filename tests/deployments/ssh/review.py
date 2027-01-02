@@ -107,6 +107,14 @@ def runcil(text, phase):
     require(events and events[-1]["event"] == "end" and events[-1]["status"] == "success"
             and sum(e["event"] == "end" for e in events) == 1, "missing or failed Runcil run")
     active = phase != "repeat"
+    steps = [(e["event"], e["operation"], e["depth"]) for e in events
+             if e["event"] in ("started", "finished")]
+    gathered = [("started", "facts", 0), ("finished", "facts", 0)]
+    require(steps[:3] == gathered + [("started", "sshd", 0)],
+            "expected the play to gather facts before the role")
+    account = [("started", "facts", 2), ("finished", "facts", 2)]
+    require([step for step in steps if step[1] == "facts"] == gathered + account * len(USERS),
+            "wrong play or account fact reads")
     started, finished, changed, commands = [], [], [], []
     summary = Counter()
     for event in events:
@@ -135,6 +143,8 @@ def runcil(text, phase):
         require(event.get("state") == ("planned" if phase == "preview" and edited else None),
                 "unexpected forecast")
         summary["skip" if skipped else "change" if edited else "ok"] += 1
+        if op == "facts":
+            require(not skipped and not edited, "expected a successful read of facts")
         if not skipped and event["depth"] == 1:
             require(edited is active and op == operation(*task)[0], "wrong task result")
             finished.append(task)
@@ -144,7 +154,7 @@ def runcil(text, phase):
 
     expected = tasks(phase)
     require(started == finished == expected, "wrong task order or missing iteration")
-    totals = dict(ok=6, change=13, skip=12) if active else dict(ok=16, skip=14)
+    totals = dict(ok=7, change=13, skip=12) if active else dict(ok=17, skip=14)
     require(summary == totals, "unexpected Runcil totals")
     # Role, module calls and the groups report their children's changes too.
     # Check every one before projecting the log onto the original task items.

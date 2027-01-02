@@ -6,6 +6,9 @@ import "std/apt" as apt
 
 param wrong_level: bool
 
+@tags(always)
+facts
+
 values:
     reboot_after_patch: false
     hosts_use_dnf: false

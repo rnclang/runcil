@@ -35,7 +35,7 @@ pub use manifest::{
 };
 pub use package::{digest_directory, local_directory};
 pub use rcl_convert::{Given, Hosts, Inventory, Line, Sudo, Why};
-pub use wrapper::{Login, WRAPPER, Wrapper};
+pub use wrapper::{Connect, Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
