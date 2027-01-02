@@ -395,7 +395,10 @@ impl Play<'_> {
         };
         let mut files: Vec<(String, Vec<String>)> = Vec::new();
         for value in given {
-            let Some(file) = filled(text, &name, &value) else {
+            let Some(file) = source_name(text, &name, &value) else {
+                return Ok(None);
+            };
+            let Some(value) = value.text() else {
                 return Ok(None);
             };
             match files.iter_mut().find(|(f, _)| *f == file) {
@@ -484,41 +487,48 @@ impl Play<'_> {
         Ok(out)
     }
 
-    /// The one variable in the name of a source, the texts that it can have,
-    /// and whether it can have no other text.
+    /// The variable in a source name, its possible values and whether
+    /// this list is complete. A task may give a number or a boolean.
     fn names_of_source(
         &mut self,
         text: &str,
         line: usize,
-    ) -> Result<Option<(String, Vec<String>, bool)>, Reason> {
+    ) -> Result<Option<(String, Vec<Scalar>, bool)>, Reason> {
         let Some(name) = only_name(text) else {
             return Ok(None);
         };
         let binding = match self.var(&name)? {
             Some(Found::Bound(b)) => b,
-            Some(Found::Value(v)) => {
-                let text = v.literal_text().map(|t| (name, vec![t.to_owned()], true));
-                return Ok(text);
-            }
+            Some(Found::Value(Arg::Scalar {
+                value,
+                text: Some(_),
+                ..
+            })) => return Ok(Some((name, vec![value], true))),
+            Some(Found::Value(_)) => return Ok(None),
             Some(Found::Hidden(reason)) => return Err(reason),
             None => match self.hinted(&name, line) {
                 Some(b) => b?,
                 None => return Ok(None),
             },
         };
-        if let Some(known) = &binding.known {
-            return Ok(Some((name, vec![known.clone()], true)));
+        if binding.secret || binding.ty != Ty::Str || binding.absent != Absent::Never {
+            return Ok(None);
+        }
+        if let Some(known) = binding.known {
+            return Ok(Some((name, vec![Scalar::Str(known)], true)));
         }
         let given = &binding.given;
         // U+0000 stands for a part of the text that the input does not give.
         let whole = |t: &String| !t.contains(['\0', '\'', '\\']);
-        let usable = binding.ty == Ty::Str
-            && binding.absent == Absent::Never
-            && !binding.secret
-            && !given.texts.is_empty()
-            && given.texts.iter().all(whole);
+        let usable = !given.texts.is_empty() && given.texts.iter().all(whole);
         // A list of texts that is complete can still leave out plain words.
-        Ok(usable.then(|| (name, given.texts.clone(), false)))
+        Ok(usable.then(|| {
+            (
+                name,
+                given.texts.iter().cloned().map(Scalar::Str).collect(),
+                false,
+            )
+        }))
     }
 }
 
@@ -558,10 +568,13 @@ fn only_name(text: &str) -> Option<String> {
                 names(a, out)?;
                 names(b, out)?;
             }
-            Expr::Filter(e, f, args) if f == "basename" || f == "default" => {
+            Expr::Filter(e, f, args) if f == "basename" && *args == jinja::Args::default() => {
                 names(e, out)?;
-                for a in &args.list {
-                    names(a, out)?;
+            }
+            Expr::Filter(e, f, args) if matches!(f.as_str(), "default" | "d") => {
+                names(e, out)?;
+                if let Some(other) = crate::sets::default_args(args).ok()?.0 {
+                    names(other, out)?;
                 }
             }
             _ => return None,
@@ -582,16 +595,43 @@ fn only_name(text: &str) -> Option<String> {
 
 /// The text of a template where the variable `name` has the text `value`.
 pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
-    fn fill(e: &Expr, name: &str, value: &str) -> Option<String> {
+    source_name(text, name, &Scalar::Str(value.to_owned()))
+}
+
+/// Keep the type through each filter. Only interpolation and `~` turn
+/// a value into text. For example, `false` is false and `"False"` is true.
+fn source_name(text: &str, name: &str, value: &Scalar) -> Option<String> {
+    fn fill(e: &Expr, name: &str, value: &Scalar) -> Option<Scalar> {
         Some(match e {
-            Expr::Name(n) if n == name => value.to_owned(),
-            Expr::Str(s) => s.clone(),
-            Expr::Op(Op::Concat, a, b) => fill(a, name, value)? + &fill(b, name, value)?,
-            // The variable has a value.
-            Expr::Filter(e, f, _) if f == "default" => fill(e, name, value)?,
-            Expr::Filter(e, f, _) if f == "basename" => {
-                let path = fill(e, name, value)?;
-                path.rsplit('/').next().unwrap_or_default().to_owned()
+            Expr::Name(n) if n == name => value.clone(),
+            Expr::Str(s) => Scalar::Str(s.clone()),
+            Expr::Op(Op::Concat, a, b) => {
+                Scalar::Str(fill(a, name, value)?.text()? + &fill(b, name, value)?.text()?)
+            }
+            Expr::Filter(e, f, args) if matches!(f.as_str(), "default" | "d") => {
+                let (other, also_false) = crate::sets::default_args(args).ok()?;
+                let part = fill(e, name, value)?;
+                let empty = match &part {
+                    Scalar::Str(s) => s.is_empty(),
+                    Scalar::Bool(b) => !b,
+                    Scalar::Int(n) => *n == 0,
+                    Scalar::Float(n) => *n == 0.0,
+                    _ => return None,
+                };
+                if also_false && empty {
+                    match other {
+                        Some(other) => fill(other, name, value)?,
+                        None => Scalar::Str(String::new()),
+                    }
+                } else {
+                    part
+                }
+            }
+            Expr::Filter(e, f, args) if f == "basename" && *args == jinja::Args::default() => {
+                let Scalar::Str(path) = fill(e, name, value)? else {
+                    return None;
+                };
+                Scalar::Str(path.rsplit('/').next().unwrap_or_default().to_owned())
             }
             _ => return None,
         })
@@ -600,7 +640,7 @@ pub(crate) fn filled(text: &str, name: &str, value: &str) -> Option<String> {
     for piece in jinja::pieces(text).ok()? {
         match piece {
             Piece::Text(t) => out.push_str(&t),
-            Piece::Insert(e) => out.push_str(&fill(&e, name, value)?),
+            Piece::Insert(e) => out.push_str(&fill(&e, name, value)?.text()?),
             Piece::Tag(..) => return None,
         }
     }
@@ -916,6 +956,45 @@ mod tests {
     }
 
     #[test]
+    fn a_source_filter_reads_the_value_before_turning_it_into_text() {
+        let fallback = "{{ a | default('other', true) }}";
+        for (text, value, want) in [
+            (fallback, Scalar::Bool(false), Some("other")),
+            (fallback, Scalar::Str("False".into()), Some("False")),
+            (fallback, Scalar::Int(0), Some("other")),
+            (fallback, Scalar::Float(-0.0), Some("other")),
+            (fallback, Scalar::Int(42), Some("42")),
+            (
+                "{{ a | default('other') }}",
+                Scalar::Bool(false),
+                Some("False"),
+            ),
+            ("{{ a | basename }}", Scalar::Bool(false), None),
+            (
+                "{{ a | default('dir/file', true) | basename }}",
+                Scalar::Int(0),
+                Some("file"),
+            ),
+            (
+                "{{ a | default('dir/file', true) | basename }}",
+                Scalar::Int(1),
+                None,
+            ),
+            (
+                "{{ (a ~ '') | default('other', true) }}",
+                Scalar::Int(0),
+                Some("0"),
+            ),
+        ] {
+            assert_eq!(
+                source_name(text, "a", &value).as_deref(),
+                want,
+                "{text}: {value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_name_with_one_variable_is_filled() {
         let rows = [
             ("{{ a }}", "x.j2", Some("x.j2")),
@@ -926,6 +1005,31 @@ mod tests {
                 Some("ntp.conf.j2"),
             ),
             ("{{ a | default('b') }}", "x", Some("x")),
+            ("{{ a | default('b') }}", "", Some("")),
+            ("{{ a | default('b', true) }}", "", Some("b")),
+            ("{{ a | default('b', false) }}", "", Some("")),
+            ("{{ a | d('b', boolean=true) }}", "", Some("b")),
+            ("{{ a | default(boolean=true) }}", "", Some("")),
+            (
+                "{{ a | default(boolean=true, default_value='b') }}",
+                "",
+                Some("b"),
+            ),
+            ("{{ a | basename | default('b', true) }}", "dir/", Some("b")),
+            ("{{ a | default('dir/b', true) | basename }}", "", Some("b")),
+            ("{{ a | default('b', 'false') }}", "", None),
+            ("{{ a | default('b', bogus=true) }}", "x", None),
+            ("{{ a | default('b', true, true) }}", "x", None),
+            ("{{ a | default('b', default_value='c') }}", "x", None),
+            ("{{ a | default('b', false, boolean=true) }}", "x", None),
+            (
+                "{{ a | default('b', boolean=true, boolean=false) }}",
+                "x",
+                None,
+            ),
+            ("{{ a | default(boolean=true, 'b') }}", "x", None),
+            ("{{ a | basename('ignored') }}", "dir/x", None),
+            ("{{ a | basename(strip=true) }}", "dir/x", None),
             ("{{ 'etc/' ~ a }}", "x", Some("etc/x")),
             ("{{ a | upper }}", "x", None),
         ];

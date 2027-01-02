@@ -3848,19 +3848,7 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
-        let mut also_false = false;
-        for (name, value) in args
-            .named
-            .iter()
-            .map(|(n, v)| (n.as_str(), v))
-            .chain(args.list.get(1).map(|v| ("boolean", v)))
-        {
-            match (name, value) {
-                ("boolean", Expr::Bool(b)) => also_false = *b,
-                ("default_value", _) if args.list.is_empty() => {}
-                _ => return Err("default with these arguments is not converted".into()),
-            }
-        }
+        let (fallback, also_false) = crate::sets::default_args(args)?;
         // An element is a mapping with this key, or the text that the key has.
         if let Expr::Attr(base, key) = e
             && crate::uses::stands_for(e, "default", args)
@@ -3878,7 +3866,7 @@ impl Play<'_> {
             }
         }
         let empty = Expr::Str(String::new());
-        let other = crate::sets::fallback(args).unwrap_or(&empty);
+        let other = fallback.unwrap_or(&empty);
         let omit = matches!(other, Expr::Name(n) if n == "omit");
         if omit {
             return self.omitted(e, want, line);

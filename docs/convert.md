@@ -1449,6 +1449,18 @@ that the input has for it.
   ends the run if the variable has another value: the scenario does not have
   that file.
 
+When the value is known, `src: "site-{{ choice | default('other', true) }}.conf"`
+selects `site-other.conf` for an empty string, `false` or zero. The string
+`"False"` selects `site-False.conf`. Without the second argument an empty
+string selects `site-.conf`. The filter also accepts the name `d` and the
+named arguments `default_value` and `boolean`. The flag must be a literal
+boolean. An unknown source still needs a rewrite.
+
+Filters apply in order. With `choice: "dir/"`, `choice | basename | default('other', true)`
+selects `other` because the last path component is empty. `basename` needs
+a string and takes no arguments. The converter reports unsupported or
+duplicate arguments even if a file with the resulting name exists.
+
 ## Expressions
 
 The converter reads the expressions of Jinja2 in strings, in conditions and
