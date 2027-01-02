@@ -16935,6 +16935,7 @@ fn a_condition_on_a_text_default_needs_a_text_from_the_caller() {
         ("{{ 'on' if a | length > 0 else 'off' }}", "5", false),
         ("{{ 'on' if '80' in [a, '443'] else 'off' }}", "80", false),
         ("{{ ['80'] | difference([a]) | join(',') }}", "80", false),
+        ("{{ ['5', a] | unique | length }}", "5", false),
         // Both are true.
         (truth, "true", true),
         (truth, "5", true),
@@ -17034,6 +17035,29 @@ fn a_number_that_is_true_in_each_call_can_go_to_a_text() {
 }
 
 #[test]
+fn calls_with_other_numbers_share_the_module_of_a_role() {
+    let calls: String = (1..=70)
+        .map(|n| format!("    - {{role: r, a: {n}}}\n"))
+        .collect();
+    let play = format!("- hosts: all\n  gather_facts: false\n  roles:\n{calls}");
+    let dir = text_default("shared", &play, "{{ 'on' if a else 'off' }}", &[]);
+    for default in [true, false] {
+        if !default {
+            fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+        }
+        let out = format!("out-{default}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(code, 0, "{log}");
+        assert!(dir.join(&out).join("roles/r/r.rcl").exists());
+        assert!(
+            !dir.join(&out).join("roles/r/r_2.rcl").exists(),
+            "{default}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_call_that_gives_an_inner_role_its_own_value_does_not_bind_the_name() {
     let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: outer}\n      vars: {a: false}\n";
     let dir = text_default("inner", play, "{{ 'on' if a else 'off' }}", &[]);
@@ -17098,6 +17122,51 @@ fn a_text_default_needs_a_text_from_the_inventory() {
         assert!(log.contains(message), "{file} {value} {read} {log}");
         let _ = fs::remove_dir_all(dir);
     }
+    for (i, (target, refused)) in [
+        ("web", false),
+        ("web2", false),
+        ("all:!db", false),
+        ("web:!db", false),
+        ("[web, '!db']", false),
+        ("all:&web", false),
+        ("db", true),
+        ("db1", true),
+        ("all", true),
+        ("web, db", true),
+        ("all:!web", true),
+        // The hosts of a pattern or a template are not known here.
+        ("w*", true),
+        ("[web, '{{ more }}']", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {}\n  gather_facts: false\n  roles: [r]\n",
+            if target.starts_with('[') {
+                target.to_owned()
+            } else {
+                format!("\"{target}\"")
+            }
+        );
+        let more = [("hosts.ini", remote), ("group_vars/db.yml", "a: false\n")];
+        let dir = text_default(&format!("inventory-hosts-{i}"), &play, truth, &more);
+        let (_, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_eq!(log.contains(plain), refused, "{target} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    // An outer role has a number as its default and gives it to the text.
+    let more = [
+        ("hosts.ini", remote),
+        ("group_vars/web.yml", "z: 0\n"),
+        ("roles/outer/defaults/main.yml", "z: 8080\n"),
+    ];
+    let play = "- hosts: web\n  gather_facts: false\n  roles: [outer]\n";
+    let dir = text_default("inventory-zero", play, truth, &more);
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 1, "{log}");
+    assert!(log.contains("the inventory gives z 0 or false"), "{log}");
+    let _ = fs::remove_dir_all(dir);
     // A group can have a value that each host of the play replaces.
     let more = [
         ("hosts.ini", remote),
@@ -24554,6 +24623,237 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
         }
     }
     dir
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_honors_the_caller_before_an_inventory_conflict() {
+    let task =
+        "- debug: {msg: \"{{ group_names | join(',') }}\"}\n  when: \"'renamed' in group_names\"\n";
+    let hosts = "[web]\nzulu ansible_user=deploy\n[all:vars]\ngroup_names=unrelated\n";
+    for role in ["show", "outer"] {
+        let changed = format!(
+            "    - include_role: {{name: {role}}}\n      vars: {{group_names: [renamed]}}\n"
+        );
+        let plain = format!("    - include_role: {{name: {role}}}\n");
+        for (i, body) in [
+            changed.clone(),
+            format!("{changed}{plain}"),
+            format!("{plain}{changed}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let play = format!("- hosts: web\n  gather_facts: false\n  tasks:\n{body}");
+            let dir = layout(
+                &format!("membership-argument-{role}-{i}"),
+                &[
+                    ("hosts.ini", hosts),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            if i == 0 {
+                assert_eq!(code, 0, "{role}: {log}");
+            } else {
+                assert_ne!(code, 0, "{role}/{i}: {log}");
+                assert!(log.contains("inventory also defines group_names"), "{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_does_not_reuse_the_host_for_an_override() {
+    let task = "- debug: {msg: 'selected'}\n  when: inventory_hostname in groups.all\n";
+    for role in ["show", "outer"] {
+        for i in [0, 1] {
+            let mut steps = [
+                format!("    - include_role: {{name: {role}}}\n"),
+                format!(
+                    "    - include_role: {{name: {role}}}\n      vars: {{inventory_hostname: elsewhere}}\n"
+                ),
+            ];
+            steps.rotate_left(i);
+            let play = format!(
+                "- hosts: web\n  gather_facts: false\n  tasks:\n{}",
+                steps.concat()
+            );
+            let dir = layout(
+                &format!("membership-reuse-{role}-{i}"),
+                &[
+                    ("hosts.ini", "[web]\nzulu\n"),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            assert_ne!(code, 0, "{role}/{i}: {log}");
+            assert!(
+                log.contains("not converted:") && log.contains("inventory_hostname"),
+                "{log}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_needs_the_actual_host_and_its_groups() {
+    let inv = "[web]\nzulu\nalpha\n";
+    for (i, (file, data, name, condition)) in [
+        (
+            "roles/show/defaults/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "roles/show/defaults/main.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "roles/show/vars/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname not in groups.web",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let task = format!("- debug: {{msg: selected}}\n  when: \"{condition}\"\n");
+        let dir = layout(
+            &format!("membership-override-{i}"),
+            &[
+                ("hosts.ini", inv),
+                (
+                    "site.yml",
+                    "- hosts: web\n  gather_facts: false\n  roles: [show]\n",
+                ),
+                ("roles/show/tasks/main.yml", &task),
+                (file, data),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_ne!(code, 0, "{i}: {log}");
+        assert!(
+            log.contains("not converted:") && log.contains(name),
+            "{i}: {log}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_distinguishes_dictionary_methods_from_indexed_groups() {
+    let inv = "[web]\nzulu ansible_user=deploy\n[items]\nzulu\n[keys]\n[values]\n";
+    for (i, condition) in [
+        "inventory_hostname in groups.items",
+        "inventory_hostname not in groups.keys",
+        "inventory_hostname in groups.values",
+        "inventory_hostname in groups['items']",
+        "inventory_hostname not in groups['keys']",
+        "inventory_hostname in groups['values']",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - debug: {{msg: selected}}\n      when: {condition}\n"
+        );
+        let dir = layout(
+            &format!("method-group-{i}"),
+            &[("hosts.ini", inv), ("site.yml", &play)],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        if condition.contains("groups.") {
+            assert_ne!(code, 0, "{condition}: {log}");
+            assert!(log.contains("dictionary"), "{log}");
+        } else {
+            assert_eq!(code, 0, "{condition}: {log}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_rejects_an_unknown_group_in_the_paired_inventory() {
+    let task = "- debug: {msg: 'selected'}\n  when: ";
+    for (i, (file, inventory)) in [
+        ("hosts.ini", "[web]\nzulu ansible_user=deploy\n[empty]\n"),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {ansible_user: deploy}}\nempty: {}\n",
+        ),
+        ("hosts.ini", "zulu ansible_connection=local\n[empty]\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (j, condition) in [
+            "inventory_hostname in groups.miss",
+            "inventory_hostname not in groups['miss']",
+            "inventory_hostname in groups['empty']",
+            "inventory_hostname not in groups.empty",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = layout(
+                &format!("membership-{i}-{j}"),
+                &[
+                    (file, inventory),
+                    (
+                        "site.yml",
+                        "- hosts: all\n  gather_facts: false\n  roles: [show]\n",
+                    ),
+                    ("roles/show/tasks/main.yml", &format!("{task}{condition}\n")),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", file, "site.yml", "-o", "out"]);
+            if condition.contains("miss") {
+                assert_ne!(code, 0, "{i}/{j}: {log}");
+                assert!(
+                    log.contains("roles/show/tasks/main.yml:") && log.contains("group miss"),
+                    "{i}/{j}: {log}"
+                );
+            } else {
+                assert_eq!(code, 0, "{i}/{j}: {log}");
+                let (code, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{i}/{j}: {log}\n{why}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }
 
 #[test]

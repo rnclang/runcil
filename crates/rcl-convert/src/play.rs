@@ -961,7 +961,7 @@ pub struct Play<'a> {
     /// A source file stands beside the tasks of a role, so the roles that
     /// call it matter.
     pub(crate) by_caller: bool,
-    /// The names that it reads as facts because nothing defines them here,
+    /// The names that it reads as facts or host fields because nothing defines them here,
     /// also those of the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
@@ -995,9 +995,8 @@ pub struct Play<'a> {
     /// The variables with a Boolean or a number that go to such a text, where
     /// the value has to be true. Also in the modules that this file invokes.
     pub(crate) nonzero: HashSet<String>,
-    /// The hosts and groups of the play, or nothing for a pattern. A module
-    /// does not know them.
-    pub(crate) targets: Option<Vec<String>>,
+    /// The hosts of the play. A module does not know them.
+    pub(crate) targets: Option<crate::roles::Targets>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
@@ -1615,6 +1614,16 @@ impl<'a> Play<'a> {
             // Also where an earlier value has the name: the new one wins.
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
+            }
+            // A caller can supply a host field to the role. Without a local
+            // value or a caller, the inventory and the field are ambiguous.
+            None if crate::expr::host_variable(name)
+                && self.project.in_inventory(name)
+                && !self.has_outside(name) =>
+            {
+                return Err(format!(
+                    "the inventory also defines {name}. Give that variable another name"
+                ));
             }
             None if let Some(reason) = self.foreign(name) => {
                 self.project.wants(&reason);
@@ -3959,6 +3968,7 @@ impl<'a> Play<'a> {
         file.doc.push(String::new());
         let mut about = format!("Converted from {}:{}.", self.input.path, node.line);
         if let Some(hosts) = node.get("hosts") {
+            self.targets = Some(crate::roles::Targets::of(&Arg::of(hosts)));
             let hosts = match Arg::of(hosts) {
                 Arg::List(items) => items
                     .iter()
@@ -3968,7 +3978,6 @@ impl<'a> Play<'a> {
                 a => a.literal_text().unwrap_or_default().to_owned(),
             };
             about.push_str(&format!(" Ansible ran the play on the hosts {hosts}."));
-            self.targets = Some(crate::roles::plain_targets(&hosts));
         }
         file.doc.push(about);
         let mut first = Vec::new();

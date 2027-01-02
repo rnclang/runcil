@@ -3,7 +3,7 @@ defaults:
   user: deploy
 
 hosts:
-  bastion: {address: "203.0.113.10", groups: [all]}
+  bastion: {address: "203.0.113.10", groups: [all, ungrouped]}
   db01:
     address: "10.0.0.21"
     groups: [all, db, shop]
@@ -28,6 +28,7 @@ groups:
       ntp_servers: ["0.pool.example.com", "1.pool.example.com"]
   db: {vars: {db_port: 5432}}
   shop: {vars: {backup_hour: 3, domain: shop.example.com}}
+  ungrouped: {}
   web:
     vars:
       http_port: 8080

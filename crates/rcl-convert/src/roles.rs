@@ -36,6 +36,8 @@ pub struct Project {
     shared: RefCell<Shared>,
     /// Available for one playbook paired with its original inventory.
     pub(crate) order: OnceCell<crate::rollout::Order>,
+    /// Also includes empty groups, even when the host order is unknown.
+    pub(crate) inventory_groups: OnceCell<HashSet<String>>,
     /// Only a play that reads the inventory login can take it as local data.
     pub(crate) reads_login: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
@@ -841,17 +843,51 @@ struct HostValue {
     local: bool,
 }
 
-/// The hosts and groups that `hosts` of a play names, or nothing if it has
-/// a pattern.
-pub(crate) fn plain_targets(hosts: &str) -> Vec<String> {
-    let names = hosts.split([',', ':']).map(str::trim);
-    let plain = |name: &str| {
-        let sign = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-        !name.is_empty() && name.chars().all(sign)
-    };
-    match names.clone().all(plain) {
-        true => names.map(str::to_owned).collect(),
-        false => Vec::new(),
+/// The hosts and groups that `hosts` of a play names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Targets {
+    /// A host has one of these names, if there are any.
+    some: Vec<String>,
+    /// It has each name after `&`, and none after `!`.
+    every: Vec<String>,
+    none: Vec<String>,
+}
+
+impl Targets {
+    /// The targets of `hosts`, or nothing for a pattern or a template. Then
+    /// each host of the inventory can be meant.
+    pub(crate) fn of(hosts: &Arg) -> Targets {
+        let items = match hosts {
+            Arg::List(items) => items.iter().map(Arg::literal_text).collect(),
+            one => one.literal_text().map(|text| vec![text]),
+        };
+        let plain = |name: &str| {
+            let sign = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            !name.is_empty() && name.chars().all(sign)
+        };
+        let mut out = Targets::default();
+        let items: Vec<&str> = items.unwrap_or_else(|| vec!["*"]);
+        for term in items.iter().flat_map(|text| text.split([',', ':'])) {
+            let term = term.trim();
+            let (names, name) = match term.split_at_checked(1) {
+                Some(("!", name)) => (&mut out.none, name),
+                Some(("&", name)) => (&mut out.every, name),
+                _ => (&mut out.some, term),
+            };
+            if !plain(name) {
+                return Targets::default();
+            }
+            names.push(name.to_owned());
+        }
+        out
+    }
+
+    /// Whether a host with these names is one of them.
+    fn has(&self, names: &BTreeSet<String>) -> bool {
+        let named = |name: &String| names.contains(name);
+        (self.some.is_empty() || self.some.iter().any(named))
+            && self.every.iter().all(named)
+            && !self.none.iter().any(named)
     }
 }
 
@@ -2069,6 +2105,12 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
                 role.name
             );
             p.clash.insert(name.to_owned(), reason);
+        } else if crate::expr::host_variable(name) {
+            let reason = format!(
+                "{name} is a default of the role {} and the host supplies it too. Give the default another name",
+                role.name
+            );
+            p.clash.insert(name.to_owned(), reason);
         }
     }
     for (_, values) in role.value_files() {
@@ -3039,6 +3081,11 @@ impl Play<'_> {
         line: usize,
     ) -> Option<Result<Binding, Reason>> {
         let hint = self.outer.hints.get(name).cloned()?;
+        if crate::expr::host_variable(name) {
+            // This argument overrides a host field. A caller that reads the
+            // field directly needs its own instance, even for a secret default.
+            self.asked.insert(name.to_owned());
+        }
         if !hint.secret {
             let b = self.parameter(name, hint.ty, None, hint.nullable, line);
             self.gives(name, hint.given.clone());
@@ -3839,7 +3886,17 @@ impl Play<'_> {
             },
         };
         // `"5"` is not `5` in a comparison, and a text holds both.
-        let tests = Plain::typed(&ty, "").is_some_and(|value| module.tests(&take.name, value));
+        // Another module has the same type, if the role has a default.
+        let fixed = take.default.is_some() && !take.assumed;
+        let value = match self.lookup(&take.name) {
+            Some(Found::Value(v)) => Plain::of(&v),
+            Some(Found::Bound(b)) => Plain::typed(&ty, "").map(|value| Plain {
+                holds: b.given.holds,
+                ..value
+            }),
+            _ => Plain::typed(&ty, ""),
+        };
+        let tests = !fixed && value.is_some_and(|value| module.tests(&take.name, value));
         let text = take.ty == Ty::Str && ty.is_scalar() && !tests;
         let map = matches!((&take.ty, &ty), (Ty::Map(_), Ty::Record(_)));
         text || map || fits(&take.ty, &ty)
@@ -5460,7 +5517,10 @@ impl Play<'_> {
                     _ if value.null && take.nullable => {}
                     _ if value.ty.as_ref().is_some_and(|ty| fits(&take.ty, ty)) => {
                         if module.nonzero.contains(name) && value.plain.is_some_and(|p| !p.holds) {
-                            return Err(untexted_reason(name));
+                            return Err(format!(
+                                "the inventory gives {name} 0 or false, and the module {} gives it to a role that takes a text: a condition in that role can differ",
+                                module.name
+                            ));
                         }
                     }
                     _ => {
@@ -5494,10 +5554,7 @@ impl Play<'_> {
         let Some(targets) = self.targets.as_ref().filter(|_| self.passes_through(name)) else {
             return Vec::new();
         };
-        let meant = |value: &&HostValue| {
-            let named = |target: &String| target == "all" || value.names.contains(target);
-            targets.is_empty() || targets.iter().any(named)
-        };
+        let meant = |value: &&HostValue| targets.has(&value.names);
         let shared = self.project.shared.borrow();
         let values = shared.hosts_have.get(name).into_iter().flatten();
         values.filter(meant).cloned().collect()
