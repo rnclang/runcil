@@ -223,6 +223,14 @@ pub(crate) fn foreign_name(name: &str) -> bool {
     names.any(|n| n.to_ascii_lowercase() == name)
 }
 
+/// These names normally read the host. A caller can supply a value instead.
+pub(crate) fn host_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "inventory_hostname" | "inventory_hostname_short" | "group_names"
+    )
+}
+
 /// Whether the name of a variable is that of a fact that expressions read.
 pub(crate) fn is_fact(name: &str) -> bool {
     matches!(
@@ -801,6 +809,9 @@ impl Play<'_> {
             // Another caller of the module can have a variable with the name.
             self.observed.insert(name.to_owned());
             return self.fact(fact, line);
+        }
+        if host_variable(name) {
+            self.observed.insert(name.to_owned());
         }
         match name {
             "inventory_hostname" => Ok(Typed::word(
@@ -2389,11 +2400,11 @@ impl Play<'_> {
     /// Only a built-in value can be replaced by a field of the current
     /// host. A role can receive the same name from its caller.
     fn host_field(&mut self, name: &str) -> Result<bool, Reason> {
-        Ok(
-            self.var(name)?.is_none()
-                && self.hint(name).is_none()
-                && !self.project.is_vaulted(name),
-        )
+        if self.var(name)?.is_some() || self.hint(name).is_some() || self.project.is_vaulted(name) {
+            return Ok(false);
+        }
+        self.observed.insert(name.to_owned());
+        Ok(true)
     }
 
     /// Templates cannot read the host parameter of their scenario.

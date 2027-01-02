@@ -1991,7 +1991,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
                 role.name
             );
             p.clash.insert(name.to_owned(), reason);
-        } else if matches!(name, "inventory_hostname" | "group_names") {
+        } else if crate::expr::host_variable(name) {
             let reason = format!(
                 "{name} is a default of the role {} and the host supplies it too. Give the default another name",
                 role.name
@@ -2941,8 +2941,8 @@ impl Play<'_> {
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
         let given = self.given_outside(name, line);
-        if given.is_some() && crate::expr::is_fact(name) {
-            // For a caller without the variable, the name is that of the fact.
+        if given.is_some() && (crate::expr::is_fact(name) || crate::expr::host_variable(name)) {
+            // Another caller may read a fact or a host field instead.
             self.asked.insert(name.to_owned());
         }
         if given.is_none() && self.project.is_vaulted(name) {

@@ -1889,8 +1889,11 @@ existing group, which can be empty. A missing group stops conversion.
 The test needs the current host name. Rename a variable that overrides
 `inventory_hostname` or a loop variable that hides `groups`. A task
 or play that supplies its own `group_names` tests that list instead.
-Avoid using `inventory_hostname` or `group_names` for an inventory
-variable or a role default. The converter reports conflicting reads.
+Avoid using `inventory_hostname`, `inventory_hostname_short` or
+`group_names` for an inventory variable or a role default. The converter
+reports conflicting reads. A role called with and without overrides
+reads the values for each call. A variable of the play can refer to an
+override declared later in the same mapping.
 Use brackets for names such as `items` because `groups.items` names a
 dictionary method. A local run of the playbook on implicit `localhost`
 without an inventory knows only `all` and `ungrouped`. A playbook

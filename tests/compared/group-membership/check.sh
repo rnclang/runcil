@@ -131,6 +131,53 @@ compare hit-role-host ansible-playbook -i hosts.ini call.yml
 compare hit-role-host "$r" run --allow-local-inventory --inventory hosts.ini call.yml
 compare hit-role-host "$r" run --args-file caller/hosts.args.yaml caller/call.rcl
 
+# Calling the same role twice must work in either order. The caller can
+# supply a list, or the role can read the group list of the current host.
+cat >roles/show/tasks/main.yml <<'YML'
+- debug: {msg: 'hit-original-host'}
+  when: "'ungrouped' in group_names"
+- debug: {msg: 'hit-other-host'}
+  when: "'renamed' in group_names"
+- debug: {msg: 'hit-full-{{ inventory_hostname }}'}
+- debug: {msg: 'hit-short-{{ inventory_hostname_short }}'}
+YML
+original='hit-original-host hit-full-zulu hit-short-zulu'
+other='hit-other-host hit-full-elsewhere hit-short-alt'
+for first in original other; do
+    want="$original $other"
+    plain='    - include_role: {name: show}'
+    changed='    - include_role: {name: show}
+      vars: {group_names: [renamed], inventory_hostname: elsewhere, inventory_hostname_short: alt}'
+    if [ "$first" = other ]; then
+        want="$other $original"
+        set -- "$changed" "$plain"
+    else
+        set -- "$plain" "$changed"
+    fi
+    printf '%s\n' '- hosts: all' '  gather_facts: false' '  tasks:' "$@" >repeat.yml
+    compare "$want" ansible-playbook -i hosts.ini repeat.yml
+    "$r" convert repeat.yml hosts.ini -o "$first"
+    compare "$want" "$r" run --allow-local-inventory --inventory hosts.ini repeat.yml
+    compare "$want" "$r" run --args-file "$first/hosts.args.yaml" "$first/repeat.rcl"
+done
+
+# An explicit play variable wins even when the expression comes first.
+printf 'zulu ansible_connection=local\n[all:vars]\ngroup_names=unrelated\n' >vars.ini
+cat >later.yml <<'YML'
+- hosts: all
+  gather_facts: false
+  vars:
+    keep: "{{ group_names }}"
+    group_names: [renamed]
+  tasks:
+    - debug: {msg: 'hit-forward-host'}
+      when: "'renamed' in keep"
+YML
+compare hit-forward-host ansible-playbook -i vars.ini later.yml
+"$r" convert later.yml vars.ini -o forward
+compare hit-forward-host "$r" run --allow-local-inventory --inventory vars.ini later.yml
+compare hit-forward-host "$r" run --args-file forward/vars.args.yaml forward/later.rcl
+
 cat >roles/show/tasks/main.yml <<'YML'
 - debug: {msg: 'hit-missed-host'}
   vars: {inventory_hostname: elsewhere}

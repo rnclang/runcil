@@ -943,7 +943,7 @@ pub struct Play<'a> {
     /// A source file stands beside the tasks of a role, so the roles that
     /// call it matter.
     pub(crate) by_caller: bool,
-    /// The names that it reads as facts because nothing defines them here,
+    /// The names that it reads as facts or host fields because nothing defines them here,
     /// also those of the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
@@ -1535,16 +1535,6 @@ impl<'a> Play<'a> {
         self.not_repeated(name)?;
         self.read_early(name);
         let found = self.lookup(name);
-        // A host_vars file can override the host's built-in identity or
-        // group list. The corresponding Host fields keep the original data.
-        if found.is_none()
-            && matches!(name, "inventory_hostname" | "group_names")
-            && self.project.in_inventory(name)
-        {
-            return Err(format!(
-                "the inventory also defines {name}. Give that variable another name"
-            ));
-        }
         if let Some(inputs) = self.project.sops.borrow().as_ref() {
             if inputs.group(name) {
                 return Err(format!(
@@ -1592,6 +1582,13 @@ impl<'a> Play<'a> {
             // Also where an earlier value has the name: the new one wins.
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
+            }
+            // A host_vars file can override the built-in host identity or
+            // group list. First let a later variable of the play resolve.
+            None if crate::expr::host_variable(name) && self.project.in_inventory(name) => {
+                return Err(format!(
+                    "the inventory also defines {name}. Give that variable another name"
+                ));
             }
             None if let Some(reason) = self.foreign(name) => {
                 self.project.wants(&reason);

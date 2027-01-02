@@ -23889,6 +23889,46 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn group_membership_does_not_reuse_the_host_for_an_override() {
+    let task = "- debug: {msg: 'selected'}\n  when: inventory_hostname in groups.all\n";
+    for role in ["show", "outer"] {
+        for i in [0, 1] {
+            let mut steps = [
+                format!("    - include_role: {{name: {role}}}\n"),
+                format!(
+                    "    - include_role: {{name: {role}}}\n      vars: {{inventory_hostname: elsewhere}}\n"
+                ),
+            ];
+            steps.rotate_left(i);
+            let play = format!(
+                "- hosts: web\n  gather_facts: false\n  tasks:\n{}",
+                steps.concat()
+            );
+            let dir = layout(
+                &format!("membership-reuse-{role}-{i}"),
+                &[
+                    ("hosts.ini", "[web]\nzulu\n"),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            assert_ne!(code, 0, "{role}/{i}: {log}");
+            assert!(
+                log.contains("not converted:") && log.contains("inventory_hostname"),
+                "{log}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn group_membership_needs_the_actual_host_and_its_groups() {
     let inv = "[web]\nzulu\nalpha\n";
     for (i, (file, data, name, condition)) in [
