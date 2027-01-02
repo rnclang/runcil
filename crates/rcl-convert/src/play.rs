@@ -217,10 +217,8 @@ pub struct State {
     pub(crate) loses: bool,
     /// The same for handlers that go to the caller of this file.
     pub(crate) passes: bool,
-    /// A step of the file, or of a module that it invokes, has a tag of its
-    /// own, and one has `never`.
-    pub(crate) tagged: bool,
-    pub(crate) never: bool,
+    /// Tags of the steps in the file and in every module it invokes.
+    pub(crate) step_tags: BTreeSet<String>,
     /// The notes for a file in which a task has a tag.
     if_tagged: Vec<Line>,
     /// The parameters of the file, for the callers of a module.
@@ -1980,8 +1978,7 @@ impl<'a> Play<'a> {
             }
             return;
         }
-        self.st.tagged |= !own.is_empty();
-        self.st.never |= own.iter().any(|t| t == "never");
+        self.st.step_tags.extend(own.iter().cloned());
         if matches!(include_of(node), Some("include_tasks" | "include_role"))
             && !own.is_empty()
             && !applies_tags(node)
@@ -4188,7 +4185,7 @@ impl<'a> Play<'a> {
         self.place_handlers(&waiting, &mut steps, &mut handlers);
         self.st.notified = waiting;
         let notes = std::mem::take(&mut self.st.if_tagged);
-        if self.st.tagged || !self.st.tags.is_empty() {
+        if !self.st.step_tags.is_empty() || !self.st.tags.is_empty() {
             for note in notes {
                 // One note is enough for a file.
                 let mut lines = self.st.lines.iter();
@@ -4211,7 +4208,7 @@ impl<'a> Play<'a> {
         for (mut step, ident) in reads.into_iter().flatten() {
             step.alias = Some(ident);
             // Ansible reads the facts in a run of any tags.
-            if (self.st.tagged || !self.st.tags.is_empty())
+            if (!self.st.step_tags.is_empty() || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
             {
                 step.tags = vec!["always".to_owned()];
