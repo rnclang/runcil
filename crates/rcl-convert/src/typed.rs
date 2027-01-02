@@ -299,6 +299,8 @@ pub struct Given {
     fixed_keys: bool,
     /// The fields of the record whose keys are not strings in the YAML file.
     pub others: Vec<String>,
+    /// A Boolean or a number that is true in every run, as its text is.
+    pub holds: bool,
 }
 
 impl Given {
@@ -391,7 +393,21 @@ impl Given {
 
     /// The value of a parameter: a caller can give another one.
     pub fn open(self) -> Given {
-        Given { all: false, ..self }
+        Given {
+            all: false,
+            holds: false,
+            ..self
+        }
+    }
+
+    /// The parameters whose texts are in the value, also inside of it.
+    pub fn params(&self) -> Vec<String> {
+        let mut out = self.string_params.clone();
+        let inner = self.element.as_deref().into_iter();
+        for given in inner.chain(self.fields.iter().map(|(_, given)| given)) {
+            out.extend(given.params());
+        }
+        out
     }
 
     /// Drop a field without claiming that the source had fixed keys or order.
@@ -414,6 +430,7 @@ impl Given {
         let part = part.cloned().unwrap_or_default();
         Given {
             all: part.all && self.all,
+            holds: part.holds && self.all,
             ..part
         }
     }
@@ -422,6 +439,7 @@ impl Given {
     pub fn or(self, other: Given) -> Given {
         let mut out = self;
         out.all &= other.all;
+        out.holds &= other.holds;
         out.literal &= other.literal;
         out.fixed_keys = out.fixed_keys
             && other.fixed_keys
@@ -535,14 +553,23 @@ pub struct Typed {
 impl Typed {
     /// An expression of a type and a precedence.
     pub fn new(code: impl Into<String>, ty: Ty, level: u8) -> Typed {
+        let code = code.into();
+        let holds = match ty {
+            Ty::Bool => code == "true",
+            Ty::Int | Ty::Float => code.parse::<f64>().is_ok_and(|n| n != 0.0),
+            _ => false,
+        };
         Typed {
-            code: code.into(),
+            code,
             level,
             ty,
             absent: Absent::Never,
             parts: None,
             known: None,
-            given: Given::default(),
+            given: Given {
+                holds,
+                ..Given::default()
+            },
             not: None,
             yes: Vec::new(),
             no: Vec::new(),

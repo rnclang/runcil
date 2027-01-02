@@ -193,6 +193,8 @@ impl Play<'_> {
                 if list.ty.same(&other.ty).is_none() {
                     return Err(format!("the lists of {filter} have different types"));
                 }
+                self.reads_text(&list.given, true)?;
+                self.reads_text(&other.given, true)?;
                 self.note(line, format!(
                     "{filter} keeps the order of the elements, and Ansible gives them in any order"
                 ));

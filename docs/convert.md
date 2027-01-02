@@ -60,6 +60,12 @@ lookups and imports still need paths the converter can resolve at conversion.
   above its own directory, which only a project may do: the result has a
   `runcil.yaml` then, with nothing but the version of the language.
 
+When the output includes `runcil.yaml`, the loader checks who can write
+the manifest and its directory. In such a project `convert` creates
+files with at most `0644` and directories with at most `0755`. The file
+creation mask can remove more bits. Existing directories keep their
+permissions. Use a new directory if the loader refuses a shared one.
+
 The command prints one line on standard error for each place that it did
 not convert, and notes about choices that you should check:
 
@@ -1145,6 +1151,25 @@ where the first one would read something else there than Ansible does:
 A role or a file gets at most 64 modules. A call that needs one more is
 reported.
 
+**A text default and a value of another type.** The default of a role gives its
+parameter the type. With `domain: ""` in the role, a caller that writes
+`domain: false` gives it the text `False`. That is enough to print it. In a
+condition it is not: `false` and `0` are not true in Ansible, and their texts
+are. So the converter reports such a call if the role tests the value, as in
+`if domain`, `default('none', true)` or `domain is false`, or compares it with a
+text that can also be a number or a Boolean, as in `port == '80'`. Give a text,
+such as `domain: ""`, or write a default of the same type in the role. A value
+that is true in both, such as `port: 8080` under `if port`, needs no change. It
+can also come from the default of an outer role, if no call gives that role 0.
+
+An inventory has to give a text too. A run over hosts accepts no number or
+Boolean for a text, so the converter reports it. It looks at the value that each
+host of the play has in the end, from its groups and files. For a single host
+with `ansible_connection: local` a number can stand for a text that no condition
+tests. If the default is a text, a number or a Boolean, an empty value, a list
+and a value of another type are reported as well. The run would stop, or print
+another number.
+
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
 
@@ -1738,20 +1763,22 @@ left out shows a message in place of its work.
 | Fact | Runcil |
 |---|---|
 | `ansible_distribution`, compared with a name | `system.os.id`: `RedHat` is `rhel`, `Ubuntu` is `ubuntu` |
-| `ansible_os_family`, compared with a name, also after `\| lower` | `system.os.family`. With `\| lower` it also has a value in other places, where Arch Linux gets the name `archlinux` that it has in Ansible. Without it, another place is reported, because the names differ |
+| `ansible_os_family`, compared with a name, also after `\| lower` | `system.os.family`. With `\| lower`, Arch Linux gets the spelling `archlinux` used by Ansible |
+| `ansible_distribution` and `ansible_os_family` in task text | A lookup by `system.os.id` or `system.os.family` gives the name that Ansible writes. The gathered dictionary uses `ansible_facts.distribution` and `ansible_facts.os_family` |
 | `ansible_distribution_major_version` | `system.os.major ?? 0`, a number. Ansible has a text, and there `'10' >= '8'` is false. So a comparison with `<`, `<=`, `>` or `>=` and a text gets a note; one after `\| int` compares numbers in Ansible too |
 | `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9`. With `\| int` it is the major version, as Python reads `24.04` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `run.dryRun`. Use `--dry-run` for the counterpart of an Ansible run with `--check`. The play and its roles see the same mode. A guard can skip a probe of a service that is yet to start. A true guard still cannot make a dry run perform a write |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
+| `ansible_kernel`, `ansible_facts.kernel`, `ansible_facts['kernel']` | `system.kernelRelease`, including the suffix of the running kernel |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text, as the call has it: `web/a` for `roles: [web/a]`. A variable with this name does not change it, as in Ansible. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
-| `inventory_hostname in groups['web']` | `"web" in host.groups` |
+| `inventory_hostname in groups['web']` | `"web" in host.groups`. Convert the playbook and its inventory together to check that the group exists |
 
 When a distribution, family or major version is compared with a list of
 literals, `in` and `not in` accept `| list` and `| list()` on that list.
@@ -1764,6 +1791,20 @@ The gathered dictionary takes precedence over a role default named
 is reported. Give the default its own name. An explicit dictionary in
 the variables of a play, role or task can supply `pkg_mgr`, even when
 the name that reads it comes first in the same mapping.
+
+When a task writes `{{ ansible_distribution }} / {{ ansible_os_family }}`,
+it needs the names that Ansible would write. For example, on a host with
+ID `rhel` and family `redhat` both names are `RedHat`. On `opensuse-leap`
+the names are `openSUSE Leap` and `Suse`. A filter such as `lower` on the
+distribution applies to the name, so `rhel` gives `redhat`.
+
+The converter uses a table of known names and reports its use. A role
+gets the IDs from the play. On an unknown ID the first task to read
+the name stops before the operation (`RCL4004`). A skipped task needs no
+name. Write the expression in the task. An alias in play or role variables,
+a role argument or a separate template file can require the name earlier
+or in another scope. The converter reports these cases. As for the package
+manager, a play without gathered facts needs an explicit value.
 
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation
@@ -1778,6 +1819,21 @@ For example, the Red Hat check follows the target of `dnf` to distinguish
 a query for the owner of the executable can create a database, even during
 preview. The observation stops in this case. It also stops on an unsupported
 system. This translation does not select a manager for native package steps.
+
+The kernel name and release come from the same observation on the target.
+For example, `/lib/modules/{{ ansible_kernel }}` uses a release such as
+`6.12.17-cloud-amd64` even on version `12` of the distribution. A role gets
+the release from its caller. An explicit variable can supply a value when
+gathering is off. Replacing `ansible_kernel` leaves the dictionary alone,
+and replacing the dictionary leaves `ansible_kernel` alone. A play variable
+such as `version: "{{ ansible_facts.kernel }}"` reads the value in scope
+where each task uses it. The play can declare the dictionary after
+`version`. A task's `vars` affect only that task. A value from `set_fact`
+also applies to later tasks. The same rules apply to the package manager.
+If a value from `include_vars` reads a fact that a task overrides, the
+converter reports the conflict instead of freezing the earlier value.
+A cached fact, a later `setup` task or a custom `gather_subset` needs
+review.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 
@@ -1917,8 +1973,33 @@ A run of the playbook itself takes the inventory as it is:
 |---|---|
 | A host, a range such as `web[01:10]` | An entry of `hosts` for each host |
 | `ansible_host`, `ansible_port`, `ansible_user` or `ansible_ssh_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
-| Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
+| Groups and `children` | `groups` of the host includes its own groups and their parents. Converting an inventory alone includes `all` if it has variables |
 | Variables of a group or a host | `vars` of the group or the host |
+
+**Group membership.** Run the original playbook with its Ansible inventory
+or convert one playbook and one inventory together. Every explicit host
+belongs to `all`. A host without another group belongs to `ungrouped`.
+`group_names` excludes `all`. An implicit `localhost` in a multi-play
+run belongs to neither group and still inherits the variables of `all`.
+
+Both `inventory_hostname in groups['web']` and its negation need an
+existing group, which can be empty. A missing group stops conversion.
+The test needs the current host name. Rename a variable that overrides
+`inventory_hostname` or a loop variable that hides `groups`. A task
+or play that supplies its own `group_names` tests that list instead.
+Avoid using `inventory_hostname`, `inventory_hostname_short` or
+`group_names` for an inventory variable or a role default. The converter
+reports conflicting reads. A role called with and without overrides
+reads the values for each call. A variable of the play can refer to an
+override declared later in the same mapping.
+Use brackets for names such as `items` because `groups.items` names a
+dictionary method. A local run of the playbook on implicit `localhost`
+without an inventory knows only `all` and `ungrouped`. A playbook
+converted alone cannot check group names.
+In a template, group tests use separate parameters. A variable named
+`in_web` keeps its value alongside `inventory_hostname in groups.web`.
+Keep the paired output together and convert again after changing the
+inventory. These rules do not change native inventory defaults.
 
 **Host names.** In a YAML inventory, quote host and group names that YAML
 would read as other types. Write `"no"`, `"123"` or `"2026-03-01"`. An

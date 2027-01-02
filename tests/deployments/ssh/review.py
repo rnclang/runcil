@@ -190,6 +190,9 @@ def read(side, log):
 def observation(logs):
     project = check.manifest()["p0070"]
     record = {k: project[k] for k in ("id", "revision", "blob")}
+    # This capture still observes the current controller with synthetic
+    # account data. It cannot certify the author's 2.11.12 environment.
+    record["controller"] = {"core": "2.22.1", "pin": None}
     record.update(status="measured", hosts=[HOST], unresolved=[], omitted=[])
     for side in check.SIDES:
         record[side] = {HOST: read(side, logs[side])}

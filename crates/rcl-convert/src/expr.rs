@@ -10,7 +10,7 @@ use crate::args::Arg;
 use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::modules::{ONLY_ASCII, WRITES_NOTHING};
-use crate::play::{Found, Play, Reason};
+use crate::play::{FactSource, Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
 use crate::template::string_code;
@@ -223,12 +223,21 @@ pub(crate) fn foreign_name(name: &str) -> bool {
     names.any(|n| n.to_ascii_lowercase() == name)
 }
 
+/// These names normally read the host. A caller can supply a value instead.
+pub(crate) fn host_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "inventory_hostname" | "inventory_hostname_short" | "group_names"
+    )
+}
+
 /// Whether the name of a variable is that of a fact that expressions read.
 pub(crate) fn is_fact(name: &str) -> bool {
     matches!(
         name.strip_prefix("ansible_"),
         Some(
             "pkg_mgr"
+                | "kernel"
                 | "distribution"
                 | "os_family"
                 | "distribution_major_version"
@@ -602,6 +611,14 @@ impl Play<'_> {
         Ok((self.truth_of_value(&value)?, value))
     }
 
+    /// The variables that the parameters `idents` of this file stand for.
+    pub(crate) fn names_of<'s>(&self, idents: impl Iterator<Item = &'s str>) -> Vec<String> {
+        idents
+            .filter_map(|ident| self.st.takes.iter().find(|take| take.ident == ident))
+            .map(|take| take.name.clone())
+            .collect()
+    }
+
     /// Whether Jinja2 counts a value as true. A literal says it itself.
     fn truth_of_value(&mut self, t: &Typed) -> Result<Typed, Reason> {
         match &t.known {
@@ -697,6 +714,9 @@ impl Play<'_> {
                 level::TEST,
             )
         };
+        if ty == Ty::Str {
+            self.reads_text(&t.given, false)?;
+        }
         let out = match ty {
             Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
             Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
@@ -748,8 +768,19 @@ impl Play<'_> {
             return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }
         let found = self.var(name)?;
+        if found.is_none()
+            && matches!(name, "ansible_distribution" | "ansible_os_family")
+            && self.project.in_inventory(name)
+        {
+            return Err(format!(
+                "the inventory also defines {name}. Use an explicit variable for the intended name"
+            ));
+        }
         if found.is_none() && name == "ansible_pkg_mgr" && self.project.in_inventory(name) {
             return Err("the inventory also defines ansible_pkg_mgr. Use an explicit variable for the intended package manager".into());
+        }
+        if found.is_none() && name == "ansible_kernel" && self.project.in_inventory(name) {
+            return Err("the inventory also defines ansible_kernel. Use an explicit variable for the intended kernel release".into());
         }
         if found.is_none()
             && let Some(b) = self.hinted(name, line)
@@ -801,6 +832,9 @@ impl Play<'_> {
             // Another caller of the module can have a variable with the name.
             self.observed.insert(name.to_owned());
             return self.fact(fact, line);
+        }
+        if host_variable(name) {
+            self.observed.insert(name.to_owned());
         }
         match name {
             "inventory_hostname" => Ok(Typed::word(
@@ -974,10 +1008,37 @@ impl Play<'_> {
         ident
     }
 
+    /// Read the release from the same observation as the kernel name.
+    pub(crate) fn kernel_release(&mut self) -> Result<Typed, Reason> {
+        let value = match self.st.gathering {
+            FactSource::Observe if self.st.gather_subset => {
+                return Err("gather_subset can omit kernel. Use an explicit variable for the kernel release".into());
+            }
+            FactSource::Observe => format!("{}.kernelRelease", self.facts()),
+            FactSource::FromCaller => {
+                if let Some(name) = &self.st.kernel_release {
+                    name.clone()
+                } else {
+                    let name = self.free_ident("kernelRelease");
+                    self.observed_parameter(
+                        "kernel", &name, "The release of the kernel at the start of the play.", Give::KernelRelease,
+                    );
+                    self.st.kernel_release = Some(name.clone());
+                    name
+                }
+            }
+            FactSource::Unavailable => return Err(
+                "kernel needs gather_facts at the start of the play. A cached or later observation is not converted".into(),
+            ),
+        };
+        Ok(Typed::word(value, Ty::Str, level::ATOM))
+    }
+
     /// A fact, without `ansible_` before its name.
     fn fact(&mut self, name: &str, line: usize) -> Result<Typed, Reason> {
         match name {
             "pkg_mgr" => return self.package_manager(line),
+            "kernel" => return self.kernel_release(),
             "host" => {
                 let host = self.host(0);
                 let code = format!("{host}.address ?? {host}.name");
@@ -1607,9 +1668,24 @@ impl Play<'_> {
         }
         if let Expr::Name(n) = base {
             match n.as_str() {
-                "ansible_facts" if matches!(name, "pkg_mgr" | "ansible_pkg_mgr") => {
+                "ansible_facts"
+                    if matches!(
+                        name,
+                        "pkg_mgr"
+                            | "ansible_pkg_mgr"
+                            | "kernel"
+                            | "ansible_kernel"
+                            | "distribution"
+                            | "ansible_distribution"
+                            | "os_family"
+                            | "ansible_os_family"
+                    ) =>
+                {
+                    let field = name.strip_prefix("ansible_").unwrap_or(name);
                     if self.project.in_inventory(n) {
-                        return Err("the inventory defines ansible_facts. Use an explicit variable for the intended package manager".into());
+                        return Err(format!(
+                            "the inventory defines ansible_facts. Use an explicit variable for the intended value of {field}"
+                        ));
                     }
                     // A play or task variable can replace the whole dictionary.
                     // In the gathered dictionary only the unprefixed key exists.
@@ -1617,12 +1693,11 @@ impl Play<'_> {
                         return Err(crate::play::WAIT.into());
                     }
                     if self.lookup(n).is_none() && self.hint(n).is_none() {
-                        if name != "pkg_mgr" {
-                            return Err(
-                                "the gathered dictionary has pkg_mgr, not ansible_pkg_mgr".into()
-                            );
+                        if field != name {
+                            return Err(format!("the gathered dictionary has {field}, not {name}"));
                         }
-                        return self.package_manager(line);
+                        self.observed.insert(n.to_owned());
+                        return self.fact(field, line);
                     }
                 }
                 "ansible_facts" => {
@@ -2089,7 +2164,10 @@ impl Play<'_> {
                     let t = self.expr(e, Some(&Ty::Str), line)?;
                     parts.extend(t.into_parts()?);
                 }
-                return Ok(Typed::joined(parts));
+                let mut text = Typed::joined(parts);
+                // It is a text, whatever type the caller gives to a part.
+                text.given.string_params.clear();
+                return Ok(text);
             }
             Op::FloorDiv | Op::Mod | Op::Pow => {
                 return Err(unknown(format!("the operator {}", op.text())));
@@ -2123,6 +2201,9 @@ impl Play<'_> {
             |a: String, b: String, ty: Ty| Ok(Typed::new(format!("{a} {sign} {b}"), ty, level));
         match (&a.ty, &b.ty) {
             (Ty::Str, Ty::Str) if op == Op::Add => {
+                // Two numbers give a sum.
+                self.reads_text(&a.given, true)?;
+                self.reads_text(&b.given, true)?;
                 let mut parts = a.into_parts()?;
                 parts.extend(b.into_parts()?);
                 Ok(Typed::joined(parts))
@@ -2216,6 +2297,11 @@ impl Play<'_> {
         let (ha, hb) = (hint(a), hint(b));
         let mut left = self.expr(a, hb.as_ref(), line)?;
         let mut right = self.expr(b, ha.as_ref(), line)?;
+        for (value, other) in [(&left, &right), (&right, &left)] {
+            if other.known.as_deref().is_none_or(reads_as_value) {
+                self.reads_text(&value.given, true)?;
+            }
+        }
         if equality {
             family_names(&mut left, std::slice::from_mut(&mut right));
             family_names(&mut right, std::slice::from_mut(&mut left));
@@ -2389,6 +2475,40 @@ impl Play<'_> {
         }
     }
 
+    /// Only a built-in value can be replaced by a field of the current
+    /// host. A role can receive the same name from its caller.
+    fn host_field(&mut self, name: &str) -> Result<bool, Reason> {
+        if self.var(name)?.is_some() || self.hint(name).is_some() || self.project.is_vaulted(name) {
+            return Ok(false);
+        }
+        self.observed.insert(name.to_owned());
+        Ok(true)
+    }
+
+    /// Templates cannot read the host parameter of their scenario.
+    /// Keep a test distinct from any input named like its parameter.
+    fn in_host_group(
+        &mut self,
+        group: &str,
+        a: &Expr,
+        b: &Expr,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let group = source::string(group);
+        let host = self.host(line);
+        let test = Typed::test(
+            format!("{group} in {host}.groups"),
+            level::TEST,
+            format!("{group} not in {host}.groups"),
+            level::TEST,
+        );
+        if self.st.render.is_some() {
+            let expr = Expr::Op(Op::In, Box::new(a.clone()), Box::new(b.clone()));
+            return self.pass(&expr, test);
+        }
+        Ok(test)
+    }
+
     fn contains(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
         if let Some(range) = self.integers(b)? {
             return range.contains(self.expr(a, Some(&Ty::Int), line)?.present()?);
@@ -2403,25 +2523,36 @@ impl Play<'_> {
             && n == "inventory_hostname"
             && matches!(groups.as_ref(), Expr::Name(g) if g == "groups")
         {
-            let code = format!("{} in {}.groups", source::string(group), self.host(line));
-            let not = code.replacen(" in ", " not in ", 1);
-            let test = Typed::test(code, level::TEST, not, level::TEST);
-            if self.st.render.is_some() {
-                return self.pass(&Expr::Name(format!("in_{group}")), test);
+            for name in ["inventory_hostname", "groups"] {
+                if self.local_binding(name).is_some() {
+                    return Err(format!("a loop variable hides {name} in the group test"));
+                }
             }
-            return Ok(test);
+            if !self.host_field(n)? {
+                return Err("the group test needs the current host name, but a variable overrides inventory_hostname".into());
+            }
+            if self.project.host().is_some() && !matches!(group.as_str(), "all" | "ungrouped") {
+                return Err(format!(
+                    "a local run without an inventory has no group {group}"
+                ));
+            }
+            if let Some(known) = self.project.inventory_groups.get()
+                && !known.contains(group)
+            {
+                return Err(format!("the paired inventory has no group {group}"));
+            }
+            return self.in_host_group(group, a, b, line);
         }
         // Only the test for a group needs no list without `all`.
         if let (Expr::Str(group), Expr::Name(n)) = (a, b)
             && n == "group_names"
             && self.project.has_all_group()
+            && self.host_field(n)?
         {
             if group == "all" {
                 return Ok(Typed::bool(false));
             }
-            let code = format!("{} in {}.groups", source::string(group), self.host(line));
-            let not = code.replacen(" in ", " not in ", 1);
-            return Ok(Typed::test(code, level::TEST, not, level::TEST));
+            return self.in_host_group(group, a, b, line);
         }
         let member = |x: String, list: String| {
             Typed::test(
@@ -2467,11 +2598,18 @@ impl Play<'_> {
             return Ok(member(subject, format!("[{}]", codes.join(", "))));
         }
         let left = left.present()?;
+        let plain = |e: &Expr| matches!(e, Expr::Str(text) if !reads_as_value(text));
+        if items.is_none_or(|items| !items.iter().all(plain)) {
+            self.reads_text(&left.given, true)?;
+        }
         let place = match &left.ty {
             Ty::Str => None,
             t => Some(Ty::List(Box::new(t.clone()))),
         };
         let right = self.expr(b, place.as_ref(), line)?.present()?;
+        if matches!(right.ty, Ty::List(_)) && !plain(a) {
+            self.reads_text(&right.given, true)?;
+        }
         match (&left.ty, &right.ty) {
             (Ty::Str, Ty::Str) => {
                 let code = format!("contains({}, {})", right.code, left.code);
@@ -2594,7 +2732,10 @@ impl Play<'_> {
         match t.ty {
             Ty::Bool if want => Ok(t),
             Ty::Bool => Ok(t.negated()),
-            Ty::Str | Ty::Int | Ty::Float => Ok(Typed::bool(false)),
+            Ty::Str | Ty::Int | Ty::Float => {
+                self.reads_text(&t.given, true)?;
+                Ok(Typed::bool(false))
+            }
             _ => Err(unknown(format!("the test {name} of this value"))),
         }
     }
@@ -2883,6 +3024,9 @@ impl Play<'_> {
                 "the test {name} of {}, which has another type here, is not converted",
                 t.code
             ));
+        }
+        if t.ty == Ty::Str {
+            self.reads_text(&t.given, true)?;
         }
         // A caller can supply another type before its arguments are adapted.
         // Keep the requirement even if this assertion was the only task.
@@ -3224,10 +3368,12 @@ impl Play<'_> {
         match (name, count) {
             ("type_debug", 0) => self.type_debug(e, line),
             ("lower" | "upper" | "trim", 0) => {
+                let local = self.st.facts.is_some();
                 let t = self.expr(e, text, line)?;
                 if t.ty == Ty::Family && name == "lower" {
                     return Ok(lowered(&t.code));
                 }
+                let t = self.system_value(t, line, local)?;
                 let t = self.string_of(t)?;
                 let code = format!("{name}({})", t.code);
                 if name != "trim" {
@@ -3293,6 +3439,10 @@ impl Play<'_> {
             }
             ("length" | "count", 0) => {
                 let t = self.expr(e, list, line)?.present()?;
+                if t.ty == Ty::Str {
+                    // A Boolean and a number have no length.
+                    self.reads_text(&t.given, true)?;
+                }
                 match t.ty {
                     Ty::Str | Ty::List(_) | Ty::Map(_) => call(format!("len({})", t.code), Ty::Int),
                     Ty::Empty => call("0".into(), Ty::Int),
@@ -3464,6 +3614,7 @@ impl Play<'_> {
             }
             ("unique" | "sort", 0) => {
                 let t = self.expr(e, list, line)?.present()?;
+                self.reads_text(&t.given, true)?;
                 match &t.ty {
                     Ty::List(e) if matches!(**e, Ty::Str | Ty::Int) => {
                         if **e == Ty::Str {
@@ -3739,10 +3890,10 @@ impl Play<'_> {
     /// The value of `{{ e }}` in a text. An `if` without `else` writes nothing
     /// where its condition is false.
     pub(crate) fn inserted(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
-        match open(e) {
-            true => self.expr(&closed(e, true), Some(&Ty::Str), line),
-            false => self.expr(e, Some(&Ty::Str), line),
-        }
+        self.system_text(line, |p| match open(e) {
+            true => p.expr(&closed(e, true), Some(&Ty::Str), line),
+            false => p.expr(e, Some(&Ty::Str), line),
+        })
     }
 
     /// With body_format json, uri sends a string as it is and encodes data once.

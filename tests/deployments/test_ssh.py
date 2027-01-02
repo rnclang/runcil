@@ -113,6 +113,7 @@ class SshDeployment(unittest.TestCase):
     def test_all_items(self):
         item = review.observation(self.logs)
         self.assertEqual(item["id"], "p0070")
+        self.assertEqual(item["controller"], {"core": "2.22.1", "pin": None})
         phases = item["ansible"]["test_server"]
         self.assertEqual(phases["preview"][2], phases["apply"][2])
         self.assertNotEqual(phases["apply"][2], check.EMPTY)

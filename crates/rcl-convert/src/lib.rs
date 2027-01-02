@@ -49,6 +49,7 @@ mod sops;
 mod source;
 mod sources;
 mod subelements;
+mod system_text;
 mod system_vars;
 mod template;
 mod throttle;

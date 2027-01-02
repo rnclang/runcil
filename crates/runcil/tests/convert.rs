@@ -6309,6 +6309,20 @@ e: from-r
         lacks: &[],
     },
     Row {
+        name: "an included value cannot freeze a fact that a task overrides",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  tasks:\n    - include_vars: site.yml\n    - debug: {msg: \"{{ version }}\"}\n      vars:\n        ansible_facts: {kernel: literal}\n",
+            ),
+            ("vars/site.yml", "version: \"{{ ansible_facts.kernel }}\"\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of version from include_vars reads a variable that a task sets again"],
+        lacks: &[],
+    },
+    Row {
         name: "a value of include_vars that reads a variable of its task",
         files: &[
             (
@@ -16965,10 +16979,6 @@ const REPORTED: &[(&str, &str)] = &[
         "{% for %} in a string is not converted",
     ),
     (
-        "ansible_distribution",
-        "Ansible writes the name of a system differently",
-    ),
-    (
         "ansible_memtotal_mb",
         "the fact ansible_memtotal_mb is not converted",
     ),
@@ -16990,6 +17000,303 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
     let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap_or_default();
     (dir, status, scenario, report)
+}
+
+/// A role with a text as its default that reads `a` in the expression `read`.
+fn text_default(name: &str, play: &str, read: &str, more: &[(&str, &str)]) -> PathBuf {
+    let task =
+        format!("- copy:\n    content: \"<{read}>\"\n    dest: /tmp/typed\n    mode: '0600'\n");
+    let mut files = vec![
+        ("site.yml", play),
+        ("roles/r/defaults/main.yml", "a: ''\n"),
+        ("roles/r/tasks/main.yml", task.as_str()),
+        (
+            "roles/outer/tasks/main.yml",
+            "- include_role: {name: r}\n  vars: {a: '{{ z }}'}\n",
+        ),
+        ("roles/outer/defaults/main.yml", "z: ''\n"),
+    ];
+    files.extend_from_slice(more);
+    layout(&format!("text-default-{name}"), &files)
+}
+
+#[test]
+fn a_condition_on_a_text_default_needs_a_text_from_the_caller() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let fallback = "{{ a | default('none', true) }}";
+    let five = "{{ 'on' if a == '5' else 'off' }}";
+    let member = "{{ 'on' if a in ['0', 'web'] else 'off' }}";
+    for (i, (read, value, accepted)) in [
+        // The text of false is true, and false is not.
+        (truth, "false", false),
+        (truth, "0", false),
+        (truth, "0.0", false),
+        (fallback, "false", false),
+        ("{{ a | ternary('on', 'off') }}", "false", false),
+        ("{{ a | default('x') | default('none', true) }}", "0", false),
+        // A text is never the same as a Boolean, and a number has no length.
+        ("{{ 'on' if a is false else 'off' }}", "false", false),
+        ("{{ 'on' if a is sameas true else 'off' }}", "true", false),
+        ("{{ 'on' if a | length > 0 else 'off' }}", "5", false),
+        ("{{ 'on' if '80' in [a, '443'] else 'off' }}", "80", false),
+        ("{{ ['80'] | difference([a]) | join(',') }}", "80", false),
+        ("{{ ['5', a] | unique | length }}", "5", false),
+        (
+            "{{ 'on' if (a | default('x')) is string else 'off' }}",
+            "5",
+            false,
+        ),
+        (
+            "{{ 'on' if (a | default('x')) is iterable else 'off' }}",
+            "true",
+            false,
+        ),
+        // Both are true.
+        (truth, "true", true),
+        (truth, "5", true),
+        (fallback, "5", true),
+        (truth, "'False'", true),
+        // Python counts 5 and "5" as different.
+        (five, "5", false),
+        (member, "0", false),
+        (five, "'5'", true),
+        ("{{ 'on' if a == 'web' else 'off' }}", "false", true),
+        ("{{ 'on' if a != '' else 'off' }}", "false", true),
+        // The result of each of these is a text in Ansible too.
+        ("{{ a }}", "false", true),
+        ("{{ (a ~ '') | default('none', true) }}", "false", true),
+        ("{{ a | lower | default('none', true) }}", "false", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let calls = [
+            format!("  roles: [{{role: r, a: {value}}}]\n"),
+            format!("  tasks:\n    - include_role: {{name: r}}\n      vars: {{a: {value}}}\n"),
+            format!("  tasks:\n    - include_role: {{name: outer}}\n      vars: {{z: {value}}}\n"),
+            format!("  vars: {{a: {value}}}\n  roles: [r]\n"),
+        ];
+        for (j, call) in calls.iter().enumerate() {
+            let play = format!("- hosts: all\n  gather_facts: false\n{call}");
+            let dir = text_default(&format!("{i}-{j}"), &play, read, &[]);
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_eq!(code, i32::from(!accepted), "{read} {call}{log}");
+            assert_eq!(
+                log.contains("depends on the type of the value"),
+                !accepted,
+                "{read} {call}{log}"
+            );
+            if accepted {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{read} {call}{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[test]
+fn a_role_without_a_default_gets_a_module_for_each_type() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: r}\n      vars: {a: web}\n    - include_role: {name: r}\n      vars: {a: false}\n";
+    let dir = text_default("variants", play, "{{ 'on' if a else 'off' }}", &[]);
+    fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let source = |name: &str| fs::read_to_string(dir.join("out/roles/r").join(name)).unwrap();
+    assert!(source("r.rcl").contains("param a: string"));
+    assert!(source("r_2.rcl").contains("param a: bool"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_number_that_is_true_in_each_call_can_go_to_a_text() {
+    let read = "{{ 'on' if a else 'off' }}";
+    for (i, (call, port, accepted)) in [
+        // The outer role has a number as its default.
+        ("  roles: [outer]\n", "8080", true),
+        ("  roles: [{role: outer, z: 443}]\n", "8080", true),
+        ("  roles: [{role: outer, z: 0}]\n", "8080", false),
+        ("  roles: [outer]\n", "0", false),
+        (
+            "  vars: {app: {port: 8080}}\n  roles: [{role: r, a: '{{ app.port }}'}]\n",
+            "1",
+            true,
+        ),
+        (
+            "  tasks:\n    - include_role: {name: r}\n      vars: {a: '{{ item }}'}\n      loop: [80, 443]\n",
+            "1",
+            true,
+        ),
+        (
+            "  tasks:\n    - include_role: {name: r}\n      vars: {a: '{{ item }}'}\n      loop: [80, 0]\n",
+            "1",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!("- hosts: all\n  gather_facts: false\n{call}");
+        let dir = text_default(&format!("number-{i}"), &play, read, &[]);
+        fs::write(
+            dir.join("roles/outer/defaults/main.yml"),
+            format!("z: {port}\n"),
+        )
+        .unwrap();
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(!accepted), "{port} {call}{log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn calls_with_other_numbers_share_the_module_of_a_role() {
+    let calls: String = (1..=70)
+        .map(|n| format!("    - {{role: r, a: {n}}}\n"))
+        .collect();
+    let play = format!("- hosts: all\n  gather_facts: false\n  roles:\n{calls}");
+    let dir = text_default("shared", &play, "{{ 'on' if a else 'off' }}", &[]);
+    for default in [true, false] {
+        if !default {
+            fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+        }
+        let out = format!("out-{default}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(code, 0, "{log}");
+        assert!(dir.join(&out).join("roles/r/r.rcl").exists());
+        assert!(
+            !dir.join(&out).join("roles/r/r_2.rcl").exists(),
+            "{default}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_call_that_gives_an_inner_role_its_own_value_does_not_bind_the_name() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: outer}\n      vars: {a: false}\n";
+    let dir = text_default("inner", play, "{{ 'on' if a else 'off' }}", &[]);
+    fs::write(
+        dir.join("roles/outer/tasks/main.yml"),
+        "- debug: {msg: '{{ a }}'}\n- include_role: {name: r}\n  vars: {a: x}\n",
+    )
+    .unwrap();
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_text_default_needs_a_text_from_the_inventory() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let plain = "the inventory gives a a Boolean or a number";
+    let other = "a value of another type than the default";
+    let remote = "[web]\nweb1\nweb2\n[db]\ndb1\n";
+    let local = "[web]\nweb1 ansible_connection=local\n";
+    for (i, (hosts, file, value, read, default, message)) in [
+        // A run over an inventory takes no number for a text.
+        (remote, "group_vars/web.yml", "8080", "{{ a }}", "''", plain),
+        (remote, "group_vars/web.yml", "true", "{{ a }}", "''", plain),
+        (remote, "host_vars/web2.yml", "false", truth, "''", plain),
+        (remote, "group_vars/web.yml", "'False'", truth, "''", ""),
+        // A file of arguments takes one, and a condition can still differ.
+        (local, "group_vars/web.yml", "8080", truth, "''", ""),
+        (local, "group_vars/web.yml", "0", truth, "''", plain),
+        (local, "group_vars/web.yml", "false", "{{ a }}", "''", plain),
+        // The play runs on other hosts.
+        (remote, "group_vars/db.yml", "false", truth, "''", ""),
+        (remote, "group_vars/db.yml", "x", "{{ a }}", "5", ""),
+        // A run would stop on each of these.
+        (remote, "group_vars/all.yml", "x", "{{ a }}", "5", other),
+        (
+            remote,
+            "host_vars/web2.yml",
+            "'yes'",
+            "{{ a }}",
+            "false",
+            other,
+        ),
+        (remote, "group_vars/web.yml", "", truth, "''", other),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let vars = format!("a: {value}\n");
+        let play = "- hosts: web\n  gather_facts: false\n  roles: [r]\n";
+        let more = [("hosts.ini", hosts), (file, vars.as_str())];
+        let dir = text_default(&format!("inventory-{i}"), play, read, &more);
+        fs::write(
+            dir.join("roles/r/defaults/main.yml"),
+            format!("a: {default}\n"),
+        )
+        .unwrap();
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        let refused = !message.is_empty();
+        assert_eq!(status, i32::from(refused), "{file} {value} {read} {log}");
+        assert!(log.contains(message), "{file} {value} {read} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    for (i, (target, refused)) in [
+        ("web", false),
+        ("web2", false),
+        ("all:!db", false),
+        ("web:!db", false),
+        ("[web, '!db']", false),
+        ("all:&web", false),
+        ("db", true),
+        ("db1", true),
+        ("all", true),
+        ("web, db", true),
+        ("all:!web", true),
+        // With a comma in it, a colon does not separate names.
+        ("db, web:&web", true),
+        ("db,all:!db", true),
+        ("web,, web2", false),
+        // The hosts of a pattern or a template are not known here.
+        ("w*", true),
+        ("[web, '{{ more }}']", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {}\n  gather_facts: false\n  roles: [r]\n",
+            if target.starts_with('[') {
+                target.to_owned()
+            } else {
+                format!("\"{target}\"")
+            }
+        );
+        let more = [("hosts.ini", remote), ("group_vars/db.yml", "a: false\n")];
+        let dir = text_default(&format!("inventory-hosts-{i}"), &play, truth, &more);
+        let (_, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_eq!(log.contains(plain), refused, "{target} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    // An outer role has a number as its default and gives it to the text.
+    let more = [
+        ("hosts.ini", remote),
+        ("group_vars/web.yml", "z: 0\n"),
+        ("roles/outer/defaults/main.yml", "z: 8080\n"),
+    ];
+    let play = "- hosts: web\n  gather_facts: false\n  roles: [outer]\n";
+    let dir = text_default("inventory-zero", play, truth, &more);
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 1, "{log}");
+    assert!(log.contains("the inventory gives z 0 or false"), "{log}");
+    let _ = fs::remove_dir_all(dir);
+    // A group can have a value that each host of the play replaces.
+    let more = [
+        ("hosts.ini", remote),
+        ("group_vars/all.yml", "a: false\n"),
+        ("group_vars/web.yml", "a: x\n"),
+    ];
+    let play = "- hosts: web\n  gather_facts: false\n  roles: [r]\n";
+    let dir = text_default("inventory-replaced", play, truth, &more);
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 0, "{log}");
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -18543,6 +18850,355 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
         assert!(scenario.contains("fail "), "{text}\n{scenario}");
         assert!(report.contains("not converted:"), "{text}\n{report}");
     }
+}
+
+#[test]
+fn system_text_respects_the_source_of_the_name() {
+    for (i, (settings, expr, outcome)) in [
+        ("", "ansible_distribution", "distributionName"),
+        ("", "ansible_facts.distribution | lower", "distributionName"),
+        ("", "ansible_facts['os_family']", "familyName"),
+        ("", "ansible_os_family", "familyName"),
+        (
+            "  gather_facts: no\n",
+            "ansible_distribution",
+            "gather_facts",
+        ),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts.os_family",
+            "gather_facts",
+        ),
+        (
+            "  gather_subset: ['!all', '!min']\n",
+            "ansible_distribution | lower",
+            "gather_subset",
+        ),
+        (
+            "",
+            "ansible_facts.ansible_os_family",
+            "the gathered dictionary",
+        ),
+        (
+            "  vars: {ansible_distribution: Custom}\n",
+            "ansible_distribution",
+            "Custom",
+        ),
+        (
+            "  vars: {ansible_facts: {distribution: Custom}}\n",
+            "ansible_facts.distribution",
+            "Custom",
+        ),
+        (
+            "  vars: {ansible_facts: {os_family: Custom}}\n",
+            "ansible_facts['os_family']",
+            "Custom",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = format!(
+            "- hosts: all\n{settings}  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("system-text-{i}"), &body);
+        match outcome {
+            "distributionName" | "familyName" | "Custom" => {
+                assert_eq!(status, 0, "{body}\n{report}");
+                assert!(scenario.contains(outcome), "{body}\n{scenario}");
+                assert_eq!(
+                    scenario.contains("facts as "),
+                    outcome != "Custom",
+                    "{scenario}"
+                );
+                for entry in ["a.yml", "out/a.rcl"] {
+                    let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                    assert_eq!(code, 0, "{body}\n{log}\n{scenario}");
+                }
+            }
+            _ => {
+                assert_eq!(status, 1, "{body}\n{report}\n{scenario}");
+                assert!(report.contains(outcome), "{body}\n{report}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_text_of_an_os_name_must_not_be_needed_before_the_task() {
+    let vars = "label: 'OS {{ ansible_distribution | lower }}'\n";
+    let play = "- hosts: all\n  roles: [show]\n";
+    let task = "- debug: {msg: '{{ label }}'}\n  when: false\n";
+    for (i, (main, other)) in [
+        ("- hosts: all\n  vars: {label: 'OS {{ ansible_distribution | lower }}'}\n  roles: [show]\n", None),
+        ("- hosts: all\n  roles:\n    - role: show\n      vars: {label: 'OS {{ ansible_distribution | lower }}'}\n", None),
+        (play, Some("roles/show/vars/main.yml")),
+        (play, Some("roles/show/defaults/main.yml")),
+    ].into_iter().enumerate() {
+        let mut files = vec![("site.yml", main), ("roles/show/tasks/main.yml", task)];
+        if let Some(path) = other {
+            files.push((path, vars));
+        }
+        let dir = layout(&format!("system-early-{i}"), &files);
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(status, 1, "{i} {log}");
+        assert!(log.contains("before the task") && log.contains("distribution"), "{log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn system_text_uses_the_caller_in_nested_roles() {
+    for gather in ["true", "false"] {
+        let play = format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n");
+        let dir = layout(
+            &format!("system-text-role-{gather}"),
+            &[
+                ("site.yml", &play),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                (
+                    "roles/inner/tasks/main.yml",
+                    "- debug: {msg: \"{{ ansible_distribution }} / {{ ansible_os_family }}\"}\n",
+                ),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        if gather == "true" {
+            assert_eq!(code, 0, "{log}");
+            let main = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+            assert_eq!(main.matches("facts as ").count(), 1, "{main}");
+            assert!(
+                main.contains("system.os.id") && main.contains("system.os.family"),
+                "{main}"
+            );
+            for entry in ["site.yml", "out/site.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{log}\n{main}");
+            }
+        } else {
+            assert_eq!(code, 1, "{log}");
+            assert!(log.contains("gather_facts"), "{log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_kernel_release_comes_from_the_same_target_as_the_kernel_name() {
+    let input = r#"- hosts: all
+  gather_facts: yes
+  vars:
+    system: literal
+    version: "{{ ansible_facts.kernel }}"
+  tasks:
+    - name: Choose modules
+      copy:
+        dest: "/tmp/{{ system }}"
+        content: "{{ ansible_system }} {{ ansible_kernel }} {{ version }} {{ ansible_facts['kernel'] }}"
+        mode: "0600"
+      tags: [modules]
+"#;
+    let (dir, status, scenario, report) = convert_text("running-kernel", input);
+    assert_eq!(status, 0, "{report}\n{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    assert!(scenario.contains("always"), "{scenario}");
+    assert!(scenario.contains(".kernelRelease"), "{scenario}");
+    assert!(!scenario.contains("param ansible_"), "{scenario}");
+    assert!(!scenario.contains("exec.read"), "{scenario}");
+    assert!(!dir.join("out/generated/package-manager.sh").exists());
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aliases_read_gathered_facts_in_the_scope_of_each_task() {
+    for (i, (source, local)) in [
+        ("ansible_kernel", "ansible_kernel: literal"),
+        ("ansible_facts.kernel", "ansible_facts: {kernel: literal}"),
+        (
+            "ansible_facts['kernel']",
+            "ansible_facts: {kernel: literal}",
+        ),
+        ("ansible_pkg_mgr", "ansible_pkg_mgr: literal"),
+        ("ansible_facts.pkg_mgr", "ansible_facts: {pkg_mgr: literal}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = format!(
+            r#"- hosts: all
+  gather_facts: true
+  vars:
+    chosen: "{{{{ {source} }}}}"
+    indirect: "{{{{ chosen }}}}"
+  tasks:
+    - debug: {{msg: "{{{{ indirect }}}}"}}
+      vars:
+        {local}
+    - debug: {{msg: "{{{{ indirect }}}}"}}
+"#
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("scoped-fact-{i}"), &input);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        assert_eq!(scenario.matches("literal").count(), 1, "{scenario}");
+        assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+        let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{why}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn explicit_fact_dictionaries_win_in_both_declaration_orders() {
+    let vars = [
+        "version: \"{{ ansible_facts.kernel }}\"",
+        "indexed: \"{{ ansible_facts['kernel'] }}\"",
+        "manager: \"{{ ansible_facts.pkg_mgr }}\"",
+        "ansible_facts: {kernel: literal, pkg_mgr: apk}",
+    ];
+    for (i, gather) in ["true", "false"].into_iter().enumerate() {
+        for first in [false, true] {
+            let mut rows = vars;
+            if first {
+                rows.rotate_right(1);
+            }
+            let input = format!(
+                "- hosts: all\n  gather_facts: {gather}\n  vars:\n    {}\n  tasks:\n    - debug: {{msg: \"{{{{ version }}}} {{{{ indexed }}}} {{{{ manager }}}}\"}}\n",
+                rows.join("\n    ")
+            );
+            let (dir, status, scenario, report) =
+                convert_text(&format!("explicit-facts-{i}-{first}"), &input);
+            assert_eq!(status, 0, "{report}\n{scenario}");
+            assert!(scenario.contains("literal"), "{scenario}");
+            assert!(!scenario.contains("facts as "), "{scenario}");
+            assert!(!dir.join("out/generated/package-manager.sh").exists());
+            let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(status, 0, "{why}\n{scenario}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn kernel_facts_distinguish_injected_names_dictionaries_and_disabled_gathering() {
+    for (i, (settings, expr, outcome)) in [
+        ("  gather_facts: no\n", "ansible_kernel", "gather_facts"),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts.kernel",
+            "gather_facts",
+        ),
+        (
+            "  gather_facts: false\n",
+            "ansible_facts['kernel']",
+            "gather_facts",
+        ),
+        (
+            "  gather_subset: ['!all', '!min']\n",
+            "ansible_kernel",
+            "gather_subset",
+        ),
+        ("", "ansible_facts.ansible_kernel", "ansible_kernel"),
+        ("", "ansible_facts['ansible_kernel']", "ansible_kernel"),
+        (
+            "  gather_facts: false\n  vars: {ansible_kernel: literal}\n",
+            "ansible_kernel",
+            "",
+        ),
+        (
+            "  vars: {ansible_facts: {kernel: literal}}\n",
+            "ansible_facts.kernel",
+            "",
+        ),
+        (
+            "  vars: {ansible_facts: {kernel: literal}}\n",
+            "ansible_facts['kernel']",
+            "",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!(
+            "- hosts: all\n{settings}  tasks:\n    - debug: {{msg: \"{{{{ {expr} }}}}\"}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("kernel-source-{i}"), &text);
+        assert_eq!(
+            status,
+            i32::from(!outcome.is_empty()),
+            "{i}\n{report}\n{scenario}"
+        );
+        if outcome.is_empty() {
+            assert!(scenario.contains("literal"), "{i}\n{scenario}");
+        } else {
+            assert!(report.contains(outcome), "{i}\n{report}");
+        }
+        assert!(!scenario.contains("facts as "), "{i}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_nested_role_uses_the_kernel_release_gathered_by_its_caller() {
+    for (i, (gather, status)) in [("false", 1), ("true", 0)].iter().enumerate() {
+        let book = format!("- hosts: all\n  gather_facts: {gather}\n  roles: [outer]\n");
+        let dir = layout(
+            &format!("kernel-role-{i}"),
+            &[
+                ("a.yml", &book),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                (
+                    "roles/inner/tasks/main.yml",
+                    "- debug: {msg: '{{ ansible_facts.kernel }} / {{ ansible_kernel }}'}\n",
+                ),
+            ],
+        );
+        let (code, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+        assert_eq!(code, *status, "{i}\n{report}");
+        let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+        if *status == 0 {
+            assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+            assert!(scenario.contains(".kernelRelease"), "{scenario}");
+            for file in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+                assert_eq!(code, 0, "{file}\n{log}");
+            }
+        } else {
+            assert!(report.contains("gather_facts"), "{report}");
+            assert!(!scenario.contains("facts as "), "{scenario}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_role_does_not_keep_an_earlier_callers_kernel_dictionary() {
+    let book = include_str!("../../../tests/compared/kernel-release/mixed.yml");
+    let tasks = include_str!("../../../tests/compared/kernel-release/roles/named/tasks/main.yml");
+    let dir = layout(
+        "kernel-roles",
+        &[("a.yml", book), ("roles/named/tasks/main.yml", tasks)],
+    );
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    assert_eq!(status, 0, "{report}");
+    let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap();
+    assert!(!scenario.contains("param ansible_"), "{scenario}");
+    assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+    for file in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", file]);
+        assert_eq!(code, 0, "{file}\n{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -24206,6 +24862,68 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn generated_projects_limit_new_modes_before_applying_the_mask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (mask, want_dir, want_file) in [("000", 0o755, 0o644), ("077", 0o700, 0o600)] {
+        let dir = layout(
+            &format!("project-mode-{mask}"),
+            &[
+                (
+                    "site.yml",
+                    "- hosts: localhost\n  gather_facts: false\n  roles: [outer]\n",
+                ),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                ("roles/inner/tasks/main.yml", "- debug: {msg: hello}\n"),
+                ("parent/keep", "alone"),
+            ],
+        );
+        let mode = |path: &str| fs::metadata(dir.join(path)).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(dir.join("parent"), fs::Permissions::from_mode(0o750)).unwrap();
+        let convert = || {
+            Command::new("sh")
+                .args([
+                    "-c",
+                    r#"umask "$1" && exec "$2" convert site.yml -o parent/out"#,
+                    "convert",
+                    mask,
+                    env!("CARGO_BIN_EXE_runcil"),
+                ])
+                .env("RUNCIL_HISTORY", "off")
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        let out = convert();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(mode("parent/out/runcil.yaml"), want_file);
+        assert_eq!(mode("parent/out/site.rcl"), want_file);
+        assert_eq!(mode("parent/out"), want_dir);
+        assert_eq!(mode("parent/out/roles"), want_dir);
+        assert_eq!(mode("parent"), 0o750);
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "parent/out/site.rcl"]);
+        assert_eq!(code, 0, "{log}");
+        let manifest = dir.join("parent/out/runcil.yaml");
+        fs::write(&manifest, "unchanged").unwrap();
+        assert!(!convert().status.success());
+        assert_eq!(fs::read_to_string(manifest).unwrap(), "unchanged");
+        assert_eq!(
+            fs::read_to_string(dir.join("parent/keep")).unwrap(),
+            "alone"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Writes `files` below a new directory. A text that starts with `-> ` is the
 /// target of a link.
 #[cfg(unix)]
@@ -24221,6 +24939,237 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
         }
     }
     dir
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_honors_the_caller_before_an_inventory_conflict() {
+    let task =
+        "- debug: {msg: \"{{ group_names | join(',') }}\"}\n  when: \"'renamed' in group_names\"\n";
+    let hosts = "[web]\nzulu ansible_user=deploy\n[all:vars]\ngroup_names=unrelated\n";
+    for role in ["show", "outer"] {
+        let changed = format!(
+            "    - include_role: {{name: {role}}}\n      vars: {{group_names: [renamed]}}\n"
+        );
+        let plain = format!("    - include_role: {{name: {role}}}\n");
+        for (i, body) in [
+            changed.clone(),
+            format!("{changed}{plain}"),
+            format!("{plain}{changed}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let play = format!("- hosts: web\n  gather_facts: false\n  tasks:\n{body}");
+            let dir = layout(
+                &format!("membership-argument-{role}-{i}"),
+                &[
+                    ("hosts.ini", hosts),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            if i == 0 {
+                assert_eq!(code, 0, "{role}: {log}");
+            } else {
+                assert_ne!(code, 0, "{role}/{i}: {log}");
+                assert!(log.contains("inventory also defines group_names"), "{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_does_not_reuse_the_host_for_an_override() {
+    let task = "- debug: {msg: 'selected'}\n  when: inventory_hostname in groups.all\n";
+    for role in ["show", "outer"] {
+        for i in [0, 1] {
+            let mut steps = [
+                format!("    - include_role: {{name: {role}}}\n"),
+                format!(
+                    "    - include_role: {{name: {role}}}\n      vars: {{inventory_hostname: elsewhere}}\n"
+                ),
+            ];
+            steps.rotate_left(i);
+            let play = format!(
+                "- hosts: web\n  gather_facts: false\n  tasks:\n{}",
+                steps.concat()
+            );
+            let dir = layout(
+                &format!("membership-reuse-{role}-{i}"),
+                &[
+                    ("hosts.ini", "[web]\nzulu\n"),
+                    ("site.yml", &play),
+                    (
+                        "roles/outer/tasks/main.yml",
+                        "- include_role: {name: show}\n",
+                    ),
+                    ("roles/show/tasks/main.yml", task),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+            assert_ne!(code, 0, "{role}/{i}: {log}");
+            assert!(
+                log.contains("not converted:") && log.contains("inventory_hostname"),
+                "{log}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_needs_the_actual_host_and_its_groups() {
+    let inv = "[web]\nzulu\nalpha\n";
+    for (i, (file, data, name, condition)) in [
+        (
+            "roles/show/defaults/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "roles/show/defaults/main.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "roles/show/vars/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname not in groups.web",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let task = format!("- debug: {{msg: selected}}\n  when: \"{condition}\"\n");
+        let dir = layout(
+            &format!("membership-override-{i}"),
+            &[
+                ("hosts.ini", inv),
+                (
+                    "site.yml",
+                    "- hosts: web\n  gather_facts: false\n  roles: [show]\n",
+                ),
+                ("roles/show/tasks/main.yml", &task),
+                (file, data),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_ne!(code, 0, "{i}: {log}");
+        assert!(
+            log.contains("not converted:") && log.contains(name),
+            "{i}: {log}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_distinguishes_dictionary_methods_from_indexed_groups() {
+    let inv = "[web]\nzulu ansible_user=deploy\n[items]\nzulu\n[keys]\n[values]\n";
+    for (i, condition) in [
+        "inventory_hostname in groups.items",
+        "inventory_hostname not in groups.keys",
+        "inventory_hostname in groups.values",
+        "inventory_hostname in groups['items']",
+        "inventory_hostname not in groups['keys']",
+        "inventory_hostname in groups['values']",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - debug: {{msg: selected}}\n      when: {condition}\n"
+        );
+        let dir = layout(
+            &format!("method-group-{i}"),
+            &[("hosts.ini", inv), ("site.yml", &play)],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        if condition.contains("groups.") {
+            assert_ne!(code, 0, "{condition}: {log}");
+            assert!(log.contains("dictionary"), "{log}");
+        } else {
+            assert_eq!(code, 0, "{condition}: {log}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_rejects_an_unknown_group_in_the_paired_inventory() {
+    let task = "- debug: {msg: 'selected'}\n  when: ";
+    for (i, (file, inventory)) in [
+        ("hosts.ini", "[web]\nzulu ansible_user=deploy\n[empty]\n"),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {ansible_user: deploy}}\nempty: {}\n",
+        ),
+        ("hosts.ini", "zulu ansible_connection=local\n[empty]\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (j, condition) in [
+            "inventory_hostname in groups.miss",
+            "inventory_hostname not in groups['miss']",
+            "inventory_hostname in groups['empty']",
+            "inventory_hostname not in groups.empty",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = layout(
+                &format!("membership-{i}-{j}"),
+                &[
+                    (file, inventory),
+                    (
+                        "site.yml",
+                        "- hosts: all\n  gather_facts: false\n  roles: [show]\n",
+                    ),
+                    ("roles/show/tasks/main.yml", &format!("{task}{condition}\n")),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", file, "site.yml", "-o", "out"]);
+            if condition.contains("miss") {
+                assert_ne!(code, 0, "{i}/{j}: {log}");
+                assert!(
+                    log.contains("roles/show/tasks/main.yml:") && log.contains("group miss"),
+                    "{i}/{j}: {log}"
+                );
+            } else {
+                assert_eq!(code, 0, "{i}/{j}: {log}");
+                let (code, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{i}/{j}: {log}\n{why}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }
 
 #[test]

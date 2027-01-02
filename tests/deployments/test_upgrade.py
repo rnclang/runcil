@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import capture_upgrade
+import check
 from upgrade.review import observation
 
 TOOLS = """tool apt=2.6.2
@@ -79,6 +80,7 @@ class Upgrade(unittest.TestCase):
     def test_complete_comparison(self):
         record = observation(self.logs)
         self.assertEqual(record["id"], "p0445")
+        self.assertEqual(record["controller"], check.controllers(check.manifest())["p0445"])
         self.assertEqual(record["ansible"], record["converted"])
         self.assertNotEqual(record["direct"]["server"]["preview"][2], record["direct"]["server"]["apply"][2])
 

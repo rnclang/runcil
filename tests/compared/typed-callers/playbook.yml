@@ -1,0 +1,22 @@
+# A role has a text as its default. These callers give values that are true
+# like their texts, or that the role only prints.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {port: 8080}
+  roles:
+    - {role: tests, n: number, a: 5}
+    - {role: tests, n: words, a: "False"}
+    - {role: tests, n: "yes", a: true}
+    - {role: tests, n: default}
+    - {role: tests, n: named, a: "{{ port }}"}
+    - {role: prints, n: "off", a: false}
+    - {role: prints, n: zero, a: 0}
+  tasks:
+    # Without a default each type gets a module of its own.
+    - include_role: {name: open}
+      vars: {n: text, a: web}
+    - include_role: {name: open}
+      vars: {n: false, a: false}
+    - include_role: {name: open}
+      vars: {n: 0, a: 0}

@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/prints-{{ n }}"
+    content: "{{ a }} {{ a | lower | default('none', true) }} {{ (a ~ '') | default('none', true) }} {{ a != '' }}"
+    mode: "0600"

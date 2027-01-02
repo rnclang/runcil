@@ -1,0 +1,5 @@
+- name: Save the version
+  copy:
+    dest: "{{ out }}/{{ place }}"
+    content: "{{ ansible_kernel }}|{{ ansible_facts.kernel }}"
+    mode: "0600"

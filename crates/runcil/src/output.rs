@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
 mod metadata;
@@ -97,8 +97,12 @@ pub fn replace(path: &Path, bytes: &[u8], executable: bool) -> io::Result<()> {
 /// Writes the new file `path`. It replaces no file, no directory and no
 /// link, also not one that appears at the same time.
 pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_with_mode(path, bytes, 0o666)
+}
+
+fn create_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let _held = Held::new();
-    let mut temp = Temp::new(path, 0o666)?;
+    let mut temp = Temp::new(path, mode)?;
     temp.write(bytes)?;
     // A second name for the file never replaces another file.
     match fs::hard_link(&temp.path, path) {
@@ -111,13 +115,18 @@ pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// unless all of them are there and [`Set::keep`] is called.
 pub struct Set {
     made: Vec<PathBuf>,
+    mask: u32,
     _held: Held,
 }
 
 impl Set {
-    pub fn new() -> Set {
+    /// A manifest and the directory that holds it must be writable only
+    /// by their owner. Limit the modes at creation so that a stricter
+    /// umask still takes effect and no existing path changes permissions.
+    pub fn new(project: bool) -> Set {
         Set {
             made: Vec::new(),
+            mask: if project { 0o755 } else { 0o777 },
             _held: Held::new(),
         }
     }
@@ -130,7 +139,7 @@ impl Set {
         if let Some(parent) = dir.parent() {
             self.dir(parent)?;
         }
-        match fs::create_dir(dir) {
+        match fs::DirBuilder::new().mode(self.mask).create(dir) {
             Ok(()) => self.made.push(dir.to_owned()),
             // `a/..` exists as soon as `a` does.
             Err(_) if dir.is_dir() => {}
@@ -139,9 +148,9 @@ impl Set {
         Ok(())
     }
 
-    /// Writes the new file `path`, as [`create`] does.
+    /// Writes the new file `path` with the permissions of this set.
     pub fn file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        create(path, bytes)?;
+        create_with_mode(path, bytes, self.mask & 0o666)?;
         self.made.push(path.to_owned());
         Ok(())
     }

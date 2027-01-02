@@ -1,0 +1,30 @@
+- hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    injected: "{{ ansible_kernel }}"
+    directory: "/lib/modules/{{ injected }}"
+    mapping: "{{ ansible_facts.kernel }}"
+    indexed: "{{ ansible_facts['kernel'] }}"
+  tasks:
+    - name: Evaluate the play variables in this task
+      vars:
+        ansible_kernel: named
+        ansible_facts: {kernel: dictionary}
+      copy:
+        dest: "{{ out }}/overridden"
+        content: "{{ directory }}|{{ mapping }}|{{ indexed }}"
+        mode: "0600"
+    - name: Restore both observations after the task
+      copy:
+        dest: "{{ out }}/observed"
+        content: "{{ directory }}|{{ mapping }}|{{ indexed }}"
+        mode: "0600"
+    - name: Set only the injected name for later tasks
+      set_fact:
+        ansible_kernel: permanent
+    - name: Read the new name and the original dictionary
+      copy:
+        dest: "{{ out }}/later"
+        content: "{{ directory }}|{{ mapping }}|{{ indexed }}"
+        mode: "0600"

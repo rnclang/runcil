@@ -31,6 +31,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Keep deployment references fixed across pull requests
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: python3 -B tests/deployments/check.py --verify-base "$(git rev-parse HEAD^1)"
 
       - name: Install the pinned toolchain
         run: rustup toolchain install
@@ -58,6 +64,7 @@ jobs:
           python3 -B tests/deployments/test_check.py
           python3 -B tests/deployments/test_upgrade.py
           python3 -B tests/deployments/test_ssh.py
+          python3 -B tests/deployments/check.py --current
           python3 -B tests/deployments/check.py
 
       - name: Format
@@ -67,9 +74,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        # These stages need a native kit and pack. They run in each kit job.
+        run: cargo test --workspace --exclude rcl-conformance --all-features
+
+      - name: Test conformance without a kit
+        # Skip only in this crate. The converter has unrelated sources:: tests.
+        # The stages that need a native kit and pack run in each kit job.
         run: >-
-          cargo test --workspace --all-features --
+          cargo test -p rcl-conformance --all-features --
           --skip tool_cases_of_the_specification
           --skip test_projects_of_the_specification
           --skip evaluate_cases_of_the_specification
@@ -169,7 +180,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 61f1050986a7a95934cc8a40049bc69643710995
+      RUNTIME_REVISION: 7b639a9d5913a8b7c0802412602ada98200647a2
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}

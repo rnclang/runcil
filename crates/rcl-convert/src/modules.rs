@@ -3533,7 +3533,9 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
         }
         (Some(m), None) => {
             let t = match m.scalar() {
-                Some(Scalar::Template(_)) => p.arg(&m, Some(&Ty::Str), line)?,
+                Some(Scalar::Template(_)) => {
+                    p.system_text(line, |p| p.arg(&m, Some(&Ty::Str), line))?
+                }
                 _ => p.text_of(&m, line)?,
             };
             public(printed(p, t)?, "a message")?
@@ -3545,7 +3547,7 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
                 .to_owned();
             let e = jinja::parse(&name)
                 .map_err(|e| format!("the expression {name:?} is not converted: {e}"))?;
-            let t = p.expr(&e, None, line)?;
+            let t = p.system_text(line, |p| p.expr(&e, None, line))?;
             let t = printed(p, t)?;
             public(t.clone(), "a message")?;
             let mut parts = vec![Part::Text(format!("{name}: "))];

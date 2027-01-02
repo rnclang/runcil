@@ -27,6 +27,15 @@ use crate::{Kind, Line};
 /// Why something was not converted.
 pub type Reason = String;
 
+/// Where an observation made at the start of the play comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum FactSource {
+    #[default]
+    Observe,
+    FromCaller,
+    Unavailable,
+}
+
 /// The reason of a value that reads a variable of the play that is not
 /// converted yet.
 pub(crate) const WAIT: &str = "\u{0}wait";
@@ -252,9 +261,18 @@ pub struct State {
     /// A comparison had the name of a system or of a connection that Runcil
     /// does not have.
     pub(crate) foreign: bool,
+    /// Where this play or role can get observations from the start of the play.
+    pub(crate) gathering: FactSource,
+    /// A subset can omit the kernel release even if gathering is enabled.
+    pub(crate) gather_subset: bool,
+    /// A role receives the kernel release as a parameter from its caller.
+    pub(crate) kernel_release: Option<String>,
+    /// OS identifiers from the observation at the start of the play.
+    pub(crate) system_ids: BTreeMap<crate::system_text::SystemName, String>,
+    /// Textual names used by tasks, one lookup per field.
+    pub(crate) system_names: BTreeMap<crate::system_text::SystemName, String>,
     /// One package manager observation per play, passed to included modules.
     pub(crate) manager: Option<String>,
-    pub(crate) manager_source: crate::package_manager::Source,
     /// The name of the step that finds systemd.
     pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
@@ -357,6 +375,10 @@ pub struct State {
     pub(crate) conditional: bool,
 }
 
+/// A name read by an expression and its binding at the time. A gathered
+/// fact has no variable binding until the play or a task supplies one.
+pub(crate) type Reads = Vec<(String, Option<String>)>;
+
 /// A value of the play that reads other variables.
 #[derive(Debug, Clone)]
 struct Lazy {
@@ -365,7 +387,7 @@ struct Lazy {
     default: bool,
     /// The variables that it reads, and the names of the scenario that they
     /// had where the value was converted.
-    reads: Vec<(String, String)>,
+    reads: Reads,
 }
 
 /// A limit for a list whose size nothing can show. No list is that long.
@@ -943,7 +965,7 @@ pub struct Play<'a> {
     /// A source file stands beside the tasks of a role, so the roles that
     /// call it matter.
     pub(crate) by_caller: bool,
-    /// The names that it reads as facts because nothing defines them here,
+    /// The names that it reads as facts or host fields because nothing defines them here,
     /// also those of the modules that it invokes.
     pub(crate) observed: BTreeSet<String>,
     /// The defaults of the role, or of a role in it, that became secrets
@@ -970,6 +992,15 @@ pub struct Play<'a> {
     /// The variables that a condition compares, also in the modules that this
     /// file invokes.
     pub(crate) compared: HashSet<String>,
+    /// The variables that a test reads as a text, which is true unless it is
+    /// empty, also in the modules that this file invokes. `false` and 0 are
+    /// not true in Ansible, and the texts of them are.
+    pub(crate) weighed: HashSet<String>,
+    /// The variables with a Boolean or a number that go to such a text, where
+    /// the value has to be true. Also in the modules that this file invokes.
+    pub(crate) nonzero: HashSet<String>,
+    /// The hosts of the play. A module does not know them.
+    pub(crate) targets: Option<crate::roles::Targets>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
@@ -1056,6 +1087,9 @@ impl<'a> Play<'a> {
             published: BTreeMap::new(),
             exports: BTreeMap::new(),
             compared: HashSet::new(),
+            weighed: HashSet::new(),
+            nonzero: HashSet::new(),
+            targets: None,
             protects: BTreeSet::new(),
             left: HashMap::new(),
             mixed: HashSet::new(),
@@ -1493,11 +1527,13 @@ impl<'a> Play<'a> {
                     || self.over.contains_key(name)
                     || self.st.vars.iter().any(|(k, _)| k == name)
                     || self.st.item.as_ref().is_some_and(|(n, _)| n == name)
-                    || now.is_some_and(|b| b.fact && b.ident != *was)
+                    || now.is_some_and(|b| was.as_ref().is_none_or(|id| b.fact && b.ident != *id))
                 {
                     return true;
                 }
-                todo.push(was);
+                if let Some(id) = was {
+                    todo.push(id);
+                }
             }
         }
         false
@@ -1582,6 +1618,16 @@ impl<'a> Play<'a> {
             // Also where an earlier value has the name: the new one wins.
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
+            }
+            // A caller can supply a host field to the role. Without a local
+            // value or a caller, the inventory and the field are ambiguous.
+            None if crate::expr::host_variable(name)
+                && self.project.in_inventory(name)
+                && !self.has_outside(name) =>
+            {
+                return Err(format!(
+                    "the inventory also defines {name}. Give that variable another name"
+                ));
             }
             None if let Some(reason) = self.foreign(name) => {
                 self.project.wants(&reason);
@@ -2548,6 +2594,9 @@ impl<'a> Play<'a> {
                         && !t.secret
                         && self.st.lines.len() == before.lines.len()
                         && self.st.facts == before.facts
+                        && self.st.kernel_release == before.kernel_release
+                        && self.st.system_names == before.system_names
+                        && self.st.system_ids == before.system_ids
                         && self.st.manager == before.manager =>
                 {
                     return Ok(t.code);
@@ -3836,6 +3885,43 @@ impl<'a> Play<'a> {
         out
     }
 
+    /// A role reads the observation made by its caller, even through
+    /// another role or an included file.
+    pub(crate) fn observed_parameter(
+        &mut self,
+        field: &str,
+        name: &str,
+        description: &str,
+        give: Give,
+    ) {
+        let doc = vec![description.to_owned()];
+        self.st.file.params.push(Param {
+            doc: doc.clone(),
+            name: name.into(),
+            ty: "string".into(),
+            default: None,
+            secret: false,
+        });
+        self.st.takes.push(Take {
+            name: format!("ansible_facts.{field}"),
+            ident: name.into(),
+            ty: Ty::Str,
+            default_yaml_type: None,
+            checked_type: None,
+            default: None,
+            nullable: false,
+            constant: false,
+            computed: false,
+            assumed: false,
+            inherited: false,
+            origin: None,
+            private: false,
+            given: Given::word(),
+            give,
+            doc,
+        });
+    }
+
     /// Converts the play `node` into a file.
     pub fn play(&mut self, node: &Node, end: usize) -> Option<File> {
         let entries = node.entries()?;
@@ -3876,8 +3962,9 @@ impl<'a> Play<'a> {
                 Some("true" | "yes" | "on" | "y" | "1")
             )
         }) {
-            self.st.manager_source = crate::package_manager::Source::Unavailable;
+            self.st.gathering = FactSource::Unavailable;
         }
+        self.st.gather_subset = node.get("gather_subset").is_some();
         self.read_play(node);
         self.outer.listeners = self.listeners_of_play(node);
         let mut file = File::default();
@@ -3887,6 +3974,7 @@ impl<'a> Play<'a> {
         file.doc.push(String::new());
         let mut about = format!("Converted from {}:{}.", self.input.path, node.line);
         if let Some(hosts) = node.get("hosts") {
+            self.targets = Some(crate::roles::Targets::of(&Arg::of(hosts)));
             let hosts = match Arg::of(hosts) {
                 Arg::List(items) => items
                     .iter()
@@ -4202,6 +4290,9 @@ impl<'a> Play<'a> {
                 }
             }
         }
+        if let Some(names) = self.system_spellings() {
+            steps.insert(start, names);
+        }
         // Inserting each read at the same position puts the facts first.
         let systemd = self.st.systemd.as_ref().map(|name| {
             let path = source::string("/run/systemd/system");
@@ -4476,6 +4567,7 @@ impl<'a> Play<'a> {
                     || [
                         &self.st.facts,
                         &self.st.systemd,
+                        &self.st.kernel_release,
                         &self.st.manager,
                         &self.st.host,
                     ]
@@ -4693,15 +4785,14 @@ impl<'a> Play<'a> {
         }
     }
 
-    /// Remembers the variables that the value of `ident` reads.
     /// What a value reads, and what those names stand for.
-    pub(crate) fn reads_of(&self, ident: &str) -> Vec<(String, String)> {
+    pub(crate) fn reads_of(&self, ident: &str) -> Reads {
         let lazy = self.st.lazy.get(ident);
         lazy.map(|l| l.reads.clone()).unwrap_or_default()
     }
 
     /// Remembers what a value of `include_vars` reads.
-    pub(crate) fn reads_later(&mut self, ident: &str, reads: Vec<(String, String)>) {
+    pub(crate) fn reads_later(&mut self, ident: &str, reads: Reads) {
         if !reads.is_empty() {
             let lazy = Lazy {
                 value: Arg::string(""),
@@ -4716,10 +4807,11 @@ impl<'a> Play<'a> {
         if let (Arg::List(items), false) = (arg, default) {
             self.st.sizes.insert(ident.to_owned(), items.len());
         }
-        let reads: Vec<(String, String)> = names_read(arg)
+        let reads: Reads = names_read(arg)
             .into_iter()
-            .filter_map(|n| match self.lookup(&n)? {
-                Found::Bound(b) => Some((n, b.ident)),
+            .filter_map(|n| match self.lookup(&n) {
+                Some(Found::Bound(b)) => Some((n, Some(b.ident))),
+                None if self.observed.contains(&n) => Some((n, None)),
                 _ => None,
             })
             .collect();

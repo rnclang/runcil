@@ -128,6 +128,10 @@ def read(side, log):
 def observation(logs):
     project = check.manifest()["p0445"]
     record = {k: project[k] for k in ("id", "revision", "blob")}
+    record["controller"] = {
+        "core": "2.22.1",
+        "pin": "2cffe752b26f549208d72d78a226455a05e4478c963ec2b2d0cf58a604758ec5",
+    }
     record.update(status="measured", hosts=["server"], unresolved=[], omitted=[])
     for side in check.SIDES:
         record[side] = {"server": read(side, logs[side])}

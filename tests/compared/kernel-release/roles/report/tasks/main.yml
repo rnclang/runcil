@@ -1,0 +1,5 @@
+- name: Report the name and release of the kernel
+  copy:
+    dest: "{{ out }}/role"
+    content: "{{ ansible_system }}|{{ ansible_kernel }}|{{ ansible_facts.kernel }}"
+    mode: "0600"
