@@ -18955,6 +18955,79 @@ fn package_manager_fact_distinguishes_the_map_from_the_injected_name() {
 }
 
 #[test]
+fn the_fact_dictionary_obeys_role_and_play_precedence() {
+    let facts = "ansible_facts: {pkg_mgr: FixtureData}\n";
+    let delayed = "manager: \"{{ ansible_facts['pkg_mgr'] }}\"\n";
+    let delayed_first = format!("{delayed}{facts}");
+    let facts_first = format!("{facts}{delayed}");
+    for (i, (source, values, read, conflict)) in [
+        ("defaults", facts, "ansible_facts.pkg_mgr", true),
+        ("defaults", facts, "ansible_facts['pkg_mgr']", true),
+        ("defaults", &delayed_first, "manager", true),
+        ("defaults", &facts_first, "manager", true),
+        ("defaults", facts, "'unused'", false),
+        ("vars", facts, "ansible_facts.pkg_mgr", false),
+        ("vars", &delayed_first, "manager", false),
+        ("vars", &facts_first, "manager", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let task = format!("- debug: {{msg: \"{{{{ {read} }}}}\"}}\n");
+        let dir = layout(
+            &format!("fact-dictionary-{i}"),
+            &[
+                ("site.yml", "- hosts: all\n  roles: [show]\n"),
+                ("roles/show/tasks/main.yml", &task),
+                (&format!("roles/show/{source}/main.yml"), values),
+            ],
+        );
+        let (status, report) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(
+            status,
+            i32::from(conflict),
+            "{source}\n{values}{task}{report}"
+        );
+        if conflict {
+            assert!(
+                report.contains("ansible_facts") && report.contains("default"),
+                "{report}"
+            );
+        } else {
+            let main = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+            assert!(!main.contains("exec.read "), "{values}{task}{main}");
+            for entry in ["site.yml", "out/site.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{task}{log}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_fact_dictionary_can_follow_a_play_variable_that_reads_it() {
+    let input = r#"- hosts: all
+  vars:
+    manager: "{{ ansible_facts.pkg_mgr }}"
+    ansible_facts: {pkg_mgr: FixtureData}
+  tasks:
+    - debug: {msg: "{{ manager }}"}
+"#;
+    let (dir, status, scenario, report) = convert_text("fact-dictionary-play", input);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        scenario.contains("FixtureData") && !scenario.contains("exec.read "),
+        "{scenario}"
+    );
+    for entry in ["a.yml", "out/a.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn package_manager_fact_obeys_the_play_that_calls_a_role() {
     for (i, (gather, ok)) in [("false", false), ("true", true)].iter().enumerate() {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
