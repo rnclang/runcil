@@ -15509,6 +15509,48 @@ fn fixed_configuration_keys_do_not_replace_a_callers_map() {
 
 #[cfg(unix)]
 #[test]
+fn computed_sources_accept_text_produced_by_a_caller() {
+    for (i, (value, extra)) in [
+        ("{{ name2 }}", ""),
+        ("{{ name2 }}-y", ""),
+        ("{{ 'x' if enabled else 'real' }}", ""),
+        ("{{ item }}", "      loop: [x, real]\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (module, folder) in [("copy", "files"), ("template", "templates")] {
+            let play = format!(
+                "- hosts: localhost\n  gather_facts: false\n  vars: {{name2: x, enabled: true}}\n  tasks:\n    - include_role: {{name: show}}\n      vars: {{choice: \"{value}\"}}\n{extra}"
+            );
+            let task = format!(
+                "- {module}:\n    src: \"pick-{{{{ choice }}}}.txt\"\n    dest: /tmp/unused\n"
+            );
+            let dir = layout(
+                &format!("source-text-{module}-{i}"),
+                &[
+                    ("site.yml", &play),
+                    ("roles/show/tasks/main.yml", &task),
+                    ("roles/show/defaults/main.yml", "choice: real\n"),
+                    (&format!("roles/show/{folder}/pick-real.txt"), "default\n"),
+                    (&format!("roles/show/{folder}/pick-x.txt"), "one\n"),
+                    (&format!("roles/show/{folder}/pick-x-y.txt"), "two\n"),
+                ],
+            );
+            for args in [
+                ["convert", "site.yml", "-o", "out"],
+                ["check", "--os", "linux", "site.yml"],
+            ] {
+                let (code, log) = runcil(&dir, &args);
+                assert_eq!(code, 0, "{value}/{module}: {log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn computed_sources_check_every_caller_before_choosing_files() {
     for (i,(caller, default, filter)) in [
         ("roles: [{role: show, choice: false}]", "False", " | default('other', true)"),

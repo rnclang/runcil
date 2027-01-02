@@ -367,6 +367,16 @@ fn decimal_field(mut pattern: &str) -> Option<(String, usize, String)> {
 }
 
 impl Play<'_> {
+    /// Track a string supplied by the caller, including a parameter
+    /// read directly by a file name instead of through an expression.
+    pub(crate) fn track_string_param(&self, given: &mut Given, ident: &str) {
+        if self.st.takes.iter().any(|t| t.ident == ident)
+            && !given.string_params.iter().any(|p| p == ident)
+        {
+            given.string_params.push(ident.into());
+        }
+    }
+
     /// Translates an expression. `want` is the type that its place needs, if
     /// one is known: a variable that nothing defines gets it. What is computed
     /// from a secret is one too, whatever the operation and its type.
@@ -413,11 +423,8 @@ impl Play<'_> {
             Expr::None => Err("none is converted only in a comparison".into()),
             Expr::Name(n) => {
                 let mut value = self.named(n, want, line)?;
-                if value.ty == Ty::Str
-                    && self.st.takes.iter().any(|t| t.ident == value.code)
-                    && !value.given.string_params.contains(&value.code)
-                {
-                    value.given.string_params.push(value.code.clone());
+                if value.ty == Ty::Str {
+                    self.track_string_param(&mut value.given, &value.code);
                 }
                 Ok(value)
             }

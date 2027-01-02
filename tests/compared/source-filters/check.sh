@@ -120,6 +120,45 @@ for engine in ansible direct exported; do
     mv selected "results-$engine/"
 done
 
+# A caller can compute a text. Check the actual file for each value.
+cat >computed.yml <<'YML'
+- hosts: localhost
+  gather_facts: false
+  vars: {base: blue, enabled: true}
+  tasks:
+    - include_role: {name: show}
+      vars: {choice: "{{ base }}"}
+    - include_role: {name: show}
+      vars: {choice: "{{ base }}-copy"}
+    - include_role: {name: show}
+      vars: {choice: "{{ 'other' if enabled else 'blue' }}"}
+    - include_role: {name: show}
+      vars: {choice: "{{ item }}"}
+      loop: [one, two]
+YML
+for id in blue-copy one two; do
+    printf '%s\n' "$id" >"roles/show/files/files-$id.txt"
+done
+cat >roles/show/tasks/main.yml <<YML
+- copy:
+    src: "files-{{ choice }}.txt"
+    dest: '$d/selected-{{ choice }}'
+YML
+"$r" convert computed.yml -o computed
+for engine in ansible direct exported; do
+    case "$engine" in
+        ansible) set -- ansible-playbook -i localhost, -c local computed.yml ;;
+        direct) set -- "$r" run computed.yml ;;
+        exported) set -- "$r" run computed/computed.rcl ;;
+    esac
+    "$@" >log 2>&1 || { cat log; exit 1; }
+    for id in blue blue-copy other one two; do
+        cmp "roles/show/files/files-$id.txt" "selected-$id"
+        mv "selected-$id" "results-$engine/"
+    done
+    test ! -e selected-False
+done
+
 # Even a real file must stay unused when the filter rejects the arguments.
 cat >roles/show/tasks/main.yml <<YML
 - copy:

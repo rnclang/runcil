@@ -1486,6 +1486,9 @@ must supply a string or use the string default. The converter reports
 other types before choosing a file. For example, if the default is
 `"False"` and a caller passes `false`, converting that argument to text
 would select the wrong file. This check also applies to nested roles.
+A caller can compute a string, for example `"{{ name }}-copy"`. When
+another call computes a different name, its module needs the files that
+the new expression can select.
 
 Filters apply in order. With `choice: "dir/"`, `choice | basename | default('other', true)`
 selects `other` because the last path component is empty. `basename` needs
