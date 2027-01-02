@@ -31,6 +31,11 @@ for the host. To work on the parser without those tools, add
 `--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown --skip sources:: --skip streams:: --skip no_output_of_a_program_shows_a_secret`
 after the `--` separator.
 
+Use those filters only with `-p rcl-conformance`. The test runner matches
+substrings, so `--skip sources::` also skips source path tests in the
+converter if applied to the workspace. CI runs the rest of the workspace
+separately with `cargo test --workspace --exclude rcl-conformance --all-features`.
+
 The `evaluate` stage builds one program for each case file and starts it
 once for each case, with the number of the case and its arguments on stdin.
 It compares the value on stdout or the error of the `end` event. A case
