@@ -370,6 +370,10 @@ pub struct State {
     pub(crate) conditional: bool,
 }
 
+/// A name read by an expression and its binding at the time. A gathered
+/// fact has no variable binding until the play or a task supplies one.
+pub(crate) type Reads = Vec<(String, Option<String>)>;
+
 /// A value of the play that reads other variables.
 #[derive(Debug, Clone)]
 struct Lazy {
@@ -378,7 +382,7 @@ struct Lazy {
     default: bool,
     /// The variables that it reads, and the names of the scenario that they
     /// had where the value was converted.
-    reads: Vec<(String, String)>,
+    reads: Reads,
 }
 
 /// A limit for a list whose size nothing can show. No list is that long.
@@ -1495,11 +1499,13 @@ impl<'a> Play<'a> {
                     || self.over.contains_key(name)
                     || self.st.vars.iter().any(|(k, _)| k == name)
                     || self.st.item.as_ref().is_some_and(|(n, _)| n == name)
-                    || now.is_some_and(|b| b.fact && b.ident != *was)
+                    || now.is_some_and(|b| was.as_ref().is_none_or(|id| b.fact && b.ident != *id))
                 {
                     return true;
                 }
-                todo.push(was);
+                if let Some(id) = was {
+                    todo.push(id);
+                }
             }
         }
         false
@@ -4585,15 +4591,14 @@ impl<'a> Play<'a> {
         }
     }
 
-    /// Remembers the variables that the value of `ident` reads.
     /// What a value reads, and what those names stand for.
-    pub(crate) fn reads_of(&self, ident: &str) -> Vec<(String, String)> {
+    pub(crate) fn reads_of(&self, ident: &str) -> Reads {
         let lazy = self.st.lazy.get(ident);
         lazy.map(|l| l.reads.clone()).unwrap_or_default()
     }
 
     /// Remembers what a value of `include_vars` reads.
-    pub(crate) fn reads_later(&mut self, ident: &str, reads: Vec<(String, String)>) {
+    pub(crate) fn reads_later(&mut self, ident: &str, reads: Reads) {
         if !reads.is_empty() {
             let lazy = Lazy {
                 value: Arg::string(""),
@@ -4608,10 +4613,11 @@ impl<'a> Play<'a> {
         if let (Arg::List(items), false) = (arg, default) {
             self.st.sizes.insert(ident.to_owned(), items.len());
         }
-        let reads: Vec<(String, String)> = names_read(arg)
+        let reads: Reads = names_read(arg)
             .into_iter()
-            .filter_map(|n| match self.lookup(&n)? {
-                Found::Bound(b) => Some((n, b.ident)),
+            .filter_map(|n| match self.lookup(&n) {
+                Some(Found::Bound(b)) => Some((n, Some(b.ident))),
+                None if self.observed.contains(&n) => Some((n, None)),
                 _ => None,
             })
             .collect();

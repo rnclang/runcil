@@ -6309,6 +6309,20 @@ e: from-r
         lacks: &[],
     },
     Row {
+        name: "an included value cannot freeze a fact that a task overrides",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: true\n  tasks:\n    - include_vars: site.yml\n    - debug: {msg: \"{{ version }}\"}\n      vars:\n        ansible_facts: {kernel: literal}\n",
+            ),
+            ("vars/site.yml", "version: \"{{ ansible_facts.kernel }}\"\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of version from include_vars reads a variable that a task sets again"],
+        lacks: &[],
+    },
+    Row {
         name: "a value of include_vars that reads a variable of its task",
         files: &[
             (
@@ -17454,6 +17468,75 @@ fn the_kernel_release_comes_from_the_same_target_as_the_kernel_name() {
         assert_eq!(code, 0, "{file}\n{log}");
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aliases_read_gathered_facts_in_the_scope_of_each_task() {
+    for (i, (source, local)) in [
+        ("ansible_kernel", "ansible_kernel: literal"),
+        ("ansible_facts.kernel", "ansible_facts: {kernel: literal}"),
+        (
+            "ansible_facts['kernel']",
+            "ansible_facts: {kernel: literal}",
+        ),
+        ("ansible_pkg_mgr", "ansible_pkg_mgr: literal"),
+        ("ansible_facts.pkg_mgr", "ansible_facts: {pkg_mgr: literal}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = format!(
+            r#"- hosts: all
+  gather_facts: true
+  vars:
+    chosen: "{{{{ {source} }}}}"
+    indirect: "{{{{ chosen }}}}"
+  tasks:
+    - debug: {{msg: "{{{{ indirect }}}}"}}
+      vars:
+        {local}
+    - debug: {{msg: "{{{{ indirect }}}}"}}
+"#
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("scoped-fact-{i}"), &input);
+        assert_eq!(status, 0, "{report}\n{scenario}");
+        assert_eq!(scenario.matches("literal").count(), 1, "{scenario}");
+        assert_eq!(scenario.matches("facts as ").count(), 1, "{scenario}");
+        let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(status, 0, "{why}\n{scenario}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn explicit_fact_dictionaries_win_in_both_declaration_orders() {
+    let vars = [
+        "version: \"{{ ansible_facts.kernel }}\"",
+        "indexed: \"{{ ansible_facts['kernel'] }}\"",
+        "manager: \"{{ ansible_facts.pkg_mgr }}\"",
+        "ansible_facts: {kernel: literal, pkg_mgr: apk}",
+    ];
+    for (i, gather) in ["true", "false"].into_iter().enumerate() {
+        for first in [false, true] {
+            let mut rows = vars;
+            if first {
+                rows.rotate_right(1);
+            }
+            let input = format!(
+                "- hosts: all\n  gather_facts: {gather}\n  vars:\n    {}\n  tasks:\n    - debug: {{msg: \"{{{{ version }}}} {{{{ indexed }}}} {{{{ manager }}}}\"}}\n",
+                rows.join("\n    ")
+            );
+            let (dir, status, scenario, report) =
+                convert_text(&format!("explicit-facts-{i}-{first}"), &input);
+            assert_eq!(status, 0, "{report}\n{scenario}");
+            assert!(scenario.contains("literal"), "{scenario}");
+            assert!(!scenario.contains("facts as "), "{scenario}");
+            assert!(!dir.join("out/generated/package-manager.sh").exists());
+            let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+            assert_eq!(status, 0, "{why}\n{scenario}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 #[test]

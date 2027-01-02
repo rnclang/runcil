@@ -1593,6 +1593,9 @@ impl Play<'_> {
                     }
                     // A play or task variable can replace the whole dictionary.
                     // In the gathered dictionary only the unprefixed key exists.
+                    if self.st.pending.contains(n) {
+                        return Err(crate::play::WAIT.into());
+                    }
                     if self.lookup(n).is_none() && self.hint(n).is_none() {
                         if field != name {
                             return Err(format!("the gathered dictionary has {field}, not {name}"));

@@ -1581,8 +1581,15 @@ For example, `/lib/modules/{{ ansible_kernel }}` uses a release such as
 `6.12.17-cloud-amd64` even on version `12` of the distribution. A role gets
 the release from its caller. An explicit variable can supply a value when
 gathering is off. Replacing `ansible_kernel` leaves the dictionary alone,
-and replacing the dictionary leaves `ansible_kernel` alone. A cached fact,
-a later `setup` task or a custom `gather_subset` needs review.
+and replacing the dictionary leaves `ansible_kernel` alone. A play variable
+such as `version: "{{ ansible_facts.kernel }}"` reads the value in scope
+where each task uses it. The play can declare the dictionary after
+`version`. A task's `vars` affect only that task. A value from `set_fact`
+also applies to later tasks. The same rules apply to the package manager.
+If a value from `include_vars` reads a fact that a task overrides, the
+converter reports the conflict instead of freezing the earlier value.
+A cached fact, a later `setup` task or a custom `gather_subset` needs
+review.
 
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation
