@@ -24325,6 +24325,68 @@ fn the_last_value_of_a_repeated_key_counts_with_a_note() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn generated_projects_limit_new_modes_before_applying_the_mask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (mask, want_dir, want_file) in [("000", 0o755, 0o644), ("077", 0o700, 0o600)] {
+        let dir = layout(
+            &format!("project-mode-{mask}"),
+            &[
+                (
+                    "site.yml",
+                    "- hosts: localhost\n  gather_facts: false\n  roles: [outer]\n",
+                ),
+                (
+                    "roles/outer/tasks/main.yml",
+                    "- include_role: {name: inner}\n",
+                ),
+                ("roles/inner/tasks/main.yml", "- debug: {msg: hello}\n"),
+                ("parent/keep", "alone"),
+            ],
+        );
+        let mode = |path: &str| fs::metadata(dir.join(path)).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(dir.join("parent"), fs::Permissions::from_mode(0o750)).unwrap();
+        let convert = || {
+            Command::new("sh")
+                .args([
+                    "-c",
+                    r#"umask "$1" && exec "$2" convert site.yml -o parent/out"#,
+                    "convert",
+                    mask,
+                    env!("CARGO_BIN_EXE_runcil"),
+                ])
+                .env("RUNCIL_HISTORY", "off")
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        let out = convert();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(mode("parent/out/runcil.yaml"), want_file);
+        assert_eq!(mode("parent/out/site.rcl"), want_file);
+        assert_eq!(mode("parent/out"), want_dir);
+        assert_eq!(mode("parent/out/roles"), want_dir);
+        assert_eq!(mode("parent"), 0o750);
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "parent/out/site.rcl"]);
+        assert_eq!(code, 0, "{log}");
+        let manifest = dir.join("parent/out/runcil.yaml");
+        fs::write(&manifest, "unchanged").unwrap();
+        assert!(!convert().status.success());
+        assert_eq!(fs::read_to_string(manifest).unwrap(), "unchanged");
+        assert_eq!(
+            fs::read_to_string(dir.join("parent/keep")).unwrap(),
+            "alone"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Writes `files` below a new directory. A text that starts with `-> ` is the
 /// target of a link.
 #[cfg(unix)]

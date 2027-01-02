@@ -97,7 +97,11 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
     // An error leaves nothing of the result, so the command can run again.
     // It is no conversion that is incomplete, so its status is not 1.
     let failed = |path: &Path, e| Failure::Input(format!("{}: {e}", path.display()));
-    let mut set = Set::new();
+    let project = conversion
+        .files
+        .iter()
+        .any(|(path, _)| path == Path::new("runcil.yaml"));
+    let mut set = Set::new(project);
     // The directory exists afterward, also when no file is written.
     set.dir(&output).map_err(|e| failed(&output, e))?;
     for (path, bytes) in &conversion.files {
