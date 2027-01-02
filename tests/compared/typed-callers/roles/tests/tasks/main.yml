@@ -1,0 +1,5 @@
+- copy:
+    dest: "{{ out }}/tests-{{ n }}"
+    content: "{{ a | default('none', true) }} {{ 'on' if a else 'off' }} {{ a | ternary('y', 'n') }}"
+    mode: "0600"
+- template: {src: a.j2, dest: "{{ out }}/template-{{ n }}", mode: "0600"}

@@ -16,7 +16,6 @@ use crate::args::{Arg, Key, plain_words};
 use crate::over::{self, Given};
 use crate::roles::{Give, Project};
 use crate::source;
-use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
 use crate::vaults::{SEALED, is_sealed, vaulted};
 use crate::yaml::{self, Node};
@@ -55,7 +54,7 @@ struct Inventory<'a> {
     lines: Vec<Line>,
     shown: String,
     /// The variables that the result holds, with the types of their values.
-    names: Vec<(String, Option<Ty>)>,
+    names: Vec<(String, Arg)>,
     /// The variables that need a value under a vault.
     secrets: HashSet<String>,
     /// A file of variables is under a vault as a whole.
@@ -402,8 +401,8 @@ fn read<'a>(
     let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
     inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
     let out = inv.write(project, &group_files, &host_files, &depths)?;
-    for (name, ty) in inv.names.drain(..) {
-        project.set_by_inventory(&name, ty);
+    for (name, value) in inv.names.drain(..) {
+        project.set_by_inventory(&name, &value);
     }
     inv.lines
         .sort_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)));
@@ -1113,7 +1112,7 @@ impl Inventory<'_> {
                 );
                 continue;
             }
-            self.names.push((name.clone(), Ty::of(&var.value)));
+            self.names.push((name.clone(), var.value.clone()));
             values.insert(name, inline(&var.value, false));
         }
         Some(Local {
@@ -1291,7 +1290,7 @@ impl Inventory<'_> {
                     format!("the variable {name} is named {key}, as the parameter of a scenario"),
                 );
             }
-            self.names.push((name.clone(), Ty::of(&var.value)));
+            self.names.push((name.clone(), var.value.clone()));
             let text = format!("{key}: {}", inline(&var.value, false));
             out.push((text, (var.file.clone(), var.line)));
         }

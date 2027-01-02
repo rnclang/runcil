@@ -603,6 +603,14 @@ impl Play<'_> {
         Ok((self.truth_of_value(&value)?, value))
     }
 
+    /// The variables that the parameters `idents` of this file stand for.
+    pub(crate) fn names_of<'s>(&self, idents: impl Iterator<Item = &'s str>) -> Vec<String> {
+        idents
+            .filter_map(|ident| self.st.takes.iter().find(|take| take.ident == ident))
+            .map(|take| take.name.clone())
+            .collect()
+    }
+
     /// Whether Jinja2 counts a value as true. A literal says it itself.
     fn truth_of_value(&mut self, t: &Typed) -> Result<Typed, Reason> {
         match &t.known {
@@ -698,6 +706,9 @@ impl Play<'_> {
                 level::TEST,
             )
         };
+        if ty == Ty::Str {
+            self.reads_text(&t.given.string_params, false)?;
+        }
         let out = match ty {
             Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
             Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
@@ -2127,7 +2138,10 @@ impl Play<'_> {
                     let t = self.expr(e, Some(&Ty::Str), line)?;
                     parts.extend(t.into_parts()?);
                 }
-                return Ok(Typed::joined(parts));
+                let mut text = Typed::joined(parts);
+                // It is a text, whatever type the caller gives to a part.
+                text.given.string_params.clear();
+                return Ok(text);
             }
             Op::FloorDiv | Op::Mod | Op::Pow => {
                 return Err(unknown(format!("the operator {}", op.text())));
@@ -2254,6 +2268,11 @@ impl Play<'_> {
         let (ha, hb) = (hint(a), hint(b));
         let mut left = self.expr(a, hb.as_ref(), line)?;
         let mut right = self.expr(b, ha.as_ref(), line)?;
+        for (value, other) in [(&left, &right), (&right, &left)] {
+            if other.known.as_deref().is_none_or(reads_as_value) {
+                self.reads_text(&value.given.string_params, true)?;
+            }
+        }
         if equality {
             family_names(&mut left, std::slice::from_mut(&mut right));
             family_names(&mut right, std::slice::from_mut(&mut left));
@@ -2505,6 +2524,10 @@ impl Play<'_> {
             return Ok(member(subject, format!("[{}]", codes.join(", "))));
         }
         let left = left.present()?;
+        let plain = |e: &Expr| matches!(e, Expr::Str(text) if !reads_as_value(text));
+        if items.is_none_or(|items| !items.iter().all(plain)) {
+            self.reads_text(&left.given.string_params, true)?;
+        }
         let place = match &left.ty {
             Ty::Str => None,
             t => Some(Ty::List(Box::new(t.clone()))),

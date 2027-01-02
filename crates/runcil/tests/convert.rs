@@ -16897,6 +16897,145 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     (dir, status, scenario, report)
 }
 
+/// A role with a text as its default that reads `a` in the expression `read`.
+fn text_default(name: &str, play: &str, read: &str, more: &[(&str, &str)]) -> PathBuf {
+    let task =
+        format!("- copy:\n    content: \"<{read}>\"\n    dest: /tmp/typed\n    mode: '0600'\n");
+    let mut files = vec![
+        ("site.yml", play),
+        ("roles/r/defaults/main.yml", "a: ''\n"),
+        ("roles/r/tasks/main.yml", task.as_str()),
+        (
+            "roles/outer/tasks/main.yml",
+            "- include_role: {name: r}\n  vars: {a: '{{ z }}'}\n",
+        ),
+        ("roles/outer/defaults/main.yml", "z: ''\n"),
+    ];
+    files.extend_from_slice(more);
+    layout(&format!("text-default-{name}"), &files)
+}
+
+#[test]
+fn a_condition_on_a_text_default_needs_a_text_from_the_caller() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let fallback = "{{ a | default('none', true) }}";
+    let five = "{{ 'on' if a == '5' else 'off' }}";
+    let member = "{{ 'on' if a in ['0', 'web'] else 'off' }}";
+    for (i, (read, value, accepted)) in [
+        // The text of false is true, and false is not.
+        (truth, "false", false),
+        (truth, "0", false),
+        (truth, "0.0", false),
+        (fallback, "false", false),
+        ("{{ a | ternary('on', 'off') }}", "false", false),
+        ("{{ a | default('x') | default('none', true) }}", "0", false),
+        // Both are true.
+        (truth, "true", true),
+        (truth, "5", true),
+        (fallback, "5", true),
+        (truth, "'False'", true),
+        // Python counts 5 and "5" as different.
+        (five, "5", false),
+        (member, "0", false),
+        (five, "'5'", true),
+        ("{{ 'on' if a == 'web' else 'off' }}", "false", true),
+        ("{{ 'on' if a != '' else 'off' }}", "false", true),
+        // The result of each of these is a text in Ansible too.
+        ("{{ a }}", "false", true),
+        ("{{ (a ~ '') | default('none', true) }}", "false", true),
+        ("{{ a | lower | default('none', true) }}", "false", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let calls = [
+            format!("  roles: [{{role: r, a: {value}}}]\n"),
+            format!("  tasks:\n    - include_role: {{name: r}}\n      vars: {{a: {value}}}\n"),
+            format!("  tasks:\n    - include_role: {{name: outer}}\n      vars: {{z: {value}}}\n"),
+            format!("  vars: {{a: {value}}}\n  roles: [r]\n"),
+        ];
+        for (j, call) in calls.iter().enumerate() {
+            let play = format!("- hosts: all\n  gather_facts: false\n{call}");
+            let dir = text_default(&format!("{i}-{j}"), &play, read, &[]);
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_eq!(code, i32::from(!accepted), "{read} {call}{log}");
+            assert_eq!(
+                log.contains("depends on the type of the value"),
+                !accepted,
+                "{read} {call}{log}"
+            );
+            if accepted {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{read} {call}{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[test]
+fn a_role_without_a_default_gets_a_module_for_each_type() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: r}\n      vars: {a: web}\n    - include_role: {name: r}\n      vars: {a: false}\n";
+    let dir = text_default("variants", play, "{{ 'on' if a else 'off' }}", &[]);
+    fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let source = |name: &str| fs::read_to_string(dir.join("out/roles/r").join(name)).unwrap();
+    assert!(source("r.rcl").contains("param a: string"));
+    assert!(source("r_2.rcl").contains("param a: bool"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_condition_on_a_text_default_needs_a_text_from_the_inventory() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let play = "- hosts: all\n  gather_facts: false\n  roles: [r]\n";
+    for (i, (read, value, code, message)) in [
+        (
+            truth,
+            "false",
+            1,
+            "the inventory gives a a Boolean or a number",
+        ),
+        (truth, "0", 1, "the inventory gives a a Boolean or a number"),
+        (
+            "{{ 'on' if a == '5' else 'off' }}",
+            "5",
+            1,
+            "the inventory gives a a Boolean or a number",
+        ),
+        (truth, "8080", 0, ""),
+        (truth, "'False'", 0, ""),
+        ("{{ a }}", "false", 0, "prints as true or false here"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let vars = format!("a: {value}\n");
+        let more = [
+            ("hosts.ini", "[web]\nweb1\nweb2\n"),
+            ("group_vars/web.yml", vars.as_str()),
+        ];
+        let dir = text_default(&format!("inventory-{i}"), play, read, &more);
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_eq!(status, code, "{read} {value} {log}");
+        assert!(log.contains(message), "{read} {value} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    // The role has a number as its default. A run would stop on the text.
+    let more = [("hosts.ini", "web1\n"), ("group_vars/all.yml", "a: web\n")];
+    let dir = text_default("inventory-number", play, "{{ a }}", &more);
+    fs::write(dir.join("roles/r/defaults/main.yml"), "a: 5\n").unwrap();
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 1, "{log}");
+    assert!(
+        log.contains("a value of another type than the default"),
+        "{log}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn platform_lists_keep_literal_membership_through_an_empty_list_filter() {
     let play = |test: &str| {

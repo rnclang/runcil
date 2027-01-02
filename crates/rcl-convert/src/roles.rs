@@ -83,6 +83,8 @@ struct Shared {
     /// The variables that the inventories of the input set. The type is that
     /// of all their values, if they have one.
     known: HashMap<String, Option<Ty>>,
+    /// The Booleans and numbers among their values.
+    untexted: HashMap<String, BTreeSet<Plain>>,
     /// The keys of the variables of the inventories, by the variables. A
     /// parameter for one has this name, and nothing else of a file has it.
     keys: BTreeMap<String, String>,
@@ -452,8 +454,14 @@ impl Project {
     }
 
     /// Notes a variable that an inventory sets, with the type of the value.
-    pub fn set_by_inventory(&self, name: &str, ty: Option<Ty>) {
-        let known = &mut self.shared.borrow_mut().known;
+    pub fn set_by_inventory(&self, name: &str, value: &Arg) {
+        let ty = Ty::of(value);
+        let mut shared = self.shared.borrow_mut();
+        if let Some(plain) = Plain::of(value) {
+            let values = shared.untexted.entry(name.to_owned()).or_default();
+            values.insert(plain);
+        }
+        let known = &mut shared.known;
         let ty = match known.get(name) {
             None => ty,
             Some(before) => before.as_ref().zip(ty).and_then(|(a, b)| a.common(&b)),
@@ -804,6 +812,31 @@ pub(crate) struct RoleInvocation {
     arguments: String,
 }
 
+/// A Boolean or a number that a parameter for a text can get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Plain {
+    boolean: bool,
+    /// It is known to be true, as its text is.
+    pub(crate) holds: bool,
+}
+
+impl Plain {
+    pub(crate) fn of(value: &Arg) -> Option<Plain> {
+        Plain::typed(&Ty::of(value)?, value.literal_text()?)
+    }
+
+    /// The value with this code or text.
+    fn typed(ty: &Ty, text: &str) -> Option<Plain> {
+        let boolean = *ty == Ty::Bool;
+        let holds = match ty {
+            Ty::Bool => text.eq_ignore_ascii_case("true"),
+            Ty::Int | Ty::Float => text.parse::<f64>().is_ok_and(|n| n != 0.0),
+            _ => return None,
+        };
+        Some(Plain { boolean, holds })
+    }
+}
+
 /// A module that the converter wrote.
 pub struct Module {
     sources: Option<SourceScope>,
@@ -823,6 +856,8 @@ pub struct Module {
     stale: HashSet<String>,
     /// See [`Play::compared`].
     compared: HashSet<String>,
+    /// See [`Play::weighed`].
+    weighed: HashSet<String>,
     /// The roles whose handlers the caller runs, each with its name.
     waits: BTreeMap<PathBuf, String>,
     /// See [`Play::inner_values`].
@@ -1696,6 +1731,12 @@ fn duplicates(project: &Project, key: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn untexted_reason(name: &str) -> Reason {
+    format!(
+        "the inventory gives {name} a Boolean or a number, and the role that reads it has a text as the default: a condition on it can differ. Write a text in the inventory, or a default of this type"
+    )
+}
+
 /// The type of a value that reads no variable, and of a list of such values.
 fn plain_type(value: &Arg) -> Option<Ty> {
     match value {
@@ -2168,6 +2209,7 @@ fn close(
         waits: if gives { waits } else { BTreeMap::new() },
         inner_values: std::mem::take(&mut p.inner_values),
         compared: std::mem::take(&mut p.compared),
+        weighed: std::mem::take(&mut p.weighed),
         stale: std::mem::take(&mut p.stale),
         changes: p.changed(&vars),
         runs: std::mem::take(&mut p.runs),
@@ -2229,6 +2271,12 @@ fn real_dir(dir: &Path) -> PathBuf {
 }
 
 impl Module {
+    /// Whether a condition in the module can take another branch for a value
+    /// than for its text.
+    fn tests(&self, name: &str, value: Plain) -> bool {
+        self.compared.contains(name) || self.weighed.contains(name) && !value.holds
+    }
+
     /// An error if a second run of the module in a loop reads what the first
     /// one has set. Each item gets the value of the caller here.
     fn starts_anew(&self) -> Result<(), Reason> {
@@ -3538,6 +3586,7 @@ impl Play<'_> {
         self.takes_changes(&module, crate::play::include_of(node).is_none());
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.check_inventory_types(&module, node.line)?;
         self.st
             .role_handlers
             .include(&module, Some(dir), node, inh, when)?;
@@ -3752,7 +3801,8 @@ impl Play<'_> {
             },
         };
         // `"5"` is not `5` in a comparison, and a text holds both.
-        let text = take.ty == Ty::Str && ty.is_scalar() && !module.compared.contains(&take.name);
+        let tests = Plain::typed(&ty, "").is_some_and(|value| module.tests(&take.name, value));
+        let text = take.ty == Ty::Str && ty.is_scalar() && !tests;
         let map = matches!((&take.ty, &ty), (Ty::Map(_), Ty::Record(_)));
         text || map || fits(&take.ty, &ty)
     }
@@ -4306,6 +4356,7 @@ impl Play<'_> {
         self.takes_changes(&module, false);
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.check_inventory_types(&module, node.line)?;
         self.st
             .role_handlers
             .include(&module, None, node, inh, when)?;
@@ -4427,6 +4478,7 @@ impl Play<'_> {
         self.sets_since(&module.changes.setters);
         self.nested.extend(module.sets_anyway().cloned());
         self.compared.extend(module.compared.iter().cloned());
+        self.weighed.extend(module.weighed.iter().cloned());
         let inner = module.inner_values.iter().chain(module.exports.keys());
         self.inner_values.extend(inner.cloned());
         self.asked
@@ -5345,8 +5397,78 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// An error if the inventory gives a parameter of the module a value of
+    /// another type, and a run would stop or take another branch for it.
+    fn check_inventory_types(&mut self, module: &Module, line: usize) -> Result<(), Reason> {
+        for take in module.takes.iter().filter(|take| take.ty.is_scalar()) {
+            let name = &take.name;
+            if !self.project.in_inventory(name) || !self.is_open(name) {
+                continue;
+            }
+            if take.ty != Ty::Str {
+                let ty = self.project.inventory_type(name);
+                if ty.is_some_and(|ty| ty.is_scalar() && !fits(&take.ty, &ty)) {
+                    return Err(format!(
+                        "the inventory gives {name} a value of another type than the default that the module {} has for it",
+                        module.name
+                    ));
+                }
+                continue;
+            }
+            let values = self.untexted(name);
+            if values.iter().any(|value| module.tests(name, *value)) {
+                return Err(untexted_reason(name));
+            }
+            if values.iter().any(|value| value.boolean) {
+                self.note(
+                    line,
+                    format!("the inventory gives {name} a Boolean, and {} takes a text: it prints as true or false here, and as True or False in Ansible", module.name),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the value of `name` here comes from outside of the playbook.
+    fn is_open(&self, name: &str) -> bool {
+        let given = self.outer.hints.contains_key(name);
+        !given
+            && match self.lookup(name) {
+                None => true,
+                Some(Found::Bound(b)) => {
+                    let own = self.st.takes.iter().any(|take| take.ident == b.ident);
+                    own && !self.st.local.contains(&b.ident)
+                }
+                Some(_) => false,
+            }
+    }
+
+    /// The Booleans and numbers that the inventory can give to `name` here.
+    fn untexted(&self, name: &str) -> BTreeSet<Plain> {
+        let shared = self.project.shared.borrow();
+        let values = shared.untexted.get(name).filter(|_| self.is_open(name));
+        values.cloned().unwrap_or_default()
+    }
+
+    /// Remembers that a condition reads the text of the parameters `idents`.
+    /// With `any`, it compares them, and else only an empty one counts.
+    pub(crate) fn reads_text(&mut self, idents: &[String], any: bool) -> Result<(), Reason> {
+        let names = self.names_of(idents.iter().map(String::as_str));
+        for name in names {
+            let values = self.untexted(&name);
+            if values.iter().any(|value| any || !value.holds) {
+                return Err(untexted_reason(&name));
+            }
+            match any {
+                true => self.compared.insert(name),
+                false => self.weighed.insert(name),
+            };
+        }
+        Ok(())
+    }
+
     /// The source of a value for a parameter of a module.
-    fn fitting(&self, module: &Module, take: &Take, t: Typed) -> Result<String, Reason> {
+    fn fitting(&mut self, module: &Module, take: &Take, t: Typed) -> Result<String, Reason> {
         let name = &take.name;
         if t.secret {
             return Err(format!(
@@ -5372,10 +5494,29 @@ impl Play<'_> {
                 )
             });
         }
+        if take.ty == Ty::Str && t.ty == Ty::Str {
+            // The name can be another one here than in the module.
+            if module.compared.contains(name) {
+                self.reads_text(&t.given.string_params, true)?;
+            }
+            if module.weighed.contains(name) {
+                self.reads_text(&t.given.string_params, false)?;
+            }
+        }
         if fits(&take.ty, &t.ty) {
             return Ok(t.code);
         }
         if take.ty == Ty::Str && t.ty.is_scalar() {
+            let value = Plain::typed(&t.ty, &t.code).map(|value| Plain {
+                holds: value.holds || self.st.true_values.contains(&t.code),
+                ..value
+            });
+            if value.is_some_and(|value| module.tests(name, value)) {
+                return Err(format!(
+                    "the module {} takes {name} as a text, and a condition in it depends on the type of the value here: give it a text, or give the role a default of this type",
+                    module.name
+                ));
+            }
             return Ok(Typed::joined(t.into_parts()?).code);
         }
         Err(format!(

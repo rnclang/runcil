@@ -306,6 +306,8 @@ pub struct State {
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
+    /// The names of Booleans and numbers that are true, as their texts are.
+    pub(crate) true_values: HashSet<String>,
     /// How many elements the lists of the play have that the input writes out.
     pub(crate) sizes: HashMap<String, usize>,
     /// The modules whose handlers run before those of the file, and have a
@@ -988,6 +990,10 @@ pub struct Play<'a> {
     /// The variables that a condition compares, also in the modules that this
     /// file invokes.
     pub(crate) compared: HashSet<String>,
+    /// The variables that a test reads as a text, which is true unless it is
+    /// empty, also in the modules that this file invokes. `false` and 0 are
+    /// not true in Ansible, and the texts of them are.
+    pub(crate) weighed: HashSet<String>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
@@ -1074,6 +1080,7 @@ impl<'a> Play<'a> {
             published: BTreeMap::new(),
             exports: BTreeMap::new(),
             compared: HashSet::new(),
+            weighed: HashSet::new(),
             protects: BTreeSet::new(),
             left: HashMap::new(),
             mixed: HashSet::new(),
@@ -4774,6 +4781,9 @@ impl<'a> Play<'a> {
     fn remember(&mut self, ident: &str, arg: &Arg, default: bool) {
         if let (Arg::List(items), false) = (arg, default) {
             self.st.sizes.insert(ident.to_owned(), items.len());
+        }
+        if !default && crate::roles::Plain::of(arg).is_some_and(|value| value.holds) {
+            self.st.true_values.insert(ident.to_owned());
         }
         let reads: Reads = names_read(arg)
             .into_iter()
