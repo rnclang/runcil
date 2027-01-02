@@ -2659,16 +2659,16 @@ impl<'a> Play<'a> {
         when: &[Typed],
     ) -> Result<Repetition, Reason> {
         let flatten = keyword == "with_items";
+        let sequence = matches!(keyword, "loop" | "with_items" | "with_list");
         let input = match keyword {
             "with_dict" => Some(dict_items(l)?),
-            "loop" => loop_input(l).ok().flatten(),
-            _ if condition.is_some() => loop_input(l).ok().flatten(),
+            _ if sequence || condition.is_some() => loop_input(l).ok().flatten(),
             _ => None,
         };
         self.st.source = None;
-        if matches!(keyword, "loop" | "with_items" | "with_list")
-            && let Some(e) = loop_input(l).ok().flatten()
-            && let Some(repetition) = self.each_result(&e, name, l.line)?
+        if sequence
+            && let Some(e) = &input
+            && let Some(repetition) = self.each_result(e, name, l.line)?
         {
             return Ok(repetition);
         }

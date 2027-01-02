@@ -43,6 +43,22 @@ cat >site.yml <<'YAML'
       loop: "{{ folders.files }}"
       loop_control: {loop_var: folder}
       when: folders.files | length > 0
+    - copy:
+        dest: "{{ out }}/file-{{ item.path | basename }}"
+        mode: "0600"
+        content: "{{ item.path }}"
+      with_items: "{{ cfg.files }}"
+    - copy:
+        dest: "{{ out }}/dir-{{ entry.path | basename }}"
+        mode: "0600"
+        content: "{{ entry.path }}"
+      with_list: "{{ folders.files }}"
+      loop_control: {loop_var: entry}
+    - copy:
+        dest: "{{ out }}/unexpected"
+        mode: "0600"
+        content: "{{ item.path }}"
+      with_items: "{{ empty.files }}"
     - template:
         src: listing.j2
         dest: "{{ out }}/listing"
@@ -81,7 +97,7 @@ for side in ansible direct converted; do
     entry=site.yml
     if [ "$side" = converted ]; then entry=export/site.rcl; fi
     for phase in preview apply repeat; do
-        changes=4
+        changes=10
         if [ "$phase" = repeat ]; then changes=0; fi
         flag=
         if [ "$side" = ansible ]; then
@@ -89,7 +105,7 @@ for side in ansible direct converted; do
             ansible-playbook -c local -i localhost, site.yml \
                 -e "{\"out\":\"$out\",\"root\":\"$root\"}" $flag >log ||
                 { cat log; exit 1; }
-            tasks=3
+            tasks=5
             if [ "$phase" = repeat ]; then tasks=0; fi
             grep -E "changed=$tasks .*failed=0" log
         else
@@ -97,7 +113,7 @@ for side in ansible direct converted; do
             "$runcil" run "$entry" --root "$root" --out "$out" $flag >log 2>&1 ||
                 { cat log; exit 1; }
             if [ "$phase" = preview ]; then
-                grep -F 'Dry run: 4 operations planned, 0 steps unknown' log || { cat log; exit 1; }
+                grep -F "Dry run: $changes operations planned, 0 steps unknown" log || { cat log; exit 1; }
             else
                 grep -F ", $changes changed," log || { cat log; exit 1; }
             fi
@@ -109,6 +125,14 @@ for side in ansible direct converted; do
         else
             printf '%s' "$root/source/empty" | cmp - "$out/empty"
             printf '%s' "$root/source/nested" | cmp - "$out/nested"
+            for name in 'zeta.cfg' 'a b.conf' 'one
+two.cfg' "a\$(touch MARK)"; do
+                printf '%s' "$root/linked/$name" | cmp - "$out/file-$name"
+            done
+            for name in empty nested; do
+                cmp "$out/$name" "$out/dir-$name"
+            done
+            test ! -e "$out/unexpected"
             test -s "$out/sequence"
             diff -r "$work/ansible" "$out"
         fi
