@@ -307,10 +307,12 @@ tests of the reader.
 
 ### Reproduce the pinned SSH deployment
 
-This capture uses the current controller. Its `controller.pin` is null.
-The author locked core 2.11.12 in `Pipfile.lock`. A fresh comparison on
-the [author's controller](../tests/deployments/controllers/p0070.json)
-is required for migration credit.
+By default this capture uses the [author's controller](../tests/deployments/controllers/p0070.json).
+At the selected revision, `Pipfile.lock` pins Ansible 4.2.0 and core
+2.11.12 with Python 3.8. The comparison uses the final 3.8 patch.
+`--current` selects the separate observation with core 2.22.1 and the
+target's Python 3.14.11. Its `controller.pin` is null. It earns no credit
+for the migration and keeps the data substitution visible in the survey.
 
 The [SSH capture](../tests/deployments/capture_ssh.py) runs p0070 on
 Alpine 3.25.1 amd64. Use the same CLI and toolchain requirements as for
@@ -333,10 +335,23 @@ needed or shipped. The collector records the original data blob identifier,
 the replacement digest and the five unmodified Git blobs in `run.json`.
 It rejects extra files, links and changes to the logic before conversion.
 
-Use the Alpine image digest in the capture script. Prepare the 55 Alpine
-packages and three wheels in [files.sha256](../tests/deployments/ssh/files.sha256)
-from the Alpine 3.25 x86_64 repositories and PyPI. The target installs
-these files offline. As with the upgrade, supply a new output directory.
+Use the Alpine image digest in the capture script. Put the 55 Alpine
+packages in [files.sha256](../tests/deployments/ssh/files.sha256) in the
+package directory. They come from the Alpine 3.25 x86_64 repositories.
+For the author version include the ten named PyPI archives and the original
+`Pipfile.lock` alongside these packages. Verify all hashes against the pin.
+Make the Python image whose Linux amd64 digest is `python@linux/amd64`
+available in the same Docker context. For `--current` use the three wheels
+from `files.sha256` instead of the historical dependencies.
+
+The [builder](../tests/deployments/ssh/prepare.sh) runs offline as an
+unprivileged user in the pinned Python image. It checks every input
+archive, unpacks the CLI and the bundled collections, and copies their
+interpreter with its own loader and shared libraries. Only the Ansible
+target receives this archive. Its interpreter runs both the controller and
+local Ansible modules. The target keeps Alpine's system Python and libc.
+The capture checks the reported Python and Ansible versions against the
+selected mode. Give each run a new output directory.
 
 ```sh
 python3 -B tests/deployments/capture_ssh.py \

@@ -15,9 +15,26 @@ printf '[discourse]\ntest_server ansible_connection=local\n' >/case/inventory.in
 # Install the pinned packages without contacting any repository.
 cd deps
 apk add -q --no-network ./*.apk
-mkdir -p "$PYTHONPATH"
-for wheel in *.whl; do python3 -m zipfile -e "$wheel" "$PYTHONPATH"; done
-python3 -c 'import ansible, sys; sys.exit(ansible.__version__ != "2.22.1")'
+if [ "$side" = ansible ]; then
+    if [ -f /case/controller.tar.gz ]; then
+        cd /case
+        tar xzf controller.tar.gz
+        cd py38
+        ln -s site/ansible/cli/scripts/ansible_cli_stub.py ansible-playbook
+        cat >python3 <<'PY38'
+#!/bin/sh
+root=/case/py38
+export PYTHONHOME=$root PYTHONPATH=$root/site LOCPATH=$root
+exec "$root/gnu/ld-linux-x86-64.so.2" --library-path "$root/gnu" "$root/bin38" "$@"
+PY38
+        chmod +x python3
+        export ANSIBLE_PYTHON_INTERPRETER=/case/py38/python3
+    else
+        mkdir -p "$PYTHONPATH"
+        for wheel in *.whl; do python3 -m zipfile -e "$wheel" "$PYTHONPATH"; done
+    fi
+    "$ANSIBLE_PYTHON_INTERPRETER" -c 'import ansible, platform; print("controller", ansible.__version__, platform.python_version())'
+fi
 
 # A container has not booted. Set up OpenRC and start a real server.
 cd /run
@@ -71,7 +88,12 @@ for ph in preview apply repeat; do
     before=$(pid)
     echo "begin $side $ph"
     if [ "$side" = ansible ]; then
-        set -- python3 -m ansible.cli.playbook -c local -i /case/inventory.ini playbooks/discourse.yml
+        if [ -f /case/controller.tar.gz ]; then
+            set -- "$ANSIBLE_PYTHON_INTERPRETER" /case/py38/ansible-playbook
+        else
+            set -- python3 -m ansible.cli.playbook
+        fi
+        set -- "$@" -c local -i /case/inventory.ini playbooks/discourse.yml
         if [ "$ph" = preview ]; then set -- "$@" --check; fi
     else
         set -- "./$side" --no-history --events json

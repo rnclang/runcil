@@ -1,12 +1,14 @@
 """Reproduce the reviewed p0070 SSH deployment on disposable Alpine targets."""
 
 import hashlib
+from functools import partial
 from pathlib import Path
 import subprocess
 
 from capture import arguments, dependencies, git_blob, record
 import check
 from check import require
+from ssh import controller
 from ssh.review import observation
 
 FIXTURE = Path(__file__).resolve().parent / "ssh"
@@ -61,13 +63,17 @@ def review_notes(text):
 
 
 def main():
-    args = arguments(__doc__, "--project")
+    args = arguments(__doc__, "--project", current=True)
     files = sources(args.project)
-    target = {**files, **dependencies(FIXTURE, args.packages, ".apk")}
+    target = {**files, **dependencies(FIXTURE, args.packages, ".apk", wheels=args.current)}
+    extra = {}
+    if not args.current:
+        extra["controller.tar.gz"] = controller.prepare(args.context, args.packages)
     review = dict(logic=LOGIC, replacement=dict(path=DATA, original_blob=ORIGINAL,
                   synthetic_sha256=SYNTHETIC, users=["fixturea", "fixtureb"]))
-    record(args, "p0070", IMAGE, target, files, review_notes, observation,
-           options=("--role-dir", "roles"), shell="sh", review=review)
+    review["controller"] = None if args.current else controller.PIN
+    record(args, "p0070", IMAGE, target, files, review_notes, partial(observation, current=args.current),
+           options=("--role-dir", "roles"), shell="sh", review=review, reference_files=extra)
 
 
 if __name__ == "__main__":
