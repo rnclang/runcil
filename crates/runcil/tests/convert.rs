@@ -13502,6 +13502,26 @@ fn mixed_template_fields_keep_their_types_outside_simple_insertions() {
             true,
         ),
         (
+            "key",
+            "{% for k, v in settings.items() if k != 'x' %}{{ k }}={{ v }};{% endfor %}",
+            true,
+        ),
+        (
+            "keys",
+            "{% for k, v in settings | dictsort if k in ['a', 'a-b'] %}{{ k | upper }}:{{ v }}{% endfor %}",
+            true,
+        ),
+        (
+            "both",
+            "{% for k, v in settings.items() if k == 'z' and v != 0 %}{{ v }}{% endfor %}",
+            false,
+        ),
+        (
+            "indirect",
+            "{% for k, v in settings.items() if k in [v] %}{{ k }}{% endfor %}",
+            false,
+        ),
+        (
             "branch",
             "{% for k, v in settings.items() %}{% if v %}{{ k }}{% endif %}{% endfor %}",
             false,
@@ -13559,6 +13579,30 @@ fn mixed_template_fields_keep_their_types_outside_simple_insertions() {
             fs::remove_dir_all(dir).unwrap();
         }
     }
+}
+
+#[test]
+fn mixed_template_fields_expand_a_task_record_once() {
+    let fields = (0..31)
+        .map(|i| format!("          k{i}: '{{{{ shared }}}}'\n"))
+        .collect::<String>();
+    let play = format!(
+        "- hosts: all\n  gather_facts: false\n  tasks:\n    - template: {{src: config.j2, dest: /sample}}\n      vars:\n        shared: 9000\n        settings:\n{fields}          mode: fast\n"
+    );
+    let body = "{% for k, v in settings.items() %}{{ k }}={{ v }};{% endfor %}";
+    let dir = layout(
+        "mixed-many-fields",
+        &[("site.yml", &play), ("templates/config.j2", body)],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let source = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert_eq!(source.matches("9000").count(), 31, "{source}");
+    for entry in ["site.yml", "out/site.rcl"] {
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+        assert_eq!(code, 0, "{log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

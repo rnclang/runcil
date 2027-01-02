@@ -51,8 +51,8 @@ struct Position {
     index: Option<String>,
 }
 
-/// A loop that only interpolates names can print a fixed record with
-/// different scalar types. Any test or expression needs the original types.
+/// A loop that only prints its value can take a record of different scalar
+/// types. Its key is a string in all cases, including in a loop filter.
 #[derive(Clone, Copy)]
 struct LoopInput<'a> {
     list: &'a Expr,
@@ -60,11 +60,14 @@ struct LoopInput<'a> {
 }
 
 impl<'a> LoopInput<'a> {
-    fn new(list: &'a Expr, test: Option<&Expr>, body: &[Node]) -> Self {
-        let print_only = test.is_none()
-            && body
-                .iter()
-                .all(|node| matches!(node, Node::Text(..) | Node::Insert(Expr::Name(_), _)));
+    fn new(value: &str, list: &'a Expr, test: Option<&Expr>, body: &[Node]) -> Self {
+        let independent = |e: &Expr| crate::sets::reads(e, &|n| n == value).is_none();
+        let print_only = test.is_none_or(independent)
+            && body.iter().all(|node| match node {
+                Node::Text(..) | Node::Insert(Expr::Name(_), _) => true,
+                Node::Insert(e, _) => independent(e),
+                Node::If(..) | Node::For { .. } => false,
+            });
         Self { list, print_only }
     }
 }
@@ -836,7 +839,7 @@ impl Play<'_> {
         body: &[Node],
         line: usize,
     ) -> Result<String, Reason> {
-        let input = LoopInput::new(list, test, body);
+        let input = LoopInput::new(names.0, list, test, body);
         self.over(names, input, None, true, line, |p, each, _| {
             let test = test.map(|t| p.truth(t, line)).transpose()?;
             let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
@@ -998,7 +1001,7 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Insertion, Reason> {
         let at = self.st.render.as_ref().map_or(1, |r| r.at);
-        let input = LoopInput::new(list, test, body);
+        let input = LoopInput::new(names.0, list, test, body);
         if self.in_loop() {
             return self.over(names, input, None, true, line, |p, each, _| {
                 let test = test.map(|t| p.truth(t, line)).transpose()?;

@@ -1794,8 +1794,10 @@ template.
   For instance, with `options: {port: 9000, mode: fast, enabled: false}`,
   `{% for k, v in options.items() %}{{ k }}={{ v }} {% endfor %}` writes
   `port=9000 mode=fast enabled=False `. This works for literal text and
-  simple insertions of names. Keys can include punctuation. The template
-  receives the ordered pairs, so `a.b` and `a-b` stay distinct.
+  direct insertions of `v`. A loop filter such as `if k != 'port'` or an
+  insertion such as `{{ k | upper }}` can still use the key. Keys can include
+  punctuation. The template receives the ordered pairs, so `a.b` and `a-b`
+  stay distinct.
   A loop filter, condition or expression that
   needs different value types is reported. In particular, a test of `v` must
   see the Boolean `false` instead of the nonempty text `False`.
