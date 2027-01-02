@@ -388,6 +388,16 @@ fn decimal_field(mut pattern: &str) -> Option<(String, usize, String)> {
 }
 
 impl Play<'_> {
+    /// Track a string supplied by the caller, including a parameter
+    /// read directly by a file name instead of through an expression.
+    pub(crate) fn track_string_param(&self, given: &mut Given, ident: &str) {
+        if self.st.takes.iter().any(|t| t.ident == ident)
+            && !given.string_params.iter().any(|p| p == ident)
+        {
+            given.string_params.push(ident.into());
+        }
+    }
+
     /// Translates an expression. `want` is the type that its place needs, if
     /// one is known: a variable that nothing defines gets it. What is computed
     /// from a secret is one too, whatever the operation and its type.
@@ -434,11 +444,8 @@ impl Play<'_> {
             Expr::None => Err("none is converted only in a comparison".into()),
             Expr::Name(n) => {
                 let mut value = self.named(n, want, line)?;
-                if value.ty == Ty::Str
-                    && self.st.takes.iter().any(|t| t.ident == value.code)
-                    && !value.given.string_params.contains(&value.code)
-                {
-                    value.given.string_params.push(value.code.clone());
+                if value.ty == Ty::Str {
+                    self.track_string_param(&mut value.given, &value.code);
                 }
                 Ok(value)
             }
@@ -4042,19 +4049,7 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
-        let mut also_false = false;
-        for (name, value) in args
-            .named
-            .iter()
-            .map(|(n, v)| (n.as_str(), v))
-            .chain(args.list.get(1).map(|v| ("boolean", v)))
-        {
-            match (name, value) {
-                ("boolean", Expr::Bool(b)) => also_false = *b,
-                ("default_value", _) if args.list.is_empty() => {}
-                _ => return Err("default with these arguments is not converted".into()),
-            }
-        }
+        let (fallback, also_false) = crate::sets::default_args(args)?;
         // An element is a mapping with this key, or the text that the key has.
         if let Expr::Attr(base, key) = e
             && crate::uses::stands_for(e, "default", args)
@@ -4072,7 +4067,7 @@ impl Play<'_> {
             }
         }
         let empty = Expr::Str(String::new());
-        let other = crate::sets::fallback(args).unwrap_or(&empty);
+        let other = fallback.unwrap_or(&empty);
         let omit = matches!(other, Expr::Name(n) if n == "omit");
         if omit {
             return self.omitted(e, want, line);

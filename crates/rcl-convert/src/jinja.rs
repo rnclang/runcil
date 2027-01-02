@@ -595,6 +595,11 @@ impl Parser {
                 self.at += 2;
                 out.named.push((name, self.condition()?));
             } else {
+                if !out.named.is_empty() {
+                    return Err(Error(
+                        "a positional argument follows a named argument".into(),
+                    ));
+                }
                 out.list.push(self.condition()?);
             }
             if !self.sign(",") {

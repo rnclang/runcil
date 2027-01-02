@@ -3942,7 +3942,14 @@ impl Play<'_> {
         module.chosen.iter().all(|chosen| {
             let name = &chosen.name;
             let texts = match self.lookup(name) {
-                Some(Found::Value(v)) => v.literal_text().map(str::to_owned).into_iter().collect(),
+                Some(Found::Value(v)) => {
+                    // A computed argument has no literal text. Recheck it
+                    // with the values of this call before choosing a module.
+                    let Some(text) = v.literal_text() else {
+                        return false;
+                    };
+                    vec![text.to_owned()]
+                }
                 Some(Found::Bound(b)) => b.known.map_or(b.given.texts, |text| vec![text]),
                 Some(Found::Hidden(_)) | None => {
                     let hint = self.outer.hints.get(name);

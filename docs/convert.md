@@ -1487,6 +1487,27 @@ that the input has for it.
   ends the run if the variable has another value: the scenario does not have
   that file.
 
+When the value is known, `src: "site-{{ choice | default('other', true) }}.conf"`
+selects `site-other.conf` for an empty string, `false` or zero. The string
+`"False"` selects `site-False.conf`. Without the second argument an empty
+string selects `site-.conf`. The filter also accepts the name `d` and the
+named arguments `default_value` and `boolean`. The flag must be a literal
+boolean. An unknown source still needs a rewrite.
+
+When a file name depends on a string parameter of a role, each caller
+must supply a string or use the string default. The converter reports
+other types before choosing a file. For example, if the default is
+`"False"` and a caller passes `false`, converting that argument to text
+would select the wrong file. This check also applies to nested roles.
+A caller can compute a string, for example `"{{ name }}-copy"`. When
+another call computes a different name, its module needs the files that
+the new expression can select.
+
+Filters apply in order. With `choice: "dir/"`, `choice | basename | default('other', true)`
+selects `other` because the last path component is empty. `basename` needs
+a string and takes no arguments. The converter reports unsupported or
+duplicate arguments even if a file with the resulting name exists.
+
 ## Expressions
 
 The converter reads the expressions of Jinja2 in strings, in conditions and

@@ -15596,6 +15596,157 @@ fn fixed_configuration_keys_do_not_replace_a_callers_map() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn computed_sources_accept_text_produced_by_a_caller() {
+    for (i, (value, extra)) in [
+        ("{{ name2 }}", ""),
+        ("{{ name2 }}-y", ""),
+        ("{{ 'x' if enabled else 'real' }}", ""),
+        ("{{ item }}", "      loop: [x, real]\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (module, folder) in [("copy", "files"), ("template", "templates")] {
+            let play = format!(
+                "- hosts: localhost\n  gather_facts: false\n  vars: {{name2: x, enabled: true}}\n  tasks:\n    - include_role: {{name: show}}\n      vars: {{choice: \"{value}\"}}\n{extra}"
+            );
+            let task = format!(
+                "- {module}:\n    src: \"pick-{{{{ choice }}}}.txt\"\n    dest: /tmp/unused\n"
+            );
+            let dir = layout(
+                &format!("source-text-{module}-{i}"),
+                &[
+                    ("site.yml", &play),
+                    ("roles/show/tasks/main.yml", &task),
+                    ("roles/show/defaults/main.yml", "choice: real\n"),
+                    (&format!("roles/show/{folder}/pick-real.txt"), "default\n"),
+                    (&format!("roles/show/{folder}/pick-x.txt"), "one\n"),
+                    (&format!("roles/show/{folder}/pick-x-y.txt"), "two\n"),
+                ],
+            );
+            for args in [
+                ["convert", "site.yml", "-o", "out"],
+                ["check", "--os", "linux", "site.yml"],
+            ] {
+                let (code, log) = runcil(&dir, &args);
+                assert_eq!(code, 0, "{value}/{module}: {log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn computed_sources_check_every_caller_before_choosing_files() {
+    for (i,(caller, default, filter)) in [
+        ("roles: [{role: show, choice: false}]", "False", " | default('other', true)"),
+        ("vars: {choice: 0}\n  roles: [show]", "0", " | d('other', boolean=true)"),
+        ("tasks:\n    - include_role: {name: show}\n      vars: {choice: 0.0}", "0.0", " | default('other', true)"),
+        ("roles: [{role: outer, choice: false}]", "False", " | default('other', true)"),
+        ("tasks:\n    - include_role: {name: show}\n    - include_role: {name: show}\n      vars: {choice: 1}", "real", ""),
+        ("roles: [{role: show, choice: true}]", "real", " | basename"),
+    ].into_iter().enumerate() {
+        for (module, folder) in [("copy","files"), ("template","templates")] {
+            let play = format!("- hosts: localhost\n  gather_facts: false\n  {caller}\n");
+            let task = format!("- {module}:\n    src: \"pick-{{{{ choice{filter} }}}}.txt\"\n    dest: /tmp/unused\n");
+            let dir = layout(&format!("source-caller-{module}-{i}"), &[
+                ("site.yml", &play),
+                ("roles/outer/tasks/main.yml", "- include_role: {name: show}\n"),
+                ("roles/show/tasks/main.yml", &task),
+                ("roles/show/defaults/main.yml", &format!("choice: '{default}'\n")),
+                (&format!("roles/show/{folder}/pick-{default}.txt"),"default\n"),
+                (&format!("roles/show/{folder}/pick-other.txt"),"fallback\n"),
+                (&format!("roles/show/{folder}/pick-1.txt"),"one\n"),
+                (&format!("roles/show/{folder}/pick-True.txt"),"yes\n"),
+            ]);
+            for args in [
+                ["convert", "site.yml", "-o", "out"],
+                ["check", "--os", "linux", "site.yml"],
+            ] {
+                let (code, log) = runcil(&dir, &args);
+                assert_ne!(code, 0, "{caller}/{module}: {log}");
+                assert!(log.contains("choice") && log.contains("type"), "{caller}/{module}: {log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn computed_source_filters_cannot_ignore_arguments() {
+    for (i, filter) in [
+        "default('real', boolean='true')",
+        "default('real', incorrect=true)",
+        "default('real', false, true)",
+        "default('real', boolean=false, boolean=true)",
+        "default('real', false, boolean=true)",
+        "default('real', default_value='other')",
+        "default(boolean=true, 'real')",
+        "basename('ignored')",
+        "basename(strip=true)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (module, folder) in [("copy", "files"), ("template", "templates")] {
+            let play = format!(
+                "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - {module}:\n        src: \"pick-{{{{ choice | {filter} }}}}.txt\"\n        dest: /tmp/unused\n      vars: {{choice: real}}\n"
+            );
+            let dir = layout(
+                &format!("source-filter-{module}-{i}"),
+                &[
+                    ("site.yml", &play),
+                    (&format!("{folder}/pick-real.txt"), "unwanted\n"),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_ne!(code, 0, "{module}/{filter}: {log}");
+            assert!(log.contains("not converted:"), "{module}/{filter}: {log}");
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", "site.yml"]);
+            assert_ne!(code, 0, "{module}/{filter}: {log}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_default_arguments_stop_in_task_strings_and_in_templates() {
+    for (i, filter) in [
+        "default('real', true, true)",
+        "default('real', true, boolean=false)",
+        "d('real', boolean=true, boolean=false)",
+        "default(boolean=true, 'real')",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expr = format!("{{{{ choice | {filter} }}}}");
+        let template = format!("{{% set choice = '' %}}{expr}\n");
+        let msg = format!("debug: {{msg: \"{expr}\"}}");
+        for (j, task) in [msg.as_str(), "template: {src: data.j2, dest: /tmp/unused}"]
+            .into_iter()
+            .enumerate()
+        {
+            let play = format!(
+                "- hosts: localhost\n  gather_facts: false\n  vars: {{choice: ''}}\n  tasks:\n    - {task}\n"
+            );
+            let dir = layout(
+                &format!("default-args-{i}-{j}"),
+                &[("site.yml", &play), ("templates/data.j2", &template)],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_ne!(code, 0, "{task}/{filter}: {log}");
+            assert!(log.contains("not converted:"), "{task}/{filter}: {log}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 #[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));

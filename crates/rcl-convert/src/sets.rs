@@ -233,7 +233,7 @@ impl Names {
             Expr::Filter(a, n, more)
                 if self.leaves_out(a) && matches!(n.as_str(), "default" | "d") =>
             {
-                match fallback(more) {
+                match default_args(more)?.0 {
                     Some(default) => self.fill(default)?,
                     None => Expr::Str(String::new()),
                 }
@@ -241,6 +241,7 @@ impl Names {
             Expr::Test(a, n, _) if self.leaves_out(a) && n == "defined" => Expr::Bool(false),
             Expr::Test(a, n, _) if self.leaves_out(a) && n == "undefined" => Expr::Bool(true),
             Expr::Filter(a, n, more) if self.sets(a) && matches!(n.as_str(), "default" | "d") => {
+                default_args(more)?;
                 or_default(&self.fill(a)?, n, &args(more)?)
             }
             Expr::Filter(a, n, more) => Expr::Filter(one(a)?, n.clone(), args(more)?),
@@ -334,10 +335,33 @@ impl Names {
 
 const TOO_LONG: &str = "gives a value that is too long for one expression";
 
-/// The value that the filter `default` with these arguments gives.
+/// Check both arguments before a template, expression or source path
+/// chooses a branch of the filter. A missing fallback means empty text.
+pub(crate) fn default_args(args: &Args) -> Result<(Option<&Expr>, bool), Reason> {
+    const INVALID: &str = "default with these arguments is not converted";
+    if args.list.len() > 2 {
+        return Err(INVALID.into());
+    }
+    let mut value = args.list.first();
+    let mut flag = args.list.get(1);
+    for (name, arg) in &args.named {
+        match name.as_str() {
+            "default_value" if value.is_none() => value = Some(arg),
+            "boolean" if flag.is_none() => flag = Some(arg),
+            _ => return Err(INVALID.into()),
+        }
+    }
+    let also_false = match flag {
+        None => false,
+        Some(Expr::Bool(b)) => *b,
+        _ => return Err(INVALID.into()),
+    };
+    Ok((value, also_false))
+}
+
+/// The fallback used to infer types before conversion checks the arguments.
 pub(crate) fn fallback(args: &Args) -> Option<&Expr> {
-    let named = || args.named.iter().find(|(n, _)| n == "default_value");
-    args.list.first().or_else(|| named().map(|(_, e)| e))
+    default_args(args).ok()?.0
 }
 
 /// Whether an expression has a value wherever Ansible does not fail.
