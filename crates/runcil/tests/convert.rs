@@ -24834,6 +24834,151 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn legacy_vars_keep_mapping_scope_and_last_value() {
+    let reader = "    - debug: {msg: 'read={{ color }}'}\n";
+    for (i, body) in [
+        "  vars: VALUE\n  tasks:\n    - debug: {msg: 'read={{ color }}'}\n",
+        "  tasks:\n    - debug: {msg: 'read={{ color }}'}\n      vars: VALUE\n",
+        "  tasks:\n    - block:\n        - debug: {msg: 'read={{ color }}'}\n      vars: VALUE\n",
+        "  tasks:\n    - ansible.builtin.include_role: {name: sample}\n      vars: VALUE\n",
+        "  pre_tasks:\n    - debug: {msg: 'read={{ color }}'}\n      vars: VALUE\n",
+        "  post_tasks:\n    - debug: {msg: 'read={{ color }}'}\n      vars: VALUE\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (j, (mapping, list)) in [
+            ("{color: green}", "[{color: green}]"),
+            ("{color: green}", "[{color: red}, {}, {color: green}]"),
+            ("{color: 'off'}", "[{color: 'off'}]"),
+            (
+                "{color: '{{ shade }}', shade: amber}",
+                "[{color: '{{ shade }}'}, {shade: amber}]",
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let convert = |vars: &str, old: bool| {
+                let play = format!(
+                    "- hosts: localhost\n  gather_facts: false\n{}",
+                    body.replace("VALUE", vars)
+                );
+                let dir = layout(
+                    &format!("vars-list-{i}-{j}-{old}"),
+                    &[
+                        ("site.yml", &play),
+                        ("roles/sample/tasks/main.yml", reader.trim_start()),
+                    ],
+                );
+                let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+                assert_eq!(code, 0, "{i}/{j}/{old}: {log}");
+                assert_eq!(log.contains("before 2.18"), old, "{i}/{j}: {log}");
+                let source = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+                let _ = fs::remove_dir_all(dir);
+                source
+            };
+            assert_eq!(convert(mapping, false), convert(list, true), "{i}/{j}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_vars_require_every_entry_and_key_to_be_valid() {
+    for (i, entry) in [
+        "bad",
+        "null",
+        "[value]",
+        "{bad-name: value}",
+        "{class: value}",
+        "{yes: value}",
+        "{4: value}",
+        "{'{{ key }}': value}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - debug: {{msg: reachable}}\n      vars:\n        - {entry}\n        - color: green\n"
+        );
+        let dir = layout(&format!("vars-bad-{i}"), &[("site.yml", &play)]);
+        for args in [
+            &["convert", "site.yml", "-o", "out"][..],
+            &["check", "site.yml"],
+        ] {
+            let (code, log) = runcil(&dir, args);
+            assert_ne!(code, 0, "{entry}: {log}");
+            assert!(
+                log.contains("site.yml:6") && log.contains("vars"),
+                "{entry}: {log}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_vars_leave_data_alone_and_report_ambiguous_mappings() {
+    let data = "- hosts: localhost\n  gather_facts: false\n  vars: {payload: {vars: [blue, green]}}\n  tasks:\n    - debug: {msg: \"{{ payload.vars | join(',') }}\"}\n";
+    let dir = layout("vars-as-data", &[("site.yml", data)]);
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    assert!(!log.contains("before 2.18"), "{log}");
+    let out = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(out.contains("blue") && out.contains("green"), "{out}");
+    let _ = fs::remove_dir_all(dir);
+
+    let conflict = "- hosts: localhost\n  gather_facts: false\n  vars:\n    - palette: {a: red}\n    - palette: {b: gray}\n  tasks:\n    - debug: {msg: ready}\n";
+    let dir = layout("vars-overlap", &[("site.yml", conflict)]);
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_ne!(code, 0, "{log}");
+    assert!(
+        log.contains("site.yml:5") && log.contains("hash_behaviour"),
+        "{log}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_vars_report_the_original_included_file_without_the_private_key_or_value() {
+    let play =
+        "- hosts: localhost\n  gather_facts: false\n  tasks:\n    - include_tasks: tasks.yml\n";
+    let tasks = "- debug: {msg: skipped}\n  no_log: true\n  vars:\n    - bad-key-marker: bad-value-marker\n";
+    let dir = layout(
+        "vars-bad-include",
+        &[("site.yml", play), ("tasks.yml", tasks)],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_ne!(code, 0, "{log}");
+    assert!(log.contains("tasks.yml:4") && log.contains("vars"), "{log}");
+    assert!(!log.contains("marker"), "{log}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_vars_in_a_static_role_cannot_guess_visibility() {
+    for (i, section) in [
+        "  roles:\n    - role: sample\n      vars: [{color: green}]\n  tasks:\n",
+        "  tasks:\n    - ansible.builtin.import_role: {name: sample}\n      vars: [{color: green}]\n",
+    ].iter().enumerate() {
+        let play = format!("- hosts: localhost\n  gather_facts: false\n  vars: {{color: red}}\n{section}    - debug: {{msg: '{{{{ color }}}}'}}\n");
+        let dir = layout(&format!("vars-static-{i}"), &[
+            ("site.yml", &play),
+            ("roles/sample/tasks/main.yml", "- debug: {msg: '{{ color }}'}\n"),
+        ]);
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_ne!(code, 0, "{i}: {log}");
+        assert!(log.contains("visible") && log.contains("vars"), "{i}: {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn group_membership_honors_the_caller_before_an_inventory_conflict() {
     let task =
         "- debug: {msg: \"{{ group_names | join(',') }}\"}\n  when: \"'renamed' in group_names\"\n";

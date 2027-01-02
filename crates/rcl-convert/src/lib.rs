@@ -25,6 +25,7 @@ mod flush;
 mod integers;
 mod inventory;
 mod jinja;
+mod legacy_vars;
 mod line;
 mod linux_stat;
 mod listeners;
