@@ -424,6 +424,10 @@ fn param_name(e: &Expr) -> String {
         Expr::Index(b, _) => format!("{}_item", param_name(b)),
         Expr::Filter(b, _, _) => format!("{}_items", param_name(b)),
         Expr::Test(b, test, _) => format!("{}_{test}", param_name(b)),
+        Expr::Op(jinja::Op::In, a, b) => match (a.as_ref(), b.as_ref()) {
+            (Expr::Str(group), _) | (_, Expr::Attr(_, group)) => format!("in_{group}"),
+            _ => "member".into(),
+        },
         _ => "value".into(),
     }
 }

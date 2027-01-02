@@ -1535,6 +1535,16 @@ impl<'a> Play<'a> {
         self.not_repeated(name)?;
         self.read_early(name);
         let found = self.lookup(name);
+        // A host_vars file can override the host's built-in identity or
+        // group list. The corresponding Host fields keep the original data.
+        if found.is_none()
+            && matches!(name, "inventory_hostname" | "group_names")
+            && self.project.in_inventory(name)
+        {
+            return Err(format!(
+                "the inventory also defines {name}. Give that variable another name"
+            ));
+        }
         if let Some(inputs) = self.project.sops.borrow().as_ref() {
             if inputs.group(name) {
                 return Err(format!(

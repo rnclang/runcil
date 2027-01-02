@@ -2386,6 +2386,40 @@ impl Play<'_> {
         }
     }
 
+    /// Only a built-in value can be replaced by a field of the current
+    /// host. A role can receive the same name from its caller.
+    fn host_field(&mut self, name: &str) -> Result<bool, Reason> {
+        Ok(
+            self.var(name)?.is_none()
+                && self.hint(name).is_none()
+                && !self.project.is_vaulted(name),
+        )
+    }
+
+    /// Templates cannot read the host parameter of their scenario.
+    /// Keep a test distinct from any input named like its parameter.
+    fn in_host_group(
+        &mut self,
+        group: &str,
+        a: &Expr,
+        b: &Expr,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let group = source::string(group);
+        let host = self.host(line);
+        let test = Typed::test(
+            format!("{group} in {host}.groups"),
+            level::TEST,
+            format!("{group} not in {host}.groups"),
+            level::TEST,
+        );
+        if self.st.render.is_some() {
+            let expr = Expr::Op(Op::In, Box::new(a.clone()), Box::new(b.clone()));
+            return self.pass(&expr, test);
+        }
+        Ok(test)
+    }
+
     fn contains(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
         if let Some(range) = self.integers(b)? {
             return range.contains(self.expr(a, Some(&Ty::Int), line)?.present()?);
@@ -2405,31 +2439,31 @@ impl Play<'_> {
                     return Err(format!("a loop variable hides {name} in the group test"));
                 }
             }
+            if !self.host_field(n)? {
+                return Err("the group test needs the current host name, but a variable overrides inventory_hostname".into());
+            }
+            if self.project.host().is_some() && !matches!(group.as_str(), "all" | "ungrouped") {
+                return Err(format!(
+                    "a local run without an inventory has no group {group}"
+                ));
+            }
             if let Some(known) = self.project.inventory_groups.get()
                 && !known.contains(group)
             {
                 return Err(format!("the paired inventory has no group {group}"));
             }
-            let code = format!("{} in {}.groups", source::string(group), self.host(line));
-            let not = code.replacen(" in ", " not in ", 1);
-            let test = Typed::test(code, level::TEST, not, level::TEST);
-            if self.st.render.is_some() {
-                return self.pass(&Expr::Name(format!("in_{group}")), test);
-            }
-            return Ok(test);
+            return self.in_host_group(group, a, b, line);
         }
         // Only the test for a group needs no list without `all`.
         if let (Expr::Str(group), Expr::Name(n)) = (a, b)
             && n == "group_names"
-            && self.local_binding(n).is_none()
             && self.project.has_all_group()
+            && self.host_field(n)?
         {
             if group == "all" {
                 return Ok(Typed::bool(false));
             }
-            let code = format!("{} in {}.groups", source::string(group), self.host(line));
-            let not = code.replacen(" in ", " not in ", 1);
-            return Ok(Typed::test(code, level::TEST, not, level::TEST));
+            return self.in_host_group(group, a, b, line);
         }
         let member = |x: String, list: String| {
             Typed::test(

@@ -23889,6 +23889,68 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn group_membership_needs_the_actual_host_and_its_groups() {
+    let inv = "[web]\nzulu\nalpha\n";
+    for (i, (file, data, name, condition)) in [
+        (
+            "roles/show/defaults/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "roles/show/defaults/main.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname in groups.web",
+        ),
+        (
+            "host_vars/zulu.yml",
+            "group_names: [elsewhere]\n",
+            "group_names",
+            "'web' in group_names",
+        ),
+        (
+            "roles/show/vars/main.yml",
+            "inventory_hostname: elsewhere\n",
+            "inventory_hostname",
+            "inventory_hostname not in groups.web",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let task = format!("- debug: {{msg: selected}}\n  when: \"{condition}\"\n");
+        let dir = layout(
+            &format!("membership-override-{i}"),
+            &[
+                ("hosts.ini", inv),
+                (
+                    "site.yml",
+                    "- hosts: web\n  gather_facts: false\n  roles: [show]\n",
+                ),
+                ("roles/show/tasks/main.yml", &task),
+                (file, data),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_ne!(code, 0, "{i}: {log}");
+        assert!(
+            log.contains("not converted:") && log.contains(name),
+            "{i}: {log}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn group_membership_distinguishes_dictionary_methods_from_indexed_groups() {
     let inv = "[web]\nzulu ansible_user=deploy\n[items]\nzulu\n[keys]\n[values]\n";
     for (i, condition) in [

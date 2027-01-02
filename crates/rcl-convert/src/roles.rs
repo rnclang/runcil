@@ -1991,6 +1991,12 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
                 role.name
             );
             p.clash.insert(name.to_owned(), reason);
+        } else if matches!(name, "inventory_hostname" | "group_names") {
+            let reason = format!(
+                "{name} is a default of the role {} and the host supplies it too. Give the default another name",
+                role.name
+            );
+            p.clash.insert(name.to_owned(), reason);
         }
     }
     for (_, values) in role.value_files() {

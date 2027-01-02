@@ -5,7 +5,7 @@ r=$1
 d=$(mktemp -d)
 cd "$d"
 trap 'rm -rf "$d"' EXIT
-export ANSIBLE_HOME=$d/home ANSIBLE_CONFIG=$d/ansible.cfg ANSIBLE_NOCOLOR=1 RUNCIL_HISTORY=off
+export ANSIBLE_HOME="$d/home" ANSIBLE_CONFIG="$d/ansible.cfg" ANSIBLE_NOCOLOR=1 RUNCIL_HISTORY=off
 printf '[defaults]\n' >ansible.cfg
 mkdir -p roles/show/tasks
 cat >roles/show/tasks/main.yml <<'YML'
@@ -98,6 +98,78 @@ want='hit-outside-localhost hit-empty-localhost hit-shared-localhost'
 compare "$want" ansible-playbook -i other.ini implicit.yml
 compare "$want" "$r" run --inventory other.ini implicit.yml
 
+# Only a real group list lets us read membership from the current host.
+cat >roles/show/tasks/main.yml <<'YML'
+- debug: {msg: 'hit-missed-host'}
+  vars: {group_names: [renamed]}
+  when: "'ungrouped' in group_names"
+- debug: {msg: 'hit-custom-host'}
+  vars: {group_names: [renamed]}
+  when: "'renamed' in group_names"
+- debug: {msg: 'hit-actual-host'}
+  when: "'ungrouped' in group_names"
+YML
+want='hit-custom-host hit-actual-host'
+compare "$want" ansible-playbook -i hosts.ini site.yml
+"$r" convert site.yml hosts.ini -o custom
+compare "$want" "$r" run --allow-local-inventory --inventory hosts.ini site.yml
+compare "$want" "$r" run --args-file custom/hosts.args.yaml custom/site.rcl
+
+cat >roles/show/tasks/main.yml <<'YML'
+- debug: {msg: 'hit-missed-host'}
+  when: "'ungrouped' in group_names"
+- debug: {msg: 'hit-role-host'}
+  when: "'renamed' in group_names"
+YML
+cat >call.yml <<'YML'
+- hosts: all
+  gather_facts: false
+  roles: [{role: show, group_names: [renamed]}]
+YML
+compare hit-role-host ansible-playbook -i hosts.ini call.yml
+"$r" convert call.yml hosts.ini -o caller
+compare hit-role-host "$r" run --allow-local-inventory --inventory hosts.ini call.yml
+compare hit-role-host "$r" run --args-file caller/hosts.args.yaml caller/call.rcl
+
+cat >roles/show/tasks/main.yml <<'YML'
+- debug: {msg: 'hit-missed-host'}
+  vars: {inventory_hostname: elsewhere}
+  when: inventory_hostname in groups.all
+YML
+compare "" ansible-playbook -i hosts.ini site.yml
+if "$r" convert site.yml hosts.ini -o changed >log 2>&1 || ! grep -q 'inventory_hostname' log; then
+    cat log
+    exit 1
+fi
+
+# A template gets the result of a group test separately from real variables
+# whose names happen to look like those of generated parameters.
+cat >view.j2 <<'J2'
+{% if inventory_hostname in groups.web %}yes{% else %}no{% endif %}-{{ in_web }}
+{{ in_web }}-[{% if 'web' in group_names %}yes{% else %}no{% endif %}]
+[{% if 'other' not in group_names %}yes{% else %}no{% endif %}]-[{% if 'all' in group_names %}yes{% else %}no{% endif %}]
+J2
+printf '[web]\nzulu ansible_connection=local\n[other]\n' >web.ini
+cat >render.yml <<YML
+- hosts: web
+  gather_facts: false
+  vars: {in_web: independent}
+  tasks:
+    - template: {src: view.j2, dest: '$d/result'}
+YML
+printf 'yes-independent\nindependent-[yes]\n[yes]-[no]\n' >want
+"$r" convert render.yml web.ini -o view
+for side in ansible direct exported; do
+    case "$side" in
+        ansible) set -- ansible-playbook -i web.ini render.yml ;;
+        direct) set -- "$r" run --allow-local-inventory --inventory web.ini render.yml ;;
+        exported) set -- "$r" run --args-file view/web.args.yaml view/render.rcl ;;
+    esac
+    "$@" >log 2>&1 || { cat log; exit 1; }
+    cmp want result
+    mv result "result-$side"
+done
+
 # A loop can shadow the host name. The current host cannot stand in for it.
 cat >roles/show/tasks/main.yml <<'YML'
 - debug: {msg: 'hit-shadow-host'}
@@ -128,11 +200,14 @@ cat >roles/show/tasks/main.yml <<'YML'
 - debug: {msg: 'hit-wrong-zulu'}
   when: inventory_hostname not in groups.miss
 YML
-for engine in ansible direct convert; do
+printf '%s\n' '- hosts: localhost' '  gather_facts: false' '  roles: [show]' >alone.yml
+for engine in ansible direct convert implicit local; do
     case "$engine" in
         ansible) set -- ansible-playbook -i hosts.ini site.yml ;;
         direct) set -- "$r" run --allow-local-inventory --inventory hosts.ini site.yml ;;
         convert) set -- "$r" convert site.yml hosts.ini -o missing ;;
+        implicit) set -- ansible-playbook -i /dev/null alone.yml ;;
+        local) set -- "$r" run alone.yml ;;
     esac
     if "$@" >log 2>&1 || ! grep -Fq 'miss' log || test -n "$(markers)"; then
         cat log

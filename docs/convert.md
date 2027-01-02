@@ -1886,10 +1886,17 @@ run belongs to neither group and still inherits the variables of `all`.
 
 Both `inventory_hostname in groups['web']` and its negation need an
 existing group, which can be empty. A missing group stops conversion.
-Rename a loop variable that hides `inventory_hostname` or `groups` in
-such a test. Local values of `group_names` keep their own meaning.
+The test needs the current host name. Rename a variable that overrides
+`inventory_hostname` or a loop variable that hides `groups`. A task
+or play that supplies its own `group_names` tests that list instead.
+Avoid using `inventory_hostname` or `group_names` for an inventory
+variable or a role default. The converter reports conflicting reads.
 Use brackets for names such as `items` because `groups.items` names a
-dictionary method. A playbook converted alone cannot check group names.
+dictionary method. A local run of the playbook on implicit `localhost`
+without an inventory knows only `all` and `ungrouped`. A playbook
+converted alone cannot check group names.
+In a template, group tests use separate parameters. A variable named
+`in_web` keeps its value alongside `inventory_hostname in groups.web`.
 Keep the paired output together and convert again after changing the
 inventory. These rules do not change native inventory defaults.
 
