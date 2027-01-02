@@ -1726,7 +1726,7 @@ left out shows a message in place of its work.
 | `role_name`, `ansible_role_name` in a role | The name of the role as a text, as the call has it: `web/a` for `roles: [web/a]`. A variable with this name does not change it, as in Ansible. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
-| `inventory_hostname in groups['web']` | `"web" in host.groups` |
+| `inventory_hostname in groups['web']` | `"web" in host.groups`. Convert the playbook and its inventory together to check that the group exists |
 
 When a distribution, family or major version is compared with a list of
 literals, `in` and `not in` accept `| list` and `| list()` on that list.
@@ -1875,8 +1875,23 @@ A run of the playbook itself takes the inventory as it is:
 |---|---|
 | A host, a range such as `web[01:10]` | An entry of `hosts` for each host |
 | `ansible_host`, `ansible_port`, `ansible_user` or `ansible_ssh_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
-| Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
+| Groups and `children` | `groups` of the host includes its own groups and their parents. Converting an inventory alone includes `all` if it has variables |
 | Variables of a group or a host | `vars` of the group or the host |
+
+**Group membership.** Run the original playbook with its Ansible inventory
+or convert one playbook and one inventory together. Every explicit host
+belongs to `all`. A host without another group belongs to `ungrouped`.
+`group_names` excludes `all`. An implicit `localhost` in a multi-play
+run belongs to neither group and still inherits the variables of `all`.
+
+Both `inventory_hostname in groups['web']` and its negation need an
+existing group, which can be empty. A missing group stops conversion.
+Rename a loop variable that hides `inventory_hostname` or `groups` in
+such a test. Local values of `group_names` keep their own meaning.
+Use brackets for names such as `items` because `groups.items` names a
+dictionary method. A playbook converted alone cannot check group names.
+Keep the paired output together and convert again after changing the
+inventory. These rules do not change native inventory defaults.
 
 **Host names.** In a YAML inventory, quote host and group names that YAML
 would read as other types. Write `"no"`, `"123"` or `"2026-03-01"`. An

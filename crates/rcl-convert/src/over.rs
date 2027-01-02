@@ -123,7 +123,7 @@ impl Given {
                 "--allow-local-inventory needs a static Ansible inventory file",
             ));
         }
-        inventory::convert(project, &self.path, &self.text, dirs, false)?.ok_or_else(|| {
+        inventory::convert(project, &self.path, &self.text, dirs, true)?.ok_or_else(|| {
             Error::new(
                 "--allow-local-inventory needs exactly one host with ansible_connection: local",
             )

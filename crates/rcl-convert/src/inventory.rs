@@ -216,7 +216,6 @@ impl Local {
                     let groups = self
                         .groups
                         .iter()
-                        .filter(|g| *g != "all")
                         .map(|g| quoted(g))
                         .collect::<Vec<_>>()
                         .join(", ");
@@ -275,7 +274,7 @@ pub fn convert(
     playbooks: &[PathBuf],
     paired: bool,
 ) -> Result<Option<Local>, Error> {
-    let (mut inv, out) = read(project, path, text, playbooks, None)?;
+    let (mut inv, out) = read(project, path, text, playbooks, None, paired)?;
     if let Some(args) = out.arguments {
         if let Some(bad) = inv
             .lines
@@ -308,7 +307,7 @@ pub fn for_run(
     local: &BTreeSet<String>,
 ) -> Result<over::Inventory, Error> {
     let run = Some((given, local));
-    let (inv, out) = read(project, &given.path, &given.text, playbooks, run)?;
+    let (inv, out) = read(project, &given.path, &given.text, playbooks, run, true)?;
     inv.remember_order(project);
     let groups = inv.groups.keys().cloned().collect();
     let kept = inv
@@ -339,6 +338,7 @@ fn read<'a>(
     text: &str,
     playbooks: &[PathBuf],
     run: Option<(&'a Given, &BTreeSet<String>)>,
+    paired: bool,
 ) -> Result<(Inventory<'a>, Out), Error> {
     let mut inv = Inventory {
         shown: path.to_string_lossy().into_owned(),
@@ -401,6 +401,9 @@ fn read<'a>(
     let vars = inv.all_vars(&group_files, &host_files);
     let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
     inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
+    if paired {
+        let _ = project.inventory_groups.set(groups);
+    }
     let out = inv.write(project, &group_files, &host_files, &depths)?;
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
@@ -1024,7 +1027,11 @@ impl Inventory<'_> {
             // What Runcil gives it: the groups by their names, then the host.
             let mut runcil = Vars::new();
             let mut names: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
-            names.insert("all");
+            // An implicit localhost still inherits variables of all. Move
+            // them onto the host because the group itself will be absent.
+            if !self.local.contains(&host) {
+                names.insert("all");
+            }
             for g in names {
                 runcil.extend(merged[g].clone());
             }
@@ -1131,6 +1138,7 @@ impl Inventory<'_> {
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
+        let paired = project.inventory_groups.get().is_some();
         if self.run.is_none()
             && self.hosts.len() == 1
             && let [(host, own, _, all)] = hosts.as_slice()
@@ -1140,7 +1148,12 @@ impl Inventory<'_> {
         {
             let mut vars = all.clone();
             vars.extend(own.clone());
-            let arguments = self.local_inputs(host, &self.or_ungrouped(host), vars);
+            let mut names = self.or_ungrouped(host);
+            if paired {
+                names.insert("all".into());
+                project.set_all_group();
+            }
+            let arguments = self.local_inputs(host, &names, vars);
             return Out {
                 arguments,
                 ..Out::default()
@@ -1150,7 +1163,7 @@ impl Inventory<'_> {
         for (name, vars) in merged {
             if name == "ungrouped" {
                 // Each of its hosts has the variables already.
-                if self.run.is_some() {
+                if paired {
                     groups.insert(name.clone(), Vec::new());
                 }
                 continue;
@@ -1199,8 +1212,8 @@ impl Inventory<'_> {
             },
             top,
         );
-        // --limit of a run can name every group.
-        let with_all = self.run.is_some() || !groups.get("all").is_none_or(Vec::is_empty);
+        // A paired play can test membership even when the group has no variables.
+        let with_all = paired || !groups.get("all").is_none_or(Vec::is_empty);
         if with_all {
             project.set_all_group();
         }
@@ -1216,11 +1229,14 @@ impl Inventory<'_> {
                     fields.push(format!("{key}: {}", inline(&v, key == "user")));
                 }
             }
-            if self.run.is_some() {
-                names = self.or_ungrouped(&host);
-            }
-            if with_all {
-                names.insert("all".into());
+            // An implicit localhost belongs to no inventory group.
+            if !self.local.contains(&host) {
+                if paired && names.is_empty() {
+                    names.insert("ungrouped".into());
+                }
+                if with_all {
+                    names.insert("all".into());
+                }
             }
             names.retain(|n| valid_name(n));
             if !names.is_empty() {
@@ -1231,7 +1247,7 @@ impl Inventory<'_> {
             let line = self.hosts[&host].1;
             out.entry(&host, fields, &vars, (&shown, line));
         }
-        groups.retain(|_, vars| self.run.is_some() || !vars.is_empty());
+        groups.retain(|_, vars| paired || !vars.is_empty());
         if !groups.is_empty() {
             out.line("", top);
             out.line("groups:", top);

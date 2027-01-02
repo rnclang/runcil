@@ -23887,6 +23887,91 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
+#[test]
+fn group_membership_distinguishes_dictionary_methods_from_indexed_groups() {
+    let inv = "[web]\nzulu ansible_user=deploy\n[items]\nzulu\n[keys]\n[values]\n";
+    for (i, condition) in [
+        "inventory_hostname in groups.items",
+        "inventory_hostname not in groups.keys",
+        "inventory_hostname in groups.values",
+        "inventory_hostname in groups['items']",
+        "inventory_hostname not in groups['keys']",
+        "inventory_hostname in groups['values']",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: web\n  gather_facts: false\n  tasks:\n    - debug: {{msg: selected}}\n      when: {condition}\n"
+        );
+        let dir = layout(
+            &format!("method-group-{i}"),
+            &[("hosts.ini", inv), ("site.yml", &play)],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        if condition.contains("groups.") {
+            assert_ne!(code, 0, "{condition}: {log}");
+            assert!(log.contains("dictionary"), "{log}");
+        } else {
+            assert_eq!(code, 0, "{condition}: {log}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_membership_rejects_an_unknown_group_in_the_paired_inventory() {
+    let task = "- debug: {msg: 'selected'}\n  when: ";
+    for (i, (file, inventory)) in [
+        ("hosts.ini", "[web]\nzulu ansible_user=deploy\n[empty]\n"),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {ansible_user: deploy}}\nempty: {}\n",
+        ),
+        ("hosts.ini", "zulu ansible_connection=local\n[empty]\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (j, condition) in [
+            "inventory_hostname in groups.miss",
+            "inventory_hostname not in groups['miss']",
+            "inventory_hostname in groups['empty']",
+            "inventory_hostname not in groups.empty",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = layout(
+                &format!("membership-{i}-{j}"),
+                &[
+                    (file, inventory),
+                    (
+                        "site.yml",
+                        "- hosts: all\n  gather_facts: false\n  roles: [show]\n",
+                    ),
+                    ("roles/show/tasks/main.yml", &format!("{task}{condition}\n")),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", file, "site.yml", "-o", "out"]);
+            if condition.contains("miss") {
+                assert_ne!(code, 0, "{i}/{j}: {log}");
+                assert!(
+                    log.contains("roles/show/tasks/main.yml:") && log.contains("group miss"),
+                    "{i}/{j}: {log}"
+                );
+            } else {
+                assert_eq!(code, 0, "{i}/{j}: {log}");
+                let (code, why) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{i}/{j}: {log}\n{why}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 #[test]
 fn one_host_batches_keep_the_order_of_the_selected_group() {
     let ini = "[earlier]\nbeta\nalpha\n[web]\nzulu\nalpha\nbeta\nalpha\n[all:vars]\nansible_user=deploy\n";

@@ -36,6 +36,8 @@ pub struct Project {
     shared: RefCell<Shared>,
     /// Available for one playbook paired with its original inventory.
     pub(crate) order: OnceCell<crate::rollout::Order>,
+    /// Also includes empty groups, even when the host order is unknown.
+    pub(crate) inventory_groups: OnceCell<HashSet<String>>,
     /// Only a play that reads the inventory login can take it as local data.
     pub(crate) reads_login: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,

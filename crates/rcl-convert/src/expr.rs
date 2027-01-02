@@ -2400,6 +2400,16 @@ impl Play<'_> {
             && n == "inventory_hostname"
             && matches!(groups.as_ref(), Expr::Name(g) if g == "groups")
         {
+            for name in ["inventory_hostname", "groups"] {
+                if self.local_binding(name).is_some() {
+                    return Err(format!("a loop variable hides {name} in the group test"));
+                }
+            }
+            if let Some(known) = self.project.inventory_groups.get()
+                && !known.contains(group)
+            {
+                return Err(format!("the paired inventory has no group {group}"));
+            }
             let code = format!("{} in {}.groups", source::string(group), self.host(line));
             let not = code.replacen(" in ", " not in ", 1);
             let test = Typed::test(code, level::TEST, not, level::TEST);
@@ -2411,6 +2421,7 @@ impl Play<'_> {
         // Only the test for a group needs no list without `all`.
         if let (Expr::Str(group), Expr::Name(n)) = (a, b)
             && n == "group_names"
+            && self.local_binding(n).is_none()
             && self.project.has_all_group()
         {
             if group == "all" {
