@@ -1,0 +1,21 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  pre_tasks:
+    - local_action: file path={{ out }}/cache state=directory mode=0700
+      become: false
+  tasks:
+    - block:
+        - local_action:
+            module: ansible.builtin.copy
+            content: "ready\n"
+            dest: "{{ out }}/cache/state"
+            mode: "0600"
+          no_log: true
+        - local_action: ansible.builtin.wait_for
+          args:
+            path: "{{ out }}/cache/state"
+            timeout: 1
+    - import_tasks: checks.yml
+  post_tasks:
+    - local_action: copy content='hello world' dest={{ out }}/message mode=0640

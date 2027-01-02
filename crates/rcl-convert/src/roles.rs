@@ -263,6 +263,7 @@ impl Project {
             self.fail(Error::at(&path.to_string_lossy(), line, reason));
             return;
         }
+        crate::local_action::expand(node, &mut notes);
         let mut lines = Vec::new();
         by_system::rename_include(node, &mut lines);
         let text = "include is read as import_tasks, as Ansible before 2.16 does for a literal file: later versions do not have it";

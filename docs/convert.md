@@ -118,6 +118,7 @@ Nothing of the result stays then, so the command can run again.
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `no_log` | `sensitive: true`: nothing shows the arguments of the step, the item of its loop and its result. On an import, a role or a block it holds for everything inside. If a variable decides, the property stands there always, with a note. A `name` of the task that shows the item of its loop is left out, because a title is public. The result is a secret for the later steps: one that shows it, or that puts it into a command, is reported. A line of the report, and the message of a `fail` step, that would name a value of such a task says only that it does not show it. See [Secrets](#secrets) for the effect on a call around the task. |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
+| `local_action` | An explicit `local` session, as with `delegate_to: localhost`. Use a literal `wait_for`, `file` or `copy`, for example `local_action: wait_for path=/tmp/ready timeout=5`. The older mapping form with `module: file` and its options alongside it also works. A second action, a second delegation or effective `become` needs manual work. The next task keeps its own session. |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true`. If a task of the block is reported, `on failure` starts with a `fail` that ends the run when the run reaches this task, because the block did not fail in Ansible. If a role in the block fails after one of its tasks has notified a handler of the role, this handler does not run, and Ansible runs it at the end of the play. The same holds for a task before `flush_handlers` in the block. A note says so where it can happen, and the run lists such a handler as pending |
 | `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. The roles are one section with `tasks`. See "Handlers", and "Order" for the handlers of roles |
@@ -132,10 +133,18 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `vars_files` (as above), `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `no_log`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `serial: 1` as described below, `throttle` of a task or a block, `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list`, `with_dict` and `with_subelements`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| In part, as the table above says | `serial: 1` as described below, `throttle` of a task or a block, `run_once` on a task or block or in a role, `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items`, `with_list`, `with_dict` and `with_subelements`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `local_action`, `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `strategy`. Other batch sizes also need review. Check the order, batches and failure rules before running the export |
 | Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
-| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
+| Reported: write it by hand | `action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `timeout`, `vars_prompt`, and the other loops `with_*` |
+
+An explicit local task runs on the machine that runs the scenario. It does
+not make the play local or authorize a local connection from inventory.
+To wait for SSH on a new host, set `gather_facts: false` and put a local
+`wait_for` task before the first remote operation. Otherwise gathering
+facts can open the connection before the wait. Keep the generated
+`runcil.yaml` when running the exported play. Passing `--connect eager`
+checks the selected hosts before any local preparation.
 
 ### Batches and host order
 

@@ -138,14 +138,19 @@ Path("hosts.ini").write_text(
     f"[web]\nlate ansible_host=127.0.0.1 ansible_port={late} ansible_user=rcl\n"
 )
 marker = Path.cwd() / "delegated"
-for gather in (False, True):
-    task = {"copy": {"content": "ready", "dest": str(marker), "mode": "0600"},
-            "delegate_to": "localhost"}
+options = {"content": "ready", "dest": str(marker), "mode": "0600"}
+delegated = {"copy": options, "delegate_to": "localhost"}
+for name, gather, task in (
+    ("local", False, delegated),
+    ("gather", True, delegated),
+    ("shorthand", False, {"local_action": "ansible.builtin.copy", "args": options}),
+    ("mapping", True, {"local_action": {"module": "copy", **options}}),
+):
     play = {"hosts": "all", "tasks": [task]}
     if not gather:
         play["gather_facts"] = False
     Path("site.yml").write_text(json.dumps([play]) + "\n")
-    target = Path("gather" if gather else "local")
+    target = Path(name)
     subprocess.run(
         [runcil, "convert", "site.yml", "hosts.ini", "-o", target],
         check=True, timeout=60, env=client,

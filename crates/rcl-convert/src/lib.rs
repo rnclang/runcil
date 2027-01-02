@@ -31,6 +31,7 @@ mod linux_stat;
 mod listeners;
 mod lists;
 mod local;
+mod local_action;
 mod modules;
 mod notified_loop;
 mod options;
