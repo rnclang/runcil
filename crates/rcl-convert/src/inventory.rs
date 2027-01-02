@@ -275,6 +275,9 @@ pub fn convert(
     paired: bool,
 ) -> Result<Option<Local>, Error> {
     let (mut inv, out) = read(project, path, text, playbooks, None, paired)?;
+    if paired {
+        inv.remember_order(project, out.arguments.is_none());
+    }
     if let Some(args) = out.arguments {
         if let Some(bad) = inv
             .lines
@@ -285,9 +288,6 @@ pub fn convert(
         }
         project.report(&mut inv.lines);
         return Ok(Some(args));
-    }
-    if paired {
-        inv.remember_order(project);
     }
     project.report(&mut inv.lines);
     // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
@@ -308,7 +308,7 @@ pub fn for_run(
 ) -> Result<over::Inventory, Error> {
     let run = Some((given, local));
     let (inv, out) = read(project, &given.path, &given.text, playbooks, run, true)?;
-    inv.remember_order(project);
+    inv.remember_order(project, true);
     let groups = inv.groups.keys().cloned().collect();
     let kept = inv
         .hosts
@@ -431,7 +431,7 @@ impl Inventory<'_> {
     /// Ansible enumerates a group's own hosts before visiting its children.
     /// Its implicit `all` can visit the same groups in a different order
     /// for INI and YAML. Only one populated group can prove that order here.
-    fn remember_order(&self, project: &Project) {
+    fn remember_order(&self, project: &Project, remote: bool) {
         if self.merged_keys
             || self.lines.iter().any(Line::is_gap)
             || !self.local.is_empty()
@@ -442,11 +442,14 @@ impl Inventory<'_> {
         let mut order = crate::rollout::Order::default();
         let populated = self.groups.values().filter(|g| !g.hosts.is_empty()).count();
         for (name, group) in &self.groups {
-            if group.order.is_empty() || !group.hosts.is_disjoint(&self.other_login) {
+            if group.order.is_empty() {
                 continue;
             }
+            // A single explicitly local host has a known position too.
+            // Its local arguments cannot drive an SSH rollout.
+            let can_roll_out = remote && group.hosts.is_disjoint(&self.other_login);
             if !matches!(name.as_str(), "all" | "ungrouped") && group.children.is_empty() {
-                order.groups.insert(name.clone(), group.order.clone());
+                order.record(name, &group.order, can_roll_out);
             }
             if populated == 1
                 && group.hosts.len() == self.hosts.len()
@@ -455,7 +458,7 @@ impl Inventory<'_> {
                     .iter()
                     .all(|(n, g)| n == "all" || g.children.is_empty())
             {
-                order.groups.insert("all".to_owned(), group.order.clone());
+                order.record("all", &group.order, can_roll_out);
             }
         }
         let _ = project.order.set(order);

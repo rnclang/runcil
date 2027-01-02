@@ -1736,6 +1736,7 @@ left out shows a message in place of its work.
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
 | `inventory_hostname in groups['web']` | `"web" in host.groups`. Convert the playbook and its inventory together to check that the group exists |
+| `inventory_hostname == groups['web'][0]` | Compare `host.name` with the first name in the original group. See [Inventories](#inventories) for limitations |
 
 When a distribution, family or major version is compared with a list of
 literals, `in` and `not in` accept `| list` and `| list()` on that list.
@@ -1957,6 +1958,21 @@ In a template, group tests use separate parameters. A variable named
 `in_web` keeps its value alongside `inventory_hostname in groups.web`.
 Keep the paired output together and convert again after changing the
 inventory. These rules do not change native inventory defaults.
+
+**First and last hosts.** Compare `inventory_hostname` on either side
+of `==` or `!=` with `groups['web'][0]`, `groups.web[-1]`, `groups.web | first`
+or `groups.web | last`. The converter reads the original group before
+`--limit` and puts the selected name in the generated comparison. For
+example, if `web` lists `zulu` then `alpha`, limiting the run to `alpha`
+leaves no host that satisfies `inventory_hostname == groups.web[0]`.
+
+Use one playbook with its original static inventory. The group must be
+nonempty, without children, and have a known order. As for `serial: 1`,
+`all` needs one flat group that lists every host. The comparison does
+not require a one-host batch or change the execution order. A single
+explicitly local host still requires `--allow-local-inventory` for direct
+execution. Convert again after changing the inventory. Other indices and a comparison
+whose group order cannot be determined are reported.
 
 **Host names.** In a YAML inventory, quote host and group names that YAML
 would read as other types. Write `"no"`, `"123"` or `"2026-03-01"`. An

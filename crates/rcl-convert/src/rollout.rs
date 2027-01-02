@@ -11,10 +11,15 @@ use crate::source::{File, string};
 use crate::yaml::Node;
 use crate::{Error, Hosts, Kind, Line};
 
-/// Only groups whose enumeration and connection settings are known.
+/// A known enumeration does not imply a known SSH configuration.
 #[derive(Default)]
 pub(crate) struct Order {
-    pub(crate) groups: BTreeMap<String, Vec<String>>,
+    groups: BTreeMap<String, Members>,
+}
+
+struct Members {
+    names: Vec<String>,
+    can_roll_out: bool,
 }
 
 pub(crate) struct Rollout<'a> {
@@ -24,6 +29,21 @@ pub(crate) struct Rollout<'a> {
 }
 
 impl Order {
+    pub(crate) fn record(&mut self, group: &str, names: &[String], can_roll_out: bool) {
+        self.groups.insert(
+            group.to_owned(),
+            Members {
+                names: names.to_vec(),
+                can_roll_out,
+            },
+        );
+    }
+
+    /// Membership is read from the entire original group, before --limit.
+    pub(crate) fn names(&self, group: &str) -> Option<&[String]> {
+        Some(&self.groups.get(group)?.names)
+    }
+
     /// An alternative strategy or failure threshold can continue past a
     /// failed batch. Do not combine them with a sequential group.
     pub(crate) fn select(&self, play: &Node, hosts: &Hosts) -> Option<Rollout<'_>> {
@@ -53,10 +73,13 @@ impl Order {
             return None;
         };
         let name = if name == "*" { "all" } else { name };
-        let (group, names) = self.groups.get_key_value(name)?;
+        let (group, members) = self.groups.get_key_value(name)?;
+        if !members.can_roll_out {
+            return None;
+        }
         Some(Rollout {
             group,
-            names,
+            names: &members.names,
             line: serial.line,
         })
     }
