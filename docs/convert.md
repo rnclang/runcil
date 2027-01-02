@@ -735,6 +735,13 @@ a variable of the play, the default of a parameter, and the items of a loop
 with their fields. It tries each of them in its place in the line, and an
 insertion stays only where it gives the words of Ansible.
 
+The converter follows the text through `lower`, `upper` and `trim`.
+For example, if `label` is `openSUSE Leap`, an unquoted
+`{{ label | lower }}` in a command gives two words, `opensuse` and `leap`.
+Double quotes around the insertion or a single entry in `argv` keep the
+space inside one argument. Conversion reports `--os={{ label | lower }}`
+when splitting the value would also change a word that contains a prefix.
+
 | The texts that the input gives | `command` | `shell` |
 |---|---|---|
 | each is one word in its place, such as `web`, or `a b` between quotes | `$x` | `$x` |

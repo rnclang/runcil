@@ -3227,15 +3227,21 @@ impl Play<'_> {
                 }
                 let t = self.string_of(t)?;
                 let code = format!("{name}({})", t.code);
-                if name == "trim" {
-                    // The texts are still known to a filter that follows.
-                    return Ok(Typed {
-                        given: t.given.trimmed(),
-                        ..Typed::new(code, Ty::Str, level::ATOM)
-                    });
+                if name != "trim" {
+                    self.other_letters(&t, name, line)?;
                 }
-                self.other_letters(&t, name, line)?;
-                call(code, Ty::Str)
+                // A command splits the filtered text. Do not copy secret
+                // alternatives into a diagnostic about its words.
+                let given = match name {
+                    _ if t.secret => Given::default(),
+                    "lower" => t.given.map_text(str::to_ascii_lowercase),
+                    "upper" => t.given.map_text(str::to_ascii_uppercase),
+                    _ => t.given.map_text(|s| s.trim().to_owned()),
+                };
+                Ok(Typed {
+                    given,
+                    ..Typed::new(code, Ty::Str, level::ATOM)
+                })
             }
             ("replace", 2) => {
                 let t = self.expr(e, text, line)?;

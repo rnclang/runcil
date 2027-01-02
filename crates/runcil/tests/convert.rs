@@ -13460,6 +13460,49 @@ const SECRETS: &[&str] = &[
 
 /// A variable can have the name of any option of a program.
 #[test]
+fn command_words_use_the_text_after_case_conversion() {
+    for (i, (name, value, reason)) in [
+        ("lower", "openSUSE Leap", "opensuse leap"),
+        ("upper", "openSUSE Leap", "OPENSUSE LEAP"),
+        ("trim | upper | lower", " OpenSUSE Leap ", "opensuse leap"),
+        ("lower()", "openSUSE Leap", "opensuse leap"),
+        ("upper()", "openSUSE Leap", "OPENSUSE LEAP"),
+        ("lower", "École", "ASCII"),
+        ("upper", "école", "ASCII"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let join = if name.ends_with("()") { "." } else { " | " };
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    label: '{value}'\n  tasks:\n    - command: print --os={{{{ label{join}{name} }}}}\n"
+        );
+        let (dir, status, scenario, report) = convert_text(&format!("case-word-{i}"), &play);
+        assert_eq!(status, 1, "{play}{report}{scenario}");
+        assert!(report.contains(reason), "{play}{report}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn command_words_keep_protected_alternatives_out_of_the_report() {
+    for filter in ["lower", "upper", "trim"] {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - command: echo synthetic-letters\n      register: secret_result\n      no_log: true\n    - command: print --value={{{{ (secret_result.stdout if pick else 'Mixed Fixture') | {filter} }}}}\n"
+        );
+        let (dir, status, _, report) = convert_text(&format!("protected-letters-{filter}"), &play);
+        assert_eq!(status, 1, "{report}");
+        assert!(report.contains("a secret in a command"), "{report}");
+        let report = report.to_ascii_lowercase();
+        assert!(
+            !report.contains("mixed fixture") && !report.contains("synthetic-letters"),
+            "{report}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn command_arguments_can_come_from_a_list_expression() {
     let source = r#"- hosts: all
   vars:

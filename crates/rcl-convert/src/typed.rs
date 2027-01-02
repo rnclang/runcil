@@ -312,10 +312,11 @@ impl Given {
             || self.fields.iter().any(|(_, v)| v.has_non_string_key())
     }
 
-    /// The texts without the spaces at both ends.
-    pub fn trimmed(&self) -> Given {
+    /// Keep word boundaries visible through a string filter. The result
+    /// no longer constrains the type of the original parameter.
+    pub fn map_text(&self, change: impl Fn(&str) -> String) -> Given {
         Given {
-            texts: self.texts.iter().map(|t| t.trim().to_owned()).collect(),
+            texts: self.texts.iter().map(|t| change(t)).collect(),
             all: self.all,
             ..Given::default()
         }

@@ -1,0 +1,28 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    label: openSUSE Leap
+    series: "  Blue   Green "
+  tasks:
+    - command: "/usr/bin/printf '<%s>' {{ label | lower }}"
+      register: plain
+    - command: >-
+        /usr/bin/printf '<%s>' "--os={{ label | upper }}"
+      register: quoted
+    - command:
+        argv: ["/usr/bin/printf", "<%s>", "{{ label | lower }}"]
+      register: argument
+    - shell: "/usr/bin/printf '<%s>' {{ label.upper() }}"
+      register: script
+    - command: "/usr/bin/printf '<%s>' {{ series | lower | trim | upper }}"
+      register: spaced
+    - copy:
+        dest: "{{ out }}/words"
+        content: |
+          {{ plain.stdout }}
+          {{ quoted.stdout }}
+          {{ argument.stdout }}
+          {{ script.stdout }}
+          {{ spaced.stdout }}
+        mode: "0600"
