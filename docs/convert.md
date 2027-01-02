@@ -1517,8 +1517,15 @@ Give a default for a missing key. An empty value keeps its empty string
 unless the second argument of `default` is true. Other reads of the
 record keep their original field names and key order.
 
-A mapping becomes a record, whose keys are fixed. A default of a
-role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
+A mapping usually becomes a record, whose keys are fixed. Some configuration
+keys, such as `service.cache.size` and `daily-option`, cannot name record
+fields. A loop over a fixed mapping with such keys uses a map for lookups and
+a separate list of keys. The keys must be literal strings. The values must
+all have the same scalar type. For example, `{service.high: 17, service.low: 0}`
+becomes a `map[int]`. In play, role and task variables, `.items()` and `dict2items` keep the
+input order. `dictsort` ignores case and keeps the input order for ties.
+
+A role default that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
 `map`, so that the run or the caller can give other keys:
 `param options: map[string] = {Port: "22"}`. The values of a map have one type.
 For `dict2items` and `with_dict` the values can be records. For example, when a
@@ -1726,8 +1733,10 @@ template.
   on the loop such as `for site in sites if site.enabled`,
   a loop inside a line or another loop, or a loop over a mapping.
 - `{% for key, value in options.items() %}` and `options | dictsort` become a
-  section with `each: key, value in options` for a map, and with a list of the
-  entries for a mapping whose keys the input gives. `dictsort` with arguments is
+  section with a list of entries when the keys and their order are fixed.
+  When a caller can supply different keys, `each: key, value in options` visits
+  the keys in code point order. The converter warns when that can change the
+  order of the output. `dictsort` with arguments is
   reported, and so is a loop inside of a line over a map of mappings.
 - The text of a macro stands at the place of each call, with the values of the
   arguments. The call has to be alone between `{{` and `}}`. A macro that calls

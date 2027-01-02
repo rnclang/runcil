@@ -259,12 +259,34 @@ impl Play<'_> {
         self.note(line, format!("the entries of {} come in the order of their keys, and Ansible keeps the order of the input", map.code));
     }
 
+    /// Known keys follow the input unless the loop asked for a sort.
+    pub(crate) fn map_keys(&mut self, map: &Typed, folded: Option<bool>, line: usize) -> String {
+        let Some(keys) = map.given.keys() else {
+            self.note_key_order(map, line);
+            return format!("keys({})", map.code);
+        };
+        let mut keys: Vec<_> = keys.collect();
+        match folded {
+            None => {}
+            Some(true) => keys.sort_by_key(|key| key.to_lowercase()),
+            Some(false) => keys.sort(),
+        }
+        let keys: Vec<_> = keys.into_iter().map(crate::source::string).collect();
+        format!("[{}]", keys.join(", "))
+    }
+
     /// The filter `dict2items` for a map.
-    fn items_of_map(&mut self, map: &Typed, value: &Ty, line: usize) -> Result<Typed, Reason> {
+    fn items_of_map(
+        &mut self,
+        map: &Typed,
+        value: &Ty,
+        folded: Option<bool>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
         let other = value
             .entry_default()
             .ok_or("the value type of this mapping is not converted by dict2items")?;
-        self.note_key_order(map, line);
+        let keys = self.map_keys(map, folded, line);
         let x = self.iteration();
         let field = |name: &str, ty: Ty| Field {
             name: name.into(),
@@ -277,9 +299,8 @@ impl Play<'_> {
             given: map.given.entries(),
             ..Typed::new(
                 format!(
-                    "[{{key: {x}, value: {}[{x}] ?? {other}}} for {x} in keys({})]",
+                    "[{{key: {x}, value: {}[{x}] ?? {other}}} for {x} in {keys}]",
                     map.at(level::ATOM),
-                    map.code
                 ),
                 Ty::List(Box::new(item)),
                 level::ATOM,
@@ -310,7 +331,7 @@ impl Play<'_> {
         }
         let map = map.present()?;
         if let Ty::Map(value) = &map.ty {
-            return self.items_of_map(&map, value, line);
+            return self.items_of_map(&map, value, folded, line);
         }
         let Ty::Record(fields) = &map.ty else {
             return Err(

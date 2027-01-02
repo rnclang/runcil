@@ -749,7 +749,7 @@ impl Play<'_> {
                         return Err(crate::play::CYCLE.into());
                     }
                     self.st.open.push(name.to_owned());
-                    let out = self.variable_value(&v, want, line);
+                    let out = self.variable_value(name, &v, want, line);
                     self.st.open.pop();
                     out
                 }
@@ -3053,13 +3053,14 @@ impl Play<'_> {
         .present()?;
         match &value.ty {
             Ty::List(_) | Ty::Empty if keys.is_none() => Ok(value),
-            Ty::Map(_) => {
-                self.note_key_order(&value, line);
-                Ok(Typed {
-                    secret: value.secret,
-                    ..Typed::new(format!("keys({})", value.code), Ty::strings(), level::ATOM)
-                })
-            }
+            Ty::Map(_) => Ok(Typed {
+                secret: value.secret,
+                ..Typed::new(
+                    self.map_keys(&value, None, line),
+                    Ty::strings(),
+                    level::ATOM,
+                )
+            }),
             Ty::Record(fields) => {
                 if !value.given.others.is_empty() {
                     return Err(NON_STRING_KEY.into());

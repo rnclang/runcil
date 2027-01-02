@@ -1,0 +1,4 @@
+service:
+  spark.executor.memory: "{{ size }}"
+  spark.cassandra.input.consistency.level: ONE
+  worker-limit: small

@@ -14957,6 +14957,153 @@ fn a_directory_shadows_a_later_copy_or_template_source() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn fixed_configuration_keys_keep_their_order_for_each_kind_of_loop() {
+    let task = "    - template: {src: config.j2, dest: /etc/one.conf}\n    - debug: {msg: '{{ item.key }}={{ item.value }}'}\n      loop: '{{ settings | dict2items }}'\n";
+    let settings = "{'z.last': '{{ size }}', 'a-first': blue, 'A.tail': enabled}";
+    for (name, body) in [
+        (
+            "play",
+            format!("  vars:\n    size: large\n    settings: {settings}\n  tasks:\n{task}"),
+        ),
+        (
+            "task",
+            format!(
+                "  vars: {{size: large}}\n  tasks:\n    - block:\n{}      vars:\n        settings: {settings}\n",
+                task.lines()
+                    .map(|s| format!("    {s}\n"))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "role",
+            "  vars: {size: large}\n  roles: [show]\n".to_string(),
+        ),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{body}");
+        let template = "{% for k, v in settings.items() %}\n{{ k }}={{ v }}\n{% endfor %}{% for k, v in settings | dictsort %}\n{{ k }}={{ v }}\n{% endfor %}";
+        let dir = layout(
+            &format!("config-keys-{name}"),
+            &[
+                ("site.yml", &play),
+                ("templates/config.j2", template),
+                (
+                    "roles/show/vars/main.yml",
+                    &format!("settings: {settings}\n"),
+                ),
+                ("roles/show/tasks/main.yml", task),
+                ("roles/show/templates/config.j2", template),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{name}: {log}");
+        assert!(
+            !log.contains("order of their keys") && !log.contains("ignores the case"),
+            "{log}"
+        );
+        for path in ["site.yml", "out/site.rcl"] {
+            let (code, log) = runcil(&dir, &["check", "--os", "linux", path]);
+            assert_eq!(code, 0, "{name}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_configuration_keys_keep_the_value_type_of_a_task_mapping() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: '{{ item.key }}={{ item.value + 10 }}'}\n      with_dict: '{{ limits }}'\n      vars:\n        limits: {service.high: 17, service.low: 0}\n";
+    let dir = layout("config-numbers", &[("site.yml", play)]);
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let rcl = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert!(rcl.contains("[\"service.high\", \"service.low\"]"), "{rcl}");
+    assert!(rcl.contains("item.value + 10"), "{rcl}");
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_configuration_keys_reject_unknown_keys_and_mixed_values() {
+    let task = "    - debug: {msg: '{{ item.key }}={{ item.value }}'}\n      loop: '{{ settings | dict2items }}'\n";
+    for (index, (extra, reason)) in [
+        ("1: bad", "fixed string keys"),
+        ("yes: bad", "fixed string keys"),
+        ("'{{ size }}': bad", "fixed string keys"),
+        ("level: 10", "scalar values of one type"),
+        ("nested: {level: high}", "scalar values of one type"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    size: large\n    settings: {{'z.a': enabled, {extra}}}\n  tasks:\n{task}"
+        );
+        let dir = layout(&format!("config-bad-{index}"), &[("site.yml", &play)]);
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{extra}: {log}");
+        assert!(log.contains(reason), "{extra}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_configuration_keys_keep_the_last_value_at_the_first_position() {
+    let play = "- hosts: all\n  gather_facts: false\n  vars:\n    settings: {z.last: before, a-first: first, z.last: after}\n  tasks:\n    - debug: {msg: '{{ item }}'}\n      loop: '{{ settings.keys() | list }}'\n    - debug: {msg: '{{ item.key }}={{ item.value }}'}\n      loop: '{{ settings | dict2items }}'\n";
+    let dir = layout("config-duplicate", &[("site.yml", play)]);
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    assert!(log.contains("the key \"z.last\" occurs twice"), "{log}");
+    let rcl = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+    assert_eq!(rcl.matches("[\"z.last\", \"a-first\"]").count(), 2, "{rcl}");
+    assert!(rcl.contains("\"z.last\": \"after\""), "{rcl}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_configuration_keys_do_not_replace_a_callers_map() {
+    let dir = layout(
+        "config-default",
+        &[
+            (
+                "site.yml",
+                "- hosts: all\n  gather_facts: false\n  roles:\n    - role: show\n      settings: {new.key: from-caller}\n",
+            ),
+            (
+                "roles/show/defaults/main.yml",
+                "settings: {z.last: old, a-first: first}\n",
+            ),
+            (
+                "roles/show/tasks/main.yml",
+                "- template: {src: config.j2, dest: /etc/one.conf}\n",
+            ),
+            (
+                "roles/show/templates/config.j2",
+                "{% for k, v in settings.items() %}\n{{ k }}={{ v }}\n{% endfor %}{% for k, v in settings | dictsort %}\n{{ k }}={{ v }}\n{% endfor %}",
+            ),
+        ],
+    );
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    for note in [
+        "Ansible keeps the order of the input",
+        "dictsort ignores the case",
+    ] {
+        assert!(log.contains(note), "{log}");
+    }
+    let rcl = fs::read_to_string(dir.join("out/roles/show/show.rcl")).unwrap();
+    assert!(rcl.contains("each: k, v in settings"), "{rcl}");
+    assert!(!rcl.contains("[\"z.last\", \"a-first\"]"), "{rcl}");
+    let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+    assert_eq!(code, 0, "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn fixed_sources_follow_the_calling_playbook_and_role() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("paths-{}", std::process::id()));
