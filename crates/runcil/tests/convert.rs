@@ -21133,6 +21133,140 @@ fn a_file_or_a_name_with_two_meanings_is_reported() {
 
 #[cfg(unix)]
 #[test]
+fn file_pairs_resolve_the_same_assets_as_an_argument_map() {
+    for (i, (module, keyword, var, folder)) in [
+        ("template", "with_items", "item", "templates"),
+        ("ansible.builtin.copy", "loop", "item", "files"),
+        ("ansible.legacy.template", "with_list", "row", "templates"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let task = r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - MODULE: OPTIONS
+      KEYWORD:
+        - source: "no"
+          target: "{{ out }}/one"
+        - source: "space = two"
+          target: "{{ out }}/two"
+      loop_control: {loop_var: VAR}
+      register: result
+    - debug: {msg: installed}
+      when: result is changed
+"#;
+        let inputs = [
+            r#"src="{{ VAR.source }}" dest='{{ VAR.target }}' mode=644"#,
+            r#"{src: "{{ VAR.source }}", dest: "{{ VAR.target }}", mode: "644"}"#,
+        ];
+        let mut results = Vec::new();
+        for options in inputs {
+            let play = task
+                .replace("MODULE", module)
+                .replace("KEYWORD", keyword)
+                .replace("OPTIONS", options)
+                .replace("VAR", var);
+            let dir = layout(
+                &format!("file-pairs-{i}"),
+                &[
+                    ("site.yml", &play),
+                    (&format!("{folder}/no"), "first\n"),
+                    (&format!("{folder}/space = two"), "second\n"),
+                ],
+            );
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_eq!(code, 0, "{options}: {log}");
+            assert!(log.contains("a loop ends at the first item"), "{log}");
+            let text = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+            assert_eq!(text.matches("mode: 0o644").count(), 2, "{text}");
+            for name in ["site.yml", "out/site.rcl"] {
+                let (code, report) = runcil(&dir, &["check", "--os", "linux", name]);
+                assert_eq!(code, 0, "{report}");
+            }
+            results.push(tree(&dir.join("out")));
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert_eq!(results[0], results[1], "{module}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_pairs_never_drop_an_option_or_guess_a_source() {
+    for (i, (options, more)) in [
+        ("unknown=yes", ""),
+        ("content=unexpected", ""),
+        ("mode=0640 mode=0600", ""),
+        ("src=green", ""),
+        ("dest=/opt/elsewhere", ""),
+        ("", "      args: {src: green}\n"),
+        ("", "      loop_control: {pause: 1}\n"),
+        ("", "      with_list: [green]\n"),
+        ("", "      register: installed\n      ignore_errors: true\n"),
+        ("", "      register: result\n      changed_when: false\n"),
+        ("stray", ""),
+        ("mode='open", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - copy: src={{{{item}}}} dest=/opt/{{{{item}}}} {options}\n      loop: [blue, green]\n{more}"
+        );
+        let dir = layout(
+            &format!("file-pairs-denied-{i}"),
+            &[
+                ("site.yml", &play),
+                ("files/blue", "first\n"),
+                ("files/green", "second\n"),
+            ],
+        );
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 1, "{i}: {log}");
+        assert!(log.contains("not converted:"), "{i}: {log}");
+        for path in tree(&dir.join("out")).keys() {
+            assert!(
+                !path.ends_with("/blue") && !path.ends_with("/green"),
+                "{i}: {path}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_pairs_require_a_known_local_source() {
+    for (i, (option, items)) in [
+        ("src={{item}}", "'{{ files }}'"),
+        ("src={{item.name}}", "[{name: '{{ asset }}'}]"),
+        ("src={{item}}", "[../outside]"),
+        ("!unsafe src={{item}}", "[blue]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  tasks:\n    - template: {option} dest=/opt/output\n      loop: {items}\n"
+        );
+        let dir = layout(
+            &format!("file-pairs-source-{i}"),
+            &[("site.yml", &play), ("templates/blue", "first\n")],
+        );
+        for args in [
+            &["convert", "site.yml", "-o", "out"][..],
+            &["check", "--os", "linux", "site.yml"],
+        ] {
+            let (code, log) = runcil(&dir, args);
+            assert_ne!(code, 0, "{i}: {args:?}: {log}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn file_item_destinations_keep_expressions_on_the_target() {
     for (index, (module, keyword, var, folder)) in [
         ("ansible.builtin.copy", "loop", "item", "files"),
