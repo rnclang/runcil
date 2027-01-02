@@ -1,0 +1,4 @@
+- copy:
+    dest: "{{ out }}/open-{{ n }}"
+    content: "{{ 'on' if a else 'off' }} {{ a }}"
+    mode: "0600"

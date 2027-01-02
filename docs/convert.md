@@ -1151,6 +1151,25 @@ where the first one would read something else there than Ansible does:
 A role or a file gets at most 64 modules. A call that needs one more is
 reported.
 
+**A text default and a value of another type.** The default of a role gives its
+parameter the type. With `domain: ""` in the role, a caller that writes
+`domain: false` gives it the text `False`. That is enough to print it. In a
+condition it is not: `false` and `0` are not true in Ansible, and their texts
+are. So the converter reports such a call if the role tests the value, as in
+`if domain`, `default('none', true)` or `domain is false`, or compares it with a
+text that can also be a number or a Boolean, as in `port == '80'`. Give a text,
+such as `domain: ""`, or write a default of the same type in the role. A value
+that is true in both, such as `port: 8080` under `if port`, needs no change. It
+can also come from the default of an outer role, if no call gives that role 0.
+
+An inventory has to give a text too. A run over hosts accepts no number or
+Boolean for a text, so the converter reports it. It looks at the value that each
+host of the play has in the end, from its groups and files. For a single host
+with `ansible_connection: local` a number can stand for a text that no condition
+tests. If the default is a text, a number or a Boolean, an empty value, a list
+and a value of another type are reported as well. The run would stop, or print
+another number.
+
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
 

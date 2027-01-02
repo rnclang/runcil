@@ -1138,6 +1138,27 @@ impl Inventory<'_> {
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
+        for (host, own, _, all) in &hosts {
+            let mut names = BTreeSet::from([host.clone()]);
+            // An implicit localhost is in no group.
+            if !self.local.contains(host) {
+                names.extend(self.or_ungrouped(host));
+                names.insert("all".into());
+            }
+            let connection = all.get("ansible_connection");
+            let local = self.run.is_none()
+                && self.hosts.len() == 1
+                && connection.is_some_and(|var| var.value.literal_text() == Some("local"));
+            let mut vars = all.clone();
+            vars.extend(own.clone());
+            for (name, var) in &vars {
+                let value = &var.value;
+                let data = not_data(value).is_none() && !protected(value);
+                if is_name(name) && !name.starts_with("ansible_") && data {
+                    project.host_has(name, value, &names, local);
+                }
+            }
+        }
         let paired = project.inventory_groups.get().is_some();
         if self.run.is_none()
             && self.hosts.len() == 1

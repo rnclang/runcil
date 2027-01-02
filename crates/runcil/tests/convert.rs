@@ -16893,6 +16893,303 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
     (dir, status, scenario, report)
 }
 
+/// A role with a text as its default that reads `a` in the expression `read`.
+fn text_default(name: &str, play: &str, read: &str, more: &[(&str, &str)]) -> PathBuf {
+    let task =
+        format!("- copy:\n    content: \"<{read}>\"\n    dest: /tmp/typed\n    mode: '0600'\n");
+    let mut files = vec![
+        ("site.yml", play),
+        ("roles/r/defaults/main.yml", "a: ''\n"),
+        ("roles/r/tasks/main.yml", task.as_str()),
+        (
+            "roles/outer/tasks/main.yml",
+            "- include_role: {name: r}\n  vars: {a: '{{ z }}'}\n",
+        ),
+        ("roles/outer/defaults/main.yml", "z: ''\n"),
+    ];
+    files.extend_from_slice(more);
+    layout(&format!("text-default-{name}"), &files)
+}
+
+#[test]
+fn a_condition_on_a_text_default_needs_a_text_from_the_caller() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let fallback = "{{ a | default('none', true) }}";
+    let five = "{{ 'on' if a == '5' else 'off' }}";
+    let member = "{{ 'on' if a in ['0', 'web'] else 'off' }}";
+    for (i, (read, value, accepted)) in [
+        // The text of false is true, and false is not.
+        (truth, "false", false),
+        (truth, "0", false),
+        (truth, "0.0", false),
+        (fallback, "false", false),
+        ("{{ a | ternary('on', 'off') }}", "false", false),
+        ("{{ a | default('x') | default('none', true) }}", "0", false),
+        // A text is never the same as a Boolean, and a number has no length.
+        ("{{ 'on' if a is false else 'off' }}", "false", false),
+        ("{{ 'on' if a is sameas true else 'off' }}", "true", false),
+        ("{{ 'on' if a | length > 0 else 'off' }}", "5", false),
+        ("{{ 'on' if '80' in [a, '443'] else 'off' }}", "80", false),
+        ("{{ ['80'] | difference([a]) | join(',') }}", "80", false),
+        ("{{ ['5', a] | unique | length }}", "5", false),
+        (
+            "{{ 'on' if (a | default('x')) is string else 'off' }}",
+            "5",
+            false,
+        ),
+        (
+            "{{ 'on' if (a | default('x')) is iterable else 'off' }}",
+            "true",
+            false,
+        ),
+        // Both are true.
+        (truth, "true", true),
+        (truth, "5", true),
+        (fallback, "5", true),
+        (truth, "'False'", true),
+        // Python counts 5 and "5" as different.
+        (five, "5", false),
+        (member, "0", false),
+        (five, "'5'", true),
+        ("{{ 'on' if a == 'web' else 'off' }}", "false", true),
+        ("{{ 'on' if a != '' else 'off' }}", "false", true),
+        // The result of each of these is a text in Ansible too.
+        ("{{ a }}", "false", true),
+        ("{{ (a ~ '') | default('none', true) }}", "false", true),
+        ("{{ a | lower | default('none', true) }}", "false", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let calls = [
+            format!("  roles: [{{role: r, a: {value}}}]\n"),
+            format!("  tasks:\n    - include_role: {{name: r}}\n      vars: {{a: {value}}}\n"),
+            format!("  tasks:\n    - include_role: {{name: outer}}\n      vars: {{z: {value}}}\n"),
+            format!("  vars: {{a: {value}}}\n  roles: [r]\n"),
+        ];
+        for (j, call) in calls.iter().enumerate() {
+            let play = format!("- hosts: all\n  gather_facts: false\n{call}");
+            let dir = text_default(&format!("{i}-{j}"), &play, read, &[]);
+            let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+            assert_eq!(code, i32::from(!accepted), "{read} {call}{log}");
+            assert_eq!(
+                log.contains("depends on the type of the value"),
+                !accepted,
+                "{read} {call}{log}"
+            );
+            if accepted {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/site.rcl"]);
+                assert_eq!(code, 0, "{read} {call}{log}");
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[test]
+fn a_role_without_a_default_gets_a_module_for_each_type() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: r}\n      vars: {a: web}\n    - include_role: {name: r}\n      vars: {a: false}\n";
+    let dir = text_default("variants", play, "{{ 'on' if a else 'off' }}", &[]);
+    fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let source = |name: &str| fs::read_to_string(dir.join("out/roles/r").join(name)).unwrap();
+    assert!(source("r.rcl").contains("param a: string"));
+    assert!(source("r_2.rcl").contains("param a: bool"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_number_that_is_true_in_each_call_can_go_to_a_text() {
+    let read = "{{ 'on' if a else 'off' }}";
+    for (i, (call, port, accepted)) in [
+        // The outer role has a number as its default.
+        ("  roles: [outer]\n", "8080", true),
+        ("  roles: [{role: outer, z: 443}]\n", "8080", true),
+        ("  roles: [{role: outer, z: 0}]\n", "8080", false),
+        ("  roles: [outer]\n", "0", false),
+        (
+            "  vars: {app: {port: 8080}}\n  roles: [{role: r, a: '{{ app.port }}'}]\n",
+            "1",
+            true,
+        ),
+        (
+            "  tasks:\n    - include_role: {name: r}\n      vars: {a: '{{ item }}'}\n      loop: [80, 443]\n",
+            "1",
+            true,
+        ),
+        (
+            "  tasks:\n    - include_role: {name: r}\n      vars: {a: '{{ item }}'}\n      loop: [80, 0]\n",
+            "1",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!("- hosts: all\n  gather_facts: false\n{call}");
+        let dir = text_default(&format!("number-{i}"), &play, read, &[]);
+        fs::write(
+            dir.join("roles/outer/defaults/main.yml"),
+            format!("z: {port}\n"),
+        )
+        .unwrap();
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, i32::from(!accepted), "{port} {call}{log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn calls_with_other_numbers_share_the_module_of_a_role() {
+    let calls: String = (1..=70)
+        .map(|n| format!("    - {{role: r, a: {n}}}\n"))
+        .collect();
+    let play = format!("- hosts: all\n  gather_facts: false\n  roles:\n{calls}");
+    let dir = text_default("shared", &play, "{{ 'on' if a else 'off' }}", &[]);
+    for default in [true, false] {
+        if !default {
+            fs::remove_dir_all(dir.join("roles/r/defaults")).unwrap();
+        }
+        let out = format!("out-{default}");
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", &out]);
+        assert_eq!(code, 0, "{log}");
+        assert!(dir.join(&out).join("roles/r/r.rcl").exists());
+        assert!(
+            !dir.join(&out).join("roles/r/r_2.rcl").exists(),
+            "{default}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_call_that_gives_an_inner_role_its_own_value_does_not_bind_the_name() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - include_role: {name: outer}\n      vars: {a: false}\n";
+    let dir = text_default("inner", play, "{{ 'on' if a else 'off' }}", &[]);
+    fs::write(
+        dir.join("roles/outer/tasks/main.yml"),
+        "- debug: {msg: '{{ a }}'}\n- include_role: {name: r}\n  vars: {a: x}\n",
+    )
+    .unwrap();
+    let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+    assert_eq!(code, 0, "{log}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_text_default_needs_a_text_from_the_inventory() {
+    let truth = "{{ 'on' if a else 'off' }}";
+    let plain = "the inventory gives a a Boolean or a number";
+    let other = "a value of another type than the default";
+    let remote = "[web]\nweb1\nweb2\n[db]\ndb1\n";
+    let local = "[web]\nweb1 ansible_connection=local\n";
+    for (i, (hosts, file, value, read, default, message)) in [
+        // A run over an inventory takes no number for a text.
+        (remote, "group_vars/web.yml", "8080", "{{ a }}", "''", plain),
+        (remote, "group_vars/web.yml", "true", "{{ a }}", "''", plain),
+        (remote, "host_vars/web2.yml", "false", truth, "''", plain),
+        (remote, "group_vars/web.yml", "'False'", truth, "''", ""),
+        // A file of arguments takes one, and a condition can still differ.
+        (local, "group_vars/web.yml", "8080", truth, "''", ""),
+        (local, "group_vars/web.yml", "0", truth, "''", plain),
+        (local, "group_vars/web.yml", "false", "{{ a }}", "''", plain),
+        // The play runs on other hosts.
+        (remote, "group_vars/db.yml", "false", truth, "''", ""),
+        (remote, "group_vars/db.yml", "x", "{{ a }}", "5", ""),
+        // A run would stop on each of these.
+        (remote, "group_vars/all.yml", "x", "{{ a }}", "5", other),
+        (
+            remote,
+            "host_vars/web2.yml",
+            "'yes'",
+            "{{ a }}",
+            "false",
+            other,
+        ),
+        (remote, "group_vars/web.yml", "", truth, "''", other),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let vars = format!("a: {value}\n");
+        let play = "- hosts: web\n  gather_facts: false\n  roles: [r]\n";
+        let more = [("hosts.ini", hosts), (file, vars.as_str())];
+        let dir = text_default(&format!("inventory-{i}"), play, read, &more);
+        fs::write(
+            dir.join("roles/r/defaults/main.yml"),
+            format!("a: {default}\n"),
+        )
+        .unwrap();
+        let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        let refused = !message.is_empty();
+        assert_eq!(status, i32::from(refused), "{file} {value} {read} {log}");
+        assert!(log.contains(message), "{file} {value} {read} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    for (i, (target, refused)) in [
+        ("web", false),
+        ("web2", false),
+        ("all:!db", false),
+        ("web:!db", false),
+        ("[web, '!db']", false),
+        ("all:&web", false),
+        ("db", true),
+        ("db1", true),
+        ("all", true),
+        ("web, db", true),
+        ("all:!web", true),
+        // With a comma in it, a colon does not separate names.
+        ("db, web:&web", true),
+        ("db,all:!db", true),
+        ("web,, web2", false),
+        // The hosts of a pattern or a template are not known here.
+        ("w*", true),
+        ("[web, '{{ more }}']", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: {}\n  gather_facts: false\n  roles: [r]\n",
+            if target.starts_with('[') {
+                target.to_owned()
+            } else {
+                format!("\"{target}\"")
+            }
+        );
+        let more = [("hosts.ini", remote), ("group_vars/db.yml", "a: false\n")];
+        let dir = text_default(&format!("inventory-hosts-{i}"), &play, truth, &more);
+        let (_, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+        assert_eq!(log.contains(plain), refused, "{target} {log}");
+        let _ = fs::remove_dir_all(dir);
+    }
+    // An outer role has a number as its default and gives it to the text.
+    let more = [
+        ("hosts.ini", remote),
+        ("group_vars/web.yml", "z: 0\n"),
+        ("roles/outer/defaults/main.yml", "z: 8080\n"),
+    ];
+    let play = "- hosts: web\n  gather_facts: false\n  roles: [outer]\n";
+    let dir = text_default("inventory-zero", play, truth, &more);
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 1, "{log}");
+    assert!(log.contains("the inventory gives z 0 or false"), "{log}");
+    let _ = fs::remove_dir_all(dir);
+    // A group can have a value that each host of the play replaces.
+    let more = [
+        ("hosts.ini", remote),
+        ("group_vars/all.yml", "a: false\n"),
+        ("group_vars/web.yml", "a: x\n"),
+    ];
+    let play = "- hosts: web\n  gather_facts: false\n  roles: [r]\n";
+    let dir = text_default("inventory-replaced", play, truth, &more);
+    let (status, log) = runcil(&dir, &["convert", "site.yml", "hosts.ini", "-o", "out"]);
+    assert_eq!(status, 0, "{log}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn platform_lists_keep_literal_membership_through_an_empty_list_filter() {
     let play = |test: &str| {

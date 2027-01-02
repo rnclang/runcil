@@ -85,6 +85,8 @@ struct Shared {
     /// The variables that the inventories of the input set. The type is that
     /// of all their values, if they have one.
     known: HashMap<String, Option<Ty>>,
+    /// The values that the hosts of the inventories have for them.
+    hosts_have: HashMap<String, Vec<HostValue>>,
     /// The keys of the variables of the inventories, by the variables. A
     /// parameter for one has this name, and nothing else of a file has it.
     keys: BTreeMap<String, String>,
@@ -463,6 +465,22 @@ impl Project {
         known.insert(name.to_owned(), ty);
     }
 
+    /// Remembers the value that a host has for a variable. `names` are those
+    /// of the host and its groups. A `local` host gets a file of arguments,
+    /// where a number can stand for a text.
+    pub(crate) fn host_has(&self, name: &str, value: &Arg, names: &BTreeSet<String>, local: bool) {
+        let value = HostValue {
+            ty: Ty::of(value),
+            null: value.yaml_type() == Some("NoneType"),
+            plain: Plain::of(value),
+            names: names.clone(),
+            local,
+        };
+        let mut shared = self.shared.borrow_mut();
+        let values = shared.hosts_have.entry(name.to_owned()).or_default();
+        values.push(value);
+    }
+
     /// Gives each variable of an inventory a key that no other one has, and
     /// says which one. A variable whose name is that of a parameter keeps it.
     pub fn set_keys<'a>(&self, names: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
@@ -808,6 +826,96 @@ pub(crate) struct RoleInvocation {
     arguments: String,
 }
 
+/// A Boolean or a number that a parameter for a text can get.
+#[derive(Debug, Clone, Copy)]
+struct Plain {
+    boolean: bool,
+    /// It is known to be true, as its text is.
+    holds: bool,
+}
+
+/// What a host of the inventory has for a variable.
+#[derive(Debug, Clone)]
+struct HostValue {
+    ty: Option<Ty>,
+    null: bool,
+    plain: Option<Plain>,
+    /// The host and its groups.
+    names: BTreeSet<String>,
+    local: bool,
+}
+
+/// The hosts and groups that `hosts` of a play names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Targets {
+    /// A host has one of these names, if there are any.
+    some: Vec<String>,
+    /// It has each name after `&`, and none after `!`.
+    every: Vec<String>,
+    none: Vec<String>,
+}
+
+impl Targets {
+    /// The targets of `hosts`, or nothing for a pattern or a template. Then
+    /// each host of the inventory can be meant.
+    pub(crate) fn of(hosts: &Arg) -> Targets {
+        let items = match hosts {
+            Arg::List(items) => items.iter().map(Arg::literal_text).collect(),
+            one => one.literal_text().map(|text| vec![text]),
+        };
+        let plain = |name: &str| {
+            let sign = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            !name.is_empty() && name.chars().all(sign)
+        };
+        let mut out = Targets::default();
+        let items: Vec<&str> = items.unwrap_or_else(|| vec!["*"]);
+        // With a comma in a text, Ansible reads a colon as a part of a name.
+        let terms = items.iter().flat_map(|text| {
+            let sign = if text.contains(',') { ',' } else { ':' };
+            text.split(sign)
+                .map(str::trim)
+                .filter(|term| !term.is_empty())
+        });
+        for term in terms {
+            let (names, name) = match term.split_at_checked(1) {
+                Some(("!", name)) => (&mut out.none, name),
+                Some(("&", name)) => (&mut out.every, name),
+                _ => (&mut out.some, term),
+            };
+            if !plain(name) {
+                return Targets::default();
+            }
+            names.push(name.to_owned());
+        }
+        out
+    }
+
+    /// Whether a host with these names is one of them.
+    fn has(&self, names: &BTreeSet<String>) -> bool {
+        let named = |name: &String| names.contains(name);
+        (self.some.is_empty() || self.some.iter().any(named))
+            && self.every.iter().all(named)
+            && !self.none.iter().any(named)
+    }
+}
+
+impl Plain {
+    fn of(value: &Arg) -> Option<Plain> {
+        Plain::typed(&Ty::of(value)?, value.literal_text()?)
+    }
+
+    /// The value with this code or text.
+    fn typed(ty: &Ty, text: &str) -> Option<Plain> {
+        let boolean = *ty == Ty::Bool;
+        let holds = match ty {
+            Ty::Bool => text.eq_ignore_ascii_case("true"),
+            Ty::Int | Ty::Float => text.parse::<f64>().is_ok_and(|n| n != 0.0),
+            _ => return None,
+        };
+        Some(Plain { boolean, holds })
+    }
+}
+
 /// A module that the converter wrote.
 pub struct Module {
     sources: Option<SourceScope>,
@@ -827,6 +935,10 @@ pub struct Module {
     stale: HashSet<String>,
     /// See [`Play::compared`].
     compared: HashSet<String>,
+    /// See [`Play::weighed`].
+    weighed: HashSet<String>,
+    /// See [`Play::nonzero`].
+    nonzero: HashSet<String>,
     /// The roles whose handlers the caller runs, each with its name.
     waits: BTreeMap<PathBuf, String>,
     /// See [`Play::inner_values`].
@@ -1700,6 +1812,12 @@ fn duplicates(project: &Project, key: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn untexted_reason(name: &str) -> Reason {
+    format!(
+        "the inventory gives {name} a Boolean or a number, and the role that reads it has a text as the default: write a text in the inventory, or a default of this type in the role"
+    )
+}
+
 /// The type of a value that reads no variable, and of a list of such values.
 fn plain_type(value: &Arg) -> Option<Ty> {
     match value {
@@ -2178,6 +2296,8 @@ fn close(
         waits: if gives { waits } else { BTreeMap::new() },
         inner_values: std::mem::take(&mut p.inner_values),
         compared: std::mem::take(&mut p.compared),
+        weighed: std::mem::take(&mut p.weighed),
+        nonzero: std::mem::take(&mut p.nonzero),
         stale: std::mem::take(&mut p.stale),
         changes: p.changed(&vars),
         runs: std::mem::take(&mut p.runs),
@@ -2239,6 +2359,12 @@ fn real_dir(dir: &Path) -> PathBuf {
 }
 
 impl Module {
+    /// Whether a condition in the module can take another branch for a value
+    /// than for its text.
+    fn tests(&self, name: &str, value: Plain) -> bool {
+        self.compared.contains(name) || self.weighed.contains(name) && !value.holds
+    }
+
     /// An error if a second run of the module in a loop reads what the first
     /// one has set. Each item gets the value of the caller here.
     fn starts_anew(&self) -> Result<(), Reason> {
@@ -3553,6 +3679,7 @@ impl Play<'_> {
         self.takes_changes(&module, crate::play::include_of(node).is_none());
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.check_inventory_types(&module)?;
         self.st
             .role_handlers
             .include(&module, Some(dir), node, inh, when)?;
@@ -3767,7 +3894,18 @@ impl Play<'_> {
             },
         };
         // `"5"` is not `5` in a comparison, and a text holds both.
-        let text = take.ty == Ty::Str && ty.is_scalar() && !module.compared.contains(&take.name);
+        // Another module has the same type, if the role has a default.
+        let fixed = take.default.is_some() && !take.assumed;
+        let value = match self.lookup(&take.name) {
+            Some(Found::Value(v)) => Plain::of(&v),
+            Some(Found::Bound(b)) => Plain::typed(&ty, "").map(|value| Plain {
+                holds: b.given.holds,
+                ..value
+            }),
+            _ => Plain::typed(&ty, ""),
+        };
+        let tests = !fixed && value.is_some_and(|value| module.tests(&take.name, value));
+        let text = take.ty == Ty::Str && ty.is_scalar() && !tests;
         let map = matches!((&take.ty, &ty), (Ty::Map(_), Ty::Record(_)));
         text || map || fits(&take.ty, &ty)
     }
@@ -4321,6 +4459,7 @@ impl Play<'_> {
         self.takes_changes(&module, false);
         self.keeps_awaited(&module, inh, node.line)?;
         self.check_yaml_types(&module, node.line)?;
+        self.check_inventory_types(&module)?;
         self.st
             .role_handlers
             .include(&module, None, node, inh, when)?;
@@ -4441,7 +4580,14 @@ impl Play<'_> {
         }
         self.sets_since(&module.changes.setters);
         self.nested.extend(module.sets_anyway().cloned());
-        self.compared.extend(module.compared.iter().cloned());
+        // A variable that the call gives has its value from there.
+        let through = |p: &Self, names: &HashSet<String>| -> Vec<String> {
+            let names = names.iter().filter(|name| p.passes_through(name));
+            names.cloned().collect()
+        };
+        self.compared.extend(through(self, &module.compared));
+        self.weighed.extend(through(self, &module.weighed));
+        self.nonzero.extend(through(self, &module.nonzero));
         let inner = module.inner_values.iter().chain(module.exports.keys());
         self.inner_values.extend(inner.cloned());
         self.asked
@@ -5365,8 +5511,112 @@ impl Play<'_> {
         Ok(())
     }
 
+    /// An error if the inventory gives a parameter of the module a value of
+    /// another type, and a run would stop or take another branch for it.
+    fn check_inventory_types(&self, module: &Module) -> Result<(), Reason> {
+        let gives =
+            |take: &&Take| take.ty.is_scalar() && matches!(take.give, Give::Value | Give::Omitted);
+        for take in module.takes.iter().filter(gives) {
+            let name = &take.name;
+            for value in self.host_values(name) {
+                let text = take.ty == Ty::Str;
+                match value.plain {
+                    // A file of arguments takes a number for a text.
+                    Some(plain) if text => {
+                        if !value.local || plain.boolean || module.tests(name, plain) {
+                            return Err(untexted_reason(name));
+                        }
+                    }
+                    _ if value.null && take.nullable => {}
+                    _ if value.ty.as_ref().is_some_and(|ty| fits(&take.ty, ty)) => {
+                        if module.nonzero.contains(name) && value.plain.is_some_and(|p| !p.holds) {
+                            return Err(format!(
+                                "the inventory gives {name} 0 or false, and the module {} gives it to a role that takes a text: a condition in that role can differ",
+                                module.name
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "the inventory gives {name} a value of another type than the default that the module {} has for it",
+                            module.name
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `name` has the same value inside of a module that this file
+    /// invokes, and the caller of this file can give it.
+    fn passes_through(&self, name: &str) -> bool {
+        match self.lookup(name) {
+            None => true,
+            Some(Found::Bound(b)) => {
+                let own = self.st.takes.iter().any(|take| take.ident == b.ident);
+                own && !self.st.local.contains(&b.ident)
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// What the hosts of this play have for `name`, if the inventory gives
+    /// it its value here.
+    fn host_values(&self, name: &str) -> Vec<HostValue> {
+        let Some(targets) = self.targets.as_ref().filter(|_| self.passes_through(name)) else {
+            return Vec::new();
+        };
+        let meant = |value: &&HostValue| targets.has(&value.names);
+        let shared = self.project.shared.borrow();
+        let values = shared.hosts_have.get(name).into_iter().flatten();
+        values.filter(meant).cloned().collect()
+    }
+
+    /// Remembers that a condition reads a text. With `any`, it compares it,
+    /// and else only an empty one counts.
+    pub(crate) fn reads_text(&mut self, text: &Given, any: bool) -> Result<(), Reason> {
+        let params = text.params();
+        for name in self.names_of(params.iter().map(String::as_str)) {
+            let differs = |plain: Plain| any || !plain.holds;
+            let mut values = self.host_values(&name).into_iter();
+            if values.any(|value| value.plain.is_some_and(differs)) {
+                return Err(untexted_reason(&name));
+            }
+            match any {
+                true => self.compared.insert(name),
+                false => self.weighed.insert(name),
+            };
+        }
+        Ok(())
+    }
+
+    /// Whether the value `t` of a Boolean or a number is true in every run.
+    /// A parameter of this file is, if each caller gives it such a value.
+    fn holds(&mut self, t: &Typed) -> bool {
+        let literal = |ty: &Ty, code: &str| Plain::typed(ty, code).is_some_and(|p| p.holds);
+        if t.given.holds || literal(&t.ty, &t.code) {
+            return true;
+        }
+        let own = self.st.takes.iter().find(|take| take.ident == t.code);
+        let Some(take) = own.filter(|take| !self.st.local.contains(&take.ident)) else {
+            return false;
+        };
+        let default = take.default.as_deref();
+        if take.nullable || default.is_some_and(|code| !literal(&take.ty, code)) {
+            return false;
+        }
+        let name = take.name.clone();
+        let falsy = |value: HostValue| value.plain.is_some_and(|plain| !plain.holds);
+        if self.host_values(&name).into_iter().any(falsy) {
+            return false;
+        }
+        self.nonzero.insert(name);
+        true
+    }
+
     /// The source of a value for a parameter of a module.
-    fn fitting(&self, module: &Module, take: &Take, t: Typed) -> Result<String, Reason> {
+    fn fitting(&mut self, module: &Module, take: &Take, t: Typed) -> Result<String, Reason> {
         let name = &take.name;
         if t.secret {
             return Err(format!(
@@ -5392,10 +5642,36 @@ impl Play<'_> {
                 )
             });
         }
+        if take.ty == Ty::Str && t.ty == Ty::Str {
+            // The name can be another one here than in the module.
+            if module.compared.contains(name) {
+                self.reads_text(&t.given, true)?;
+            }
+            if module.weighed.contains(name) {
+                self.reads_text(&t.given, false)?;
+            }
+        }
         if fits(&take.ty, &t.ty) {
+            if module.nonzero.contains(name) && !self.holds(&t) {
+                return Err(format!(
+                    "the module {} gives {name} to a role that takes a text, and a condition in it can differ for 0 or false: give it a text",
+                    module.name
+                ));
+            }
             return Ok(t.code);
         }
         if take.ty == Ty::Str && t.ty.is_scalar() {
+            let value = Plain::typed(&t.ty, &t.code).map(|value| Plain {
+                // Only a module that weighs the text asks its callers.
+                holds: module.weighed.contains(name) && self.holds(&t),
+                ..value
+            });
+            if value.is_some_and(|value| module.tests(name, value)) {
+                return Err(format!(
+                    "the module {} takes {name} as a text, and a condition in it depends on the type of the value here: give it a text, or give the role a default of this type",
+                    module.name
+                ));
+            }
             return Ok(Typed::joined(t.into_parts()?).code);
         }
         Err(format!(

@@ -611,6 +611,14 @@ impl Play<'_> {
         Ok((self.truth_of_value(&value)?, value))
     }
 
+    /// The variables that the parameters `idents` of this file stand for.
+    pub(crate) fn names_of<'s>(&self, idents: impl Iterator<Item = &'s str>) -> Vec<String> {
+        idents
+            .filter_map(|ident| self.st.takes.iter().find(|take| take.ident == ident))
+            .map(|take| take.name.clone())
+            .collect()
+    }
+
     /// Whether Jinja2 counts a value as true. A literal says it itself.
     fn truth_of_value(&mut self, t: &Typed) -> Result<Typed, Reason> {
         match &t.known {
@@ -706,6 +714,9 @@ impl Play<'_> {
                 level::TEST,
             )
         };
+        if ty == Ty::Str {
+            self.reads_text(&t.given, false)?;
+        }
         let out = match ty {
             Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
             Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
@@ -2153,7 +2164,10 @@ impl Play<'_> {
                     let t = self.expr(e, Some(&Ty::Str), line)?;
                     parts.extend(t.into_parts()?);
                 }
-                return Ok(Typed::joined(parts));
+                let mut text = Typed::joined(parts);
+                // It is a text, whatever type the caller gives to a part.
+                text.given.string_params.clear();
+                return Ok(text);
             }
             Op::FloorDiv | Op::Mod | Op::Pow => {
                 return Err(unknown(format!("the operator {}", op.text())));
@@ -2187,6 +2201,9 @@ impl Play<'_> {
             |a: String, b: String, ty: Ty| Ok(Typed::new(format!("{a} {sign} {b}"), ty, level));
         match (&a.ty, &b.ty) {
             (Ty::Str, Ty::Str) if op == Op::Add => {
+                // Two numbers give a sum.
+                self.reads_text(&a.given, true)?;
+                self.reads_text(&b.given, true)?;
                 let mut parts = a.into_parts()?;
                 parts.extend(b.into_parts()?);
                 Ok(Typed::joined(parts))
@@ -2280,6 +2297,11 @@ impl Play<'_> {
         let (ha, hb) = (hint(a), hint(b));
         let mut left = self.expr(a, hb.as_ref(), line)?;
         let mut right = self.expr(b, ha.as_ref(), line)?;
+        for (value, other) in [(&left, &right), (&right, &left)] {
+            if other.known.as_deref().is_none_or(reads_as_value) {
+                self.reads_text(&value.given, true)?;
+            }
+        }
         if equality {
             family_names(&mut left, std::slice::from_mut(&mut right));
             family_names(&mut right, std::slice::from_mut(&mut left));
@@ -2576,11 +2598,18 @@ impl Play<'_> {
             return Ok(member(subject, format!("[{}]", codes.join(", "))));
         }
         let left = left.present()?;
+        let plain = |e: &Expr| matches!(e, Expr::Str(text) if !reads_as_value(text));
+        if items.is_none_or(|items| !items.iter().all(plain)) {
+            self.reads_text(&left.given, true)?;
+        }
         let place = match &left.ty {
             Ty::Str => None,
             t => Some(Ty::List(Box::new(t.clone()))),
         };
         let right = self.expr(b, place.as_ref(), line)?.present()?;
+        if matches!(right.ty, Ty::List(_)) && !plain(a) {
+            self.reads_text(&right.given, true)?;
+        }
         match (&left.ty, &right.ty) {
             (Ty::Str, Ty::Str) => {
                 let code = format!("contains({}, {})", right.code, left.code);
@@ -2703,7 +2732,10 @@ impl Play<'_> {
         match t.ty {
             Ty::Bool if want => Ok(t),
             Ty::Bool => Ok(t.negated()),
-            Ty::Str | Ty::Int | Ty::Float => Ok(Typed::bool(false)),
+            Ty::Str | Ty::Int | Ty::Float => {
+                self.reads_text(&t.given, true)?;
+                Ok(Typed::bool(false))
+            }
             _ => Err(unknown(format!("the test {name} of this value"))),
         }
     }
@@ -2992,6 +3024,9 @@ impl Play<'_> {
                 "the test {name} of {}, which has another type here, is not converted",
                 t.code
             ));
+        }
+        if t.ty == Ty::Str {
+            self.reads_text(&t.given, true)?;
         }
         // A caller can supply another type before its arguments are adapted.
         // Keep the requirement even if this assertion was the only task.
@@ -3404,6 +3439,10 @@ impl Play<'_> {
             }
             ("length" | "count", 0) => {
                 let t = self.expr(e, list, line)?.present()?;
+                if t.ty == Ty::Str {
+                    // A Boolean and a number have no length.
+                    self.reads_text(&t.given, true)?;
+                }
                 match t.ty {
                     Ty::Str | Ty::List(_) | Ty::Map(_) => call(format!("len({})", t.code), Ty::Int),
                     Ty::Empty => call("0".into(), Ty::Int),
@@ -3575,6 +3614,7 @@ impl Play<'_> {
             }
             ("unique" | "sort", 0) => {
                 let t = self.expr(e, list, line)?.present()?;
+                self.reads_text(&t.given, true)?;
                 match &t.ty {
                     Ty::List(e) if matches!(**e, Ty::Str | Ty::Int) => {
                         if **e == Ty::Str {

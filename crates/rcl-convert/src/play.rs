@@ -992,6 +992,15 @@ pub struct Play<'a> {
     /// The variables that a condition compares, also in the modules that this
     /// file invokes.
     pub(crate) compared: HashSet<String>,
+    /// The variables that a test reads as a text, which is true unless it is
+    /// empty, also in the modules that this file invokes. `false` and 0 are
+    /// not true in Ansible, and the texts of them are.
+    pub(crate) weighed: HashSet<String>,
+    /// The variables with a Boolean or a number that go to such a text, where
+    /// the value has to be true. Also in the modules that this file invokes.
+    pub(crate) nonzero: HashSet<String>,
+    /// The hosts of the play. A module does not know them.
+    pub(crate) targets: Option<crate::roles::Targets>,
     /// The variables that a task with `no_log` reads or sets, also in the
     /// modules that this file invokes.
     pub(crate) protects: BTreeSet<String>,
@@ -1078,6 +1087,9 @@ impl<'a> Play<'a> {
             published: BTreeMap::new(),
             exports: BTreeMap::new(),
             compared: HashSet::new(),
+            weighed: HashSet::new(),
+            nonzero: HashSet::new(),
+            targets: None,
             protects: BTreeSet::new(),
             left: HashMap::new(),
             mixed: HashSet::new(),
@@ -3962,6 +3974,7 @@ impl<'a> Play<'a> {
         file.doc.push(String::new());
         let mut about = format!("Converted from {}:{}.", self.input.path, node.line);
         if let Some(hosts) = node.get("hosts") {
+            self.targets = Some(crate::roles::Targets::of(&Arg::of(hosts)));
             let hosts = match Arg::of(hosts) {
                 Arg::List(items) => items
                     .iter()
