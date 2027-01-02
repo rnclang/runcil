@@ -19368,6 +19368,85 @@ fn list_indices_bind_the_position_and_the_corresponding_value() {
 }
 
 #[test]
+fn compose_keeps_the_file_names_and_reports_a_missing_preview_input() {
+    for (i, (options, expected, warn)) in [
+        ("state: present", Some("compose.project"), true),
+        ("state: absent, files: []", Some("compose.project"), true),
+        ("state: restarted", Some("compose.restart"), true),
+        ("files: '{{ empty }}'", Some("files: empty"), true),
+        (
+            "files: 'a.yml, b.yml'",
+            Some("files: [\"a.yml\", \" b.yml\"]"),
+            false,
+        ),
+        (
+            "files: ['a,b.yml', ' b.yml']",
+            Some("files: [\"a,b.yml\", \" b.yml\"]"),
+            false,
+        ),
+        (
+            "profiles: 'new, old'",
+            Some("profiles: [\"new\", \" old\"]"),
+            true,
+        ),
+        (
+            "services: 'app, db'",
+            Some("services: [\"app\", \" db\"]"),
+            true,
+        ),
+        (
+            "files: '{{ pair }}'",
+            Some("files: split(pair, \",\")"),
+            false,
+        ),
+        ("files: ''", None, false),
+        ("files: ',a.yml'", None, false),
+        ("profiles: 'one,,two'", None, false),
+        ("services: 'api,'", None, false),
+        ("files: [a.yml, '']", None, false),
+        ("files: '{{ invalid }}'", None, false),
+        (
+            "files: '{{ empty }}', check_files_existing: false",
+            None,
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let play = format!(
+            "- hosts: all\n  gather_facts: false\n  vars:\n    empty: []\n    pair: 'a.yml, b.yml'\n    invalid: 'a.yml,'\n  tasks:\n    - community.docker.docker_compose_v2: {{project_src: /srv/app, {options}}}\n"
+        );
+        let (dir, code, scenario, report) = convert_text(&format!("compose-input-{i}"), &play);
+        assert_eq!(
+            code,
+            i32::from(expected.is_none()),
+            "{options}\n{report}\n{scenario}"
+        );
+        if let Some(text) = expected {
+            assert!(scenario.contains(text), "{options}\n{scenario}");
+            assert_eq!(
+                report.contains("Ansible --check stops"),
+                warn,
+                "{options}\n{report}"
+            );
+            for entry in ["a.yml", "out/a.rcl"] {
+                let (code, log) = runcil(&dir, &["check", "--os", "linux", entry]);
+                assert_eq!(code, 0, "{options}\n{log}\n{scenario}");
+            }
+        } else {
+            let reason = if options.contains("check_files_existing") {
+                "check_files_existing: false"
+            } else {
+                "empty name"
+            };
+            assert!(report.contains(reason), "{options}\n{report}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_compose_project_keeps_its_options_or_is_reported() {
     let task = |args: &str| {
         format!(
