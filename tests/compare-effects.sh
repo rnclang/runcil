@@ -55,7 +55,7 @@
 # to use, with spaces between them; without it all are. DOCKER is the docker
 # command, and XTASK the command `cargo xtask`. With EFFECTS_REPORT, the states
 # and the logs of a case that fails go there. They hold paths and hashes and no
-# contents.
+# contents. A repeated failure gets a new directory with a suffix.
 set -eu
 runcil=$1
 shift
@@ -100,8 +100,10 @@ build() {
     if [ ! -f "$work/image-$system" ]; then
         # The servers of several projects have to answer, and one can fail.
         tries=1
-        until $docker build --quiet --tag "$image:$system" \
-            --file "$machine/$system.Dockerfile" "$machine" >/dev/null; do
+        until BUILDKIT_PROGRESS=plain $docker build --tag "$image:$system" \
+            --file "$machine/$system.Dockerfile" "$machine" >"$work/build.log" 2>&1; do
+            echo "$name on $system: image build attempt $tries failed" >&2
+            tail -n 40 "$work/build.log" | cut -c 1-512 | sed 's/^/    /' >&2
             [ "$tries" -lt 3 ] || fail "the image does not build"
             tries=$((tries + 1))
             sleep 20
@@ -144,7 +146,7 @@ over() {
                 >/dev/null
         done
     else
-        case $1 in runcil) source=$work/$name.scenario/playbook.rcl ;; *) source=$case/playbook.yml ;; esac
+        case $1 in runcil) source=$out/scenario/playbook.rcl ;; *) source=$case/playbook.yml ;; esac
         printf 'hosts:\n  machine: {address: %s, user: root}\n' "$(address "$1")" >"$work/hosts-$1.yaml"
         mkdir -p "$work/$1.home"
         status=0
@@ -246,10 +248,9 @@ perform() {
 
 one() {
     clear
-    mkdir -p "$out"
+    mkdir "$out"
     build
-    rm -rf "$work/$name.scenario"
-    (cd "$case" && "$runcil" convert playbook.yml -o "$work/$name.scenario") 2>"$out/report" || {
+    (cd "$case" && "$runcil" convert playbook.yml -o "$out/scenario") 2>"$out/report" || {
         cat "$out/report" >&2
         fail "the playbook does not convert as a whole"
     }
@@ -261,9 +262,9 @@ one() {
             }
         done <"$case/report"
     fi
-    "$runcil" check --os linux "$work/$name.scenario/playbook.rcl"
+    "$runcil" check --os linux "$out/scenario/playbook.rcl"
     "$runcil" build --target "$target" -o "$work/$name.runcil" \
-        "$work/$name.scenario/playbook.rcl" 2>"$out/build" || {
+        "$out/scenario/playbook.rcl" 2>"$out/build" || {
         cat "$out/build" >&2
         fail "the scenario does not build"
     }
@@ -324,9 +325,12 @@ for name; do
 done >"$work/list"
 [ -s "$work/list" ] || { echo "compare-effects.sh: no case for $EFFECTS_SYSTEMS" >&2; exit 2; }
 failed=
+unbuilt=
 while read -r name system; do
     case=$cases/$name
-    out=$work/out/$name-$system
+    # Keep each conversion with its own results, including when a later
+    # system fails to build and never reaches conversion.
+    out=$(mktemp -d "$work/result.XXXXXXXX")/$name-$system
     # An error ends the case, and set -e has no effect in a condition.
     set +e
     (
@@ -336,21 +340,30 @@ while read -r name system; do
     status=$?
     set -e
     if [ "$status" -eq 0 ]; then continue; fi
-    failed="$failed $name-$system"
+    if [ -f "$work/image-$system" ]; then
+        failed="$failed $name-$system"
+    else
+        unbuilt="$unbuilt $name-$system"
+    fi
     if [ -n "${EFFECTS_REPORT:-}" ]; then
         mkdir -p "$EFFECTS_REPORT"
-        cp -R "$out" "$EFFECTS_REPORT/"
-        cp -R "$work/$name.scenario" "$EFFECTS_REPORT/$name-$system/scenario" 2>/dev/null || true
-        cp -R "$case" "$EFFECTS_REPORT/$name-$system/case"
+        report=$EFFECTS_REPORT/$name-$system
+        if [ -e "$report" ] || [ -L "$report" ]; then
+            report=$(mktemp -d "$report.XXXXXXXX")
+            echo "compare-effects.sh: saving another failure in $report" >&2
+        else
+            mkdir "$report"
+        fi
+        cp -R "$out/." "$report/"
+        cp -R "$case" "$report/case"
         {
             "$runcil" --version
             $docker image inspect --format '{{.Id}}' "$image:$system" || true
             sed -n 's/^FROM //p; s/.*\(ansible-core==[0-9.]*\).*/\1/p' "$machine/$system.Dockerfile"
-        } >"$EFFECTS_REPORT/$name-$system/versions"
+        } >"$report/versions"
     fi
 done <"$work/list"
-if [ -n "$failed" ]; then
-    echo "compare-effects.sh: other effects than Ansible:$failed" >&2
-    exit 1
-fi
+if [ -n "$unbuilt" ]; then echo "compare-effects.sh: no image for:$unbuilt" >&2; fi
+if [ -n "$failed" ]; then echo "compare-effects.sh: failed comparisons:$failed" >&2; fi
+if [ -n "$unbuilt$failed" ]; then exit 1; fi
 echo "compare-effects.sh: $(wc -l <"$work/list") comparisons"

@@ -54,6 +54,7 @@ jobs:
 
       - name: Test the Linux deployment checks
         run: |
+          sh tests/check-effects-report.sh
           python3 -B tests/deployments/test_check.py
           python3 -B tests/deployments/test_upgrade.py
           python3 -B tests/deployments/test_ssh.py
