@@ -7,10 +7,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::args::Arg;
 use crate::disk;
 use crate::expr::OF_RESULTS;
 use crate::jinja::{self, Args, Expr, Order};
-use crate::play::{Binding, Play, Reason, ident, template_file};
+use crate::play::{Binding, Found, Play, Reason, ident, template_file};
 use crate::source::{self, Section, Template, Value};
 use crate::tree::{Node, tree};
 use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, known, level};
@@ -48,6 +49,27 @@ impl Render {
 struct Position {
     list: String,
     index: Option<String>,
+}
+
+/// A loop that only prints its value can take a record of different scalar
+/// types. Its key is a string in all cases, including in a loop filter.
+#[derive(Clone, Copy)]
+struct LoopInput<'a> {
+    list: &'a Expr,
+    print_only: bool,
+}
+
+impl<'a> LoopInput<'a> {
+    fn new(value: &str, list: &'a Expr, test: Option<&Expr>, body: &[Node]) -> Self {
+        let independent = |e: &Expr| crate::sets::reads(e, &|n| n == value).is_none();
+        let print_only = test.is_none_or(independent)
+            && body.iter().all(|node| match node {
+                Node::Text(..) | Node::Insert(Expr::Name(_), _) => true,
+                Node::Insert(e, _) => independent(e),
+                Node::If(..) | Node::For { .. } => false,
+            });
+        Self { list, print_only }
+    }
 }
 
 /// Take a name that no parameter or loop variable already uses.
@@ -568,12 +590,13 @@ impl Play<'_> {
     fn over<T>(
         &mut self,
         (name, key): (&str, Option<&(String, Order)>),
-        list: &Expr,
+        input: LoopInput<'_>,
         guard: Option<&Typed>,
         inline: bool,
         line: usize,
         f: impl FnOnce(&mut Self, String, Option<&str>) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
+        let list = input.list;
         let Some((key, order)) = key else {
             let (mut items, ty) = self.loop_list(list, line)?;
             outside(&mut items, guard, "[]");
@@ -581,6 +604,23 @@ impl Play<'_> {
                 f(p, format!("{own} in {}", items.code), Some(&items.code))
             });
         };
+        // Pass the entries as a unit. A record with punctuation in a
+        // key cannot be a template parameter. Asking for a map of strings
+        // first would also turn false in a task variable into "False",
+        // which would pass a truth test.
+        if let Expr::Name(var) = list
+            && match self.lookup(var) {
+                Some(Found::Value(Arg::Map(fields))) => {
+                    !fields.is_empty() && fields.iter().all(|(k, _)| k.string)
+                }
+                Some(Found::Bound(b)) => matches!(b.ty, Ty::Record(_)),
+                _ => false,
+            }
+        {
+            return self.over_known((name, key), *order, input, guard, line, |p, each| {
+                f(p, each, None)
+            });
+        }
         let want = Ty::Map(Box::new(Ty::Str));
         let before = self.st.clone();
         let seen = self.expr(list, Some(&want), line)?;
@@ -588,7 +628,7 @@ impl Play<'_> {
             Ty::Map(value) if seen.given.keys().is_none() => value,
             _ => {
                 self.st = before;
-                return self.over_known((name, key), *order, list, guard, line, |p, each| {
+                return self.over_known((name, key), *order, input, guard, line, |p, each| {
                     f(p, each, None)
                 });
             }
@@ -639,20 +679,23 @@ impl Play<'_> {
         &mut self,
         (name, key): (&str, &str),
         order: Order,
-        list: &Expr,
+        input: LoopInput<'_>,
         guard: Option<&Typed>,
         line: usize,
         f: impl FnOnce(&mut Self, String) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
-        let args = Args {
-            named: match order {
-                Order::Input => Vec::new(),
-                Order::Folded => vec![(crate::lists::FOLDED.into(), Expr::Bool(true))],
-                Order::Sorted => vec![(crate::lists::FOLDED.into(), Expr::Bool(false))],
-            },
-            ..Args::default()
-        };
-        let items = Expr::Filter(Box::new(list.clone()), "dict2items".into(), args);
+        let mut args = Args::default();
+        if input.print_only {
+            args.named
+                .push((crate::lists::PRINT_VALUES.into(), Expr::Bool(true)));
+        }
+        if order != Order::Input {
+            args.named.push((
+                crate::lists::FOLDED.into(),
+                Expr::Bool(order == Order::Folded),
+            ));
+        }
+        let items = Expr::Filter(Box::new(input.list.clone()), "dict2items".into(), args);
         let (mut items, (ty, _)) = self.loop_list(&items, line)?;
         outside(&mut items, guard, "[]");
         let Ty::Record(fields) = ty else {
@@ -796,7 +839,8 @@ impl Play<'_> {
         body: &[Node],
         line: usize,
     ) -> Result<String, Reason> {
-        self.over(names, list, None, true, line, |p, each, _| {
+        let input = LoopInput::new(names.0, list, test, body);
+        self.over(names, input, None, true, line, |p, each, _| {
             let test = test.map(|t| p.truth(t, line)).transpose()?;
             let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
             let body = p.under(&known, |p| p.inline(body, line))?;
@@ -957,8 +1001,9 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Insertion, Reason> {
         let at = self.st.render.as_ref().map_or(1, |r| r.at);
+        let input = LoopInput::new(names.0, list, test, body);
         if self.in_loop() {
-            return self.over(names, list, None, true, line, |p, each, _| {
+            return self.over(names, input, None, true, line, |p, each, _| {
                 let test = test.map(|t| p.truth(t, line)).transpose()?;
                 let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
                 let body = p.under(&known, |p| p.inline(body, line))?;
@@ -972,7 +1017,7 @@ impl Play<'_> {
         }
         let hint = section_name(list);
         let (each, when, lines) =
-            self.over(names, list, guard, false, line, |p, mut each, items| {
+            self.over(names, input, guard, false, line, |p, mut each, items| {
                 let test = test.map(|t| p.truth(t, line)).transpose()?;
                 let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
                 // Jinja2 counts only the items that pass a loop filter.

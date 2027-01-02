@@ -1,0 +1,9 @@
+{% for key, value in settings.items() %}
+{{ key }}={{ value }}
+{% endfor %}
+{% for key, value in settings | dictsort %}
+{{ key }}: {{ value }}
+{% endfor %}
+{% for key, value in settings.items() if key != 'port' %}
+{{ key | upper }}={{ value }};
+{% endfor %}

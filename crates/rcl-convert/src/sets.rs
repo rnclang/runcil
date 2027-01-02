@@ -445,7 +445,7 @@ fn size(e: &Expr) -> usize {
 }
 
 /// The first name in the expression for which `test` holds.
-fn reads(e: &Expr, test: &dyn Fn(&str) -> bool) -> Option<String> {
+pub(crate) fn reads(e: &Expr, test: &dyn Fn(&str) -> bool) -> Option<String> {
     match e {
         Expr::Name(n) if test(n) => Some(n.clone()),
         _ => parts(e).into_iter().find_map(|e| reads(e, test)),

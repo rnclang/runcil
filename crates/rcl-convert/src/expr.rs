@@ -1574,6 +1574,33 @@ impl Play<'_> {
         })
     }
 
+    /// Select a field of an already converted record. A loop can use this
+    /// once per field without translating the whole record each time.
+    pub(crate) fn record_field(&self, b: &Typed, field: &Field) -> Result<Typed, Reason> {
+        let name = &field.name;
+        if b.given.others.iter().any(|o| o == name) {
+            return Err(format!(
+                "the key {name} of the mapping is not a string, and Ansible does not find it with one"
+            ));
+        }
+        let code = if is_name(name) {
+            format!("{}.{name}", b.at(level::ATOM))
+        } else {
+            format!("{}[{}]", b.at(level::ATOM), source::string(name))
+        };
+        let absent = if field.optional && !self.is_known(&code) {
+            Absent::Undefined(format!("the key {name}"))
+        } else {
+            Absent::Never
+        };
+        Ok(Typed {
+            absent,
+            secret: b.secret,
+            given: b.given.field(name),
+            ..Typed::new(code, field.ty.clone(), level::ATOM)
+        })
+    }
+
     fn attr(&mut self, base: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
         if name == "changed" {
             self.wants_decision(base);
@@ -1613,30 +1640,10 @@ impl Play<'_> {
         match b.ty.clone() {
             Ty::Record(fields) => {
                 let b = b.present()?;
-                if b.given.others.iter().any(|o| o == name) {
-                    return Err(format!(
-                        "the key {name} of the mapping is not a string, and Ansible does not find it with one"
-                    ));
-                }
                 let Some(field) = fields.iter().find(|f| f.name == name) else {
                     return Ok(Typed::nothing(&format!("the key {name}")));
                 };
-                let code = if is_name(name) {
-                    format!("{}.{name}", b.at(level::ATOM))
-                } else {
-                    format!("{}[{}]", b.at(level::ATOM), source::string(name))
-                };
-                let absent = if field.optional && !self.is_known(&code) {
-                    Absent::Undefined(format!("the key {name}"))
-                } else {
-                    Absent::Never
-                };
-                Ok(Typed {
-                    absent,
-                    secret: b.secret,
-                    given: b.given.field(name),
-                    ..Typed::new(code, field.ty.clone(), level::ATOM)
-                })
+                self.record_field(&b, field)
             }
             Ty::Map(ty) => {
                 let b = b.present()?;
