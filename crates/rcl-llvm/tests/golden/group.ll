@@ -122,7 +122,7 @@ declare void @rcl_rec_get(ptr, i64, ptr)
 declare void @rcl_rec_new(ptr, ptr, ptr)
 declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_run(i32, ptr, ptr)
-declare i32 @rcl_run_case(i32, ptr, ptr, i64)
+declare i32 @rcl_run_case(i32, ptr, ptr, i64, ptr)
 declare i32 @rcl_run_inventory(i32, ptr, ptr)
 declare void @rcl_run_record(ptr, ptr)
 declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
@@ -172,8 +172,8 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_a0aeb5289e5267b8f159fc9d06fffb7089bcc00b46efb6325c7273ac235962e8 = external hidden constant i8
-@rcl_layout = internal constant ptr @rcl_layout_a0aeb5289e5267b8f159fc9d06fffb7089bcc00b46efb6325c7273ac235962e8
+@rcl_layout_9d4e5ca1c4d26bd05adacdd55282ac0d0ab7a6dab243bc29f487b13fd568963c = external hidden constant i8
+@rcl_layout = internal constant ptr @rcl_layout_9d4e5ca1c4d26bd05adacdd55282ac0d0ab7a6dab243bc29f487b13fd568963c
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"
 
 @s.0 = private unnamed_addr constant [5 x i8] c"fresh"

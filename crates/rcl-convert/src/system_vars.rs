@@ -13,7 +13,7 @@ use crate::expr::{DISTRIBUTIONS, FAMILIES, replaced};
 use crate::jinja::{self, Expr, Piece};
 use crate::modules;
 use crate::play::{
-    Binding, Found, Inherit, Input, Play, Reason, WAIT, names_read, names_set, not_read,
+    Binding, Found, Inherit, Input, Play, Reads, Reason, WAIT, names_read, names_set, not_read,
     source_file,
 };
 use crate::plays::{Changes, Facts};
@@ -92,9 +92,6 @@ fn reads_facts(e: &Expr) -> bool {
         _ => false,
     }
 }
-
-/// The names that a value reads, with what they stand for.
-type Reads = Vec<(String, String)>;
 
 /// A file with the system that it is for.
 struct Case {
@@ -858,7 +855,8 @@ impl Play<'_> {
                         "it reads {name}, which has another value in other tasks"
                     ));
                 }
-                Some(Found::Bound(b)) => reads.push((name, b.ident)),
+                Some(Found::Bound(b)) => reads.push((name, Some(b.ident))),
+                None if self.observed.contains(&name) => reads.push((name, None)),
                 Some(Found::Hidden(_)) | None => {}
             }
         }

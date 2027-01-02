@@ -1,0 +1,12 @@
+- hosts: localhost
+  connection: local
+  gather_facts: yes
+  tasks:
+    - include_role: {name: named}
+      vars: {place: a}
+    - include_role: {name: named}
+      vars: {place: b, ansible_kernel: literal}
+    - include_role: {name: named}
+      vars: {place: c, ansible_facts: {kernel: literal}}
+    - include_role: {name: named}
+      vars: {place: d}

@@ -55,6 +55,8 @@
   "check/policies.yaml\tsharedLimit that is no int": null,
   "check/policies.yaml\tsharedLimit with and without each": null,
   "check/policies.yaml\ttries of a group and of an iteration": null,
+  "check/prelude-types.yaml\ta literal of HostFacts can supply a kernel release with a suffix": null,
+  "check/prelude-types.yaml\ta literal of HostFacts must supply the kernel release": null,
   "check/preview-mode.yaml\ta parameter default cannot see the mode": null,
   "check/preview-mode.yaml\ta type default cannot see the mode": null,
   "check/preview-mode.yaml\ta value cannot replace the run mode": null,

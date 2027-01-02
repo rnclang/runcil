@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 61f1050986a7. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 7b639a9d5913. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -1077,7 +1077,7 @@ fn a_program_of_cases_has_one_table_of_programs() {
 fn the_inventory_reader_depends_on_all_case_entries() {
     use rcl_llvm::{Case, generate_cases};
 
-    let mut next = pack();
+    let mut current = pack();
     let add_parameter = |pack: &mut Pack, entry: &str, param: &str| {
         let f = pack
             .abi
@@ -1087,10 +1087,19 @@ fn the_inventory_reader_depends_on_all_case_entries() {
             .unwrap();
         f.params.push(param.to_owned());
     };
-    add_parameter(&mut next, "rcl_run_case", "ptr");
-    next.abi_ll = next.abi_ll.replace(
-        "@rcl_run_case(i32, ptr, ptr, i64)",
+    // The pinned pack now takes the reader. Model the previous signature
+    // by removing just that argument from both descriptions.
+    let mut old = current.clone();
+    let entry = old
+        .abi
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "rcl_run_case")
+        .unwrap();
+    assert_eq!(entry.params.pop().as_deref(), Some("ptr"));
+    old.abi_ll = old.abi_ll.replace(
         "@rcl_run_case(i32, ptr, ptr, i64, ptr)",
+        "@rcl_run_case(i32, ptr, ptr, i64)",
     );
     let plain = plan("param hosts: string\noutput: hosts\n");
     let inventory = plan("param hosts: Inventory\noutput: hosts.hosts\n");
@@ -1102,14 +1111,16 @@ fn the_inventory_reader_depends_on_all_case_entries() {
         });
         generate_cases(&cases, pack)
     };
-    let old = pack();
     for (plans, operand) in [
         ([&plain, &plain], "null"),
         ([&plain, &inventory], "@rcl_library_hosts"),
         ([&inventory, &plain], "@rcl_library_hosts"),
         ([&inventory, &inventory], "@rcl_library_hosts"),
     ] {
-        for (pack, tail) in [(&old, ")".to_owned()), (&next, format!(", ptr {operand})"))] {
+        for (pack, tail) in [
+            (&old, ")".to_owned()),
+            (&current, format!(", ptr {operand})")),
+        ] {
             let ir = generate(pack, plans).expect("a program of cases");
             let call = ir
                 .lines()
@@ -1123,17 +1134,20 @@ fn the_inventory_reader_depends_on_all_case_entries() {
         }
     }
 
-    let mut wrong = next.clone();
+    let mut wrong = current.clone();
     add_parameter(&mut wrong, "rcl_library_hosts", "ptr");
     let err = generate(&wrong, [&plain, &inventory]).unwrap_err();
     assert!(err.to_string().contains("rcl_library_hosts"), "{err}");
 
-    next.abi.functions.retain(|f| f.name != "rcl_library_hosts");
-    generate(&next, [&plain, &plain]).expect("no reader is needed");
-    let err = generate(&next, [&inventory, &plain]).unwrap_err();
+    current
+        .abi
+        .functions
+        .retain(|f| f.name != "rcl_library_hosts");
+    generate(&current, [&plain, &plain]).expect("no reader is needed");
+    let err = generate(&current, [&inventory, &plain]).unwrap_err();
     assert!(err.to_string().contains("rcl_library_hosts"), "{err}");
 
-    let mut wrong = pack();
+    let mut wrong = old;
     add_parameter(&mut wrong, "rcl_run_case", "i64");
     let err = generate(&wrong, [&plain, &plain]).unwrap_err();
     assert!(err.to_string().contains("rcl_run_case"), "{err}");

@@ -1,0 +1,13 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    dotted: "{{ ansible_facts.kernel }}"
+    indexed: "{{ ansible_facts['kernel'] }}"
+    manager: "{{ ansible_facts.pkg_mgr }}"
+    ansible_facts: {kernel: literal, pkg_mgr: apk}
+  tasks:
+    - copy:
+        dest: "{{ out }}/declared"
+        content: "{{ dotted }}|{{ indexed }}|{{ manager }}"
+        mode: "0600"

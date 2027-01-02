@@ -1727,6 +1727,7 @@ left out shows a message in place of its work.
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `run.dryRun`. Use `--dry-run` for the counterpart of an Ansible run with `--check`. The play and its roles see the same mode. A guard can skip a probe of a service that is yet to start. A true guard still cannot make a dry run perform a write |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
+| `ansible_kernel`, `ansible_facts.kernel`, `ansible_facts['kernel']` | `system.kernelRelease`, including the suffix of the running kernel |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `ansible_pkg_mgr`, `ansible_facts.pkg_mgr`, `ansible_facts["pkg_mgr"]` | One `exec.read` on the Linux target at the start of the play. A role receives that value from the calling play. A call of a role that gives such a name another value gets a module of its own. A default of the role with the name of a fact is reported |
@@ -1760,6 +1761,21 @@ For example, the Red Hat check follows the target of `dnf` to distinguish
 a query for the owner of the executable can create a database, even during
 preview. The observation stops in this case. It also stops on an unsupported
 system. This translation does not select a manager for native package steps.
+
+The kernel name and release come from the same observation on the target.
+For example, `/lib/modules/{{ ansible_kernel }}` uses a release such as
+`6.12.17-cloud-amd64` even on version `12` of the distribution. A role gets
+the release from its caller. An explicit variable can supply a value when
+gathering is off. Replacing `ansible_kernel` leaves the dictionary alone,
+and replacing the dictionary leaves `ansible_kernel` alone. A play variable
+such as `version: "{{ ansible_facts.kernel }}"` reads the value in scope
+where each task uses it. The play can declare the dictionary after
+`version`. A task's `vars` affect only that task. A value from `set_fact`
+also applies to later tasks. The same rules apply to the package manager.
+If a value from `include_vars` reads a fact that a task overrides, the
+converter reports the conflict instead of freezing the earlier value.
+A cached fact, a later `setup` task or a custom `gather_subset` needs
+review.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 

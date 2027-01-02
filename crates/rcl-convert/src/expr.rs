@@ -10,7 +10,7 @@ use crate::args::Arg;
 use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::modules::{ONLY_ASCII, WRITES_NOTHING};
-use crate::play::{Found, Play, Reason};
+use crate::play::{FactSource, Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
 use crate::template::string_code;
@@ -229,6 +229,7 @@ pub(crate) fn is_fact(name: &str) -> bool {
         name.strip_prefix("ansible_"),
         Some(
             "pkg_mgr"
+                | "kernel"
                 | "distribution"
                 | "os_family"
                 | "distribution_major_version"
@@ -751,6 +752,9 @@ impl Play<'_> {
         if found.is_none() && name == "ansible_pkg_mgr" && self.project.in_inventory(name) {
             return Err("the inventory also defines ansible_pkg_mgr. Use an explicit variable for the intended package manager".into());
         }
+        if found.is_none() && name == "ansible_kernel" && self.project.in_inventory(name) {
+            return Err("the inventory also defines ansible_kernel. Use an explicit variable for the intended kernel release".into());
+        }
         if found.is_none()
             && let Some(b) = self.hinted(name, line)
         {
@@ -974,10 +978,37 @@ impl Play<'_> {
         ident
     }
 
+    /// Read the release from the same observation as the kernel name.
+    pub(crate) fn kernel_release(&mut self) -> Result<Typed, Reason> {
+        let value = match self.st.gathering {
+            FactSource::Observe if self.st.gather_subset => {
+                return Err("gather_subset can omit kernel. Use an explicit variable for the kernel release".into());
+            }
+            FactSource::Observe => format!("{}.kernelRelease", self.facts()),
+            FactSource::FromCaller => {
+                if let Some(name) = &self.st.kernel_release {
+                    name.clone()
+                } else {
+                    let name = self.free_ident("kernelRelease");
+                    self.observed_parameter(
+                        "kernel", &name, "The release of the kernel at the start of the play.", Give::KernelRelease,
+                    );
+                    self.st.kernel_release = Some(name.clone());
+                    name
+                }
+            }
+            FactSource::Unavailable => return Err(
+                "kernel needs gather_facts at the start of the play. A cached or later observation is not converted".into(),
+            ),
+        };
+        Ok(Typed::word(value, Ty::Str, level::ATOM))
+    }
+
     /// A fact, without `ansible_` before its name.
     fn fact(&mut self, name: &str, line: usize) -> Result<Typed, Reason> {
         match name {
             "pkg_mgr" => return self.package_manager(line),
+            "kernel" => return self.kernel_release(),
             "host" => {
                 let host = self.host(0);
                 let code = format!("{host}.address ?? {host}.name");
@@ -1607,9 +1638,17 @@ impl Play<'_> {
         }
         if let Expr::Name(n) = base {
             match n.as_str() {
-                "ansible_facts" if matches!(name, "pkg_mgr" | "ansible_pkg_mgr") => {
+                "ansible_facts"
+                    if matches!(
+                        name,
+                        "pkg_mgr" | "ansible_pkg_mgr" | "kernel" | "ansible_kernel"
+                    ) =>
+                {
+                    let field = name.strip_prefix("ansible_").unwrap_or(name);
                     if self.project.in_inventory(n) {
-                        return Err("the inventory defines ansible_facts. Use an explicit variable for the intended package manager".into());
+                        return Err(format!(
+                            "the inventory defines ansible_facts. Use an explicit variable for the intended value of {field}"
+                        ));
                     }
                     // A play or task variable can replace the whole dictionary.
                     // In the gathered dictionary only the unprefixed key exists.
@@ -1617,12 +1656,11 @@ impl Play<'_> {
                         return Err(crate::play::WAIT.into());
                     }
                     if self.lookup(n).is_none() && self.hint(n).is_none() {
-                        if name != "pkg_mgr" {
-                            return Err(
-                                "the gathered dictionary has pkg_mgr, not ansible_pkg_mgr".into()
-                            );
+                        if field != name {
+                            return Err(format!("the gathered dictionary has {field}, not {name}"));
                         }
-                        return self.package_manager(line);
+                        self.observed.insert(n.to_owned());
+                        return self.fact(field, line);
                     }
                 }
                 "ansible_facts" => {
