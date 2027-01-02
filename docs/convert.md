@@ -1691,6 +1691,12 @@ left out shows a message in place of its work.
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 
+When a distribution, family or major version is compared with a list of
+literals, `in` and `not in` accept `| list` and `| list()` on that list.
+For example, `ansible_distribution in ['Debian', 'Ubuntu'] | list` selects
+the same systems as the plain list. This rule does not turn a variable or
+a string into a list of platform names.
+
 The package manager observation runs only when a task needs it, including
 during preview and runs that select tags. Conversion embeds the observation
 in `generated/package-manager.sh`. Changing a package tool later in the play

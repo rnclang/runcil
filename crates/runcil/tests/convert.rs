@@ -16348,6 +16348,56 @@ fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
 }
 
 #[test]
+fn platform_lists_keep_literal_membership_through_an_empty_list_filter() {
+    let play = |test: &str| {
+        format!(
+            "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {{msg: selected}}\n      when: \"{test}\"\n"
+        )
+    };
+    for (i, test) in [
+        "ansible_distribution in ['Debian', 'Ubuntu']",
+        "ansible_distribution not in ['CentOS', 'RedHat']",
+        "ansible_os_family in ['RedHat', 'Alpine']",
+        "ansible_os_family | lower in ['debian', 'redhat']",
+        "ansible_distribution_major_version in ['8', '12']",
+        "ansible_distribution not in []",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (dir, status, plain, log) = convert_text(&format!("list-plain-{i}"), &play(test));
+        assert_eq!(status, 0, "{test}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+        for filter in ["list", "list()", "list | list()"] {
+            let filtered = format!("{test} | {filter}");
+            let (dir, status, scenario, log) =
+                convert_text(&format!("list-filter-{i}"), &play(&filtered));
+            assert_eq!(status, 0, "{filtered}: {log}");
+            assert_eq!(scenario, plain, "{filtered}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    for (i, rhs) in [
+        "['Debian'] | list(1)",
+        "['Debian'] | list(sort=true)",
+        "['Debian'] | list(1) | list",
+        "['Debian'] | reverse | list",
+        "['Debian', another] | list",
+        "candidates | list",
+        "'Debian' | list",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let test = format!("ansible_distribution in {rhs}");
+        let (dir, status, _, log) = convert_text(&format!("list-invalid-{i}"), &play(&test));
+        assert_eq!(status, 1, "{test}: {log}");
+        assert!(log.contains("compared only with"), "{test}: {log}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn replace_uses_one_checked_module_for_all_matches() {
     let play = r#"- hosts: all
   gather_facts: false
