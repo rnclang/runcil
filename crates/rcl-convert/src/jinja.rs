@@ -259,6 +259,23 @@ fn string(text: &str, quote: char, escapes: Escapes) -> Result<(String, &str), E
     Err(Error("a string of the expression is not closed".into()))
 }
 
+fn dictionary_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "clear"
+            | "copy"
+            | "fromkeys"
+            | "get"
+            | "items"
+            | "keys"
+            | "pop"
+            | "popitem"
+            | "setdefault"
+            | "update"
+            | "values"
+    ) || name.starts_with("__") && name.ends_with("__")
+}
+
 /// The deepest nesting of an expression.
 const DEPTH: usize = 64;
 
@@ -533,6 +550,18 @@ impl Parser {
         loop {
             if self.sign(".") {
                 e = match self.tokens.get(self.at).cloned() {
+                    // This is the last place where groups.items and
+                    // groups["items"] still differ. Jinja looks up an
+                    // attribute first for the former, a key for the latter.
+                    Some(Token::Name(n))
+                        if matches!(&e, Expr::Name(name) if name == "groups")
+                            && !matches!(self.tokens.get(self.at + 1), Some(Token::Sign("(")))
+                            && dictionary_attribute(&n) =>
+                    {
+                        return Err(Error(format!(
+                            "groups.{n} can name a dictionary attribute. Only groups['{n}'] looks up the group first"
+                        )));
+                    }
                     Some(Token::Name(n)) => Expr::Attr(Box::new(e), n),
                     Some(Token::Int(n)) => Expr::Index(Box::new(e), Box::new(integer(n)?)),
                     Some(t) => return Err(unexpected(&t)),

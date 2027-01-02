@@ -36,6 +36,8 @@ pub struct Project {
     shared: RefCell<Shared>,
     /// Available for one playbook paired with its original inventory.
     pub(crate) order: OnceCell<crate::rollout::Order>,
+    /// Also includes empty groups, even when the host order is unknown.
+    pub(crate) inventory_groups: OnceCell<HashSet<String>>,
     /// Only a play that reads the inventory login can take it as local data.
     pub(crate) reads_login: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
@@ -1991,6 +1993,12 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
                 role.name
             );
             p.clash.insert(name.to_owned(), reason);
+        } else if crate::expr::host_variable(name) {
+            let reason = format!(
+                "{name} is a default of the role {} and the host supplies it too. Give the default another name",
+                role.name
+            );
+            p.clash.insert(name.to_owned(), reason);
         }
     }
     for (_, values) in role.value_files() {
@@ -2953,6 +2961,11 @@ impl Play<'_> {
         line: usize,
     ) -> Option<Result<Binding, Reason>> {
         let hint = self.outer.hints.get(name).cloned()?;
+        if crate::expr::host_variable(name) {
+            // This argument overrides a host field. A caller that reads the
+            // field directly needs its own instance, even for a secret default.
+            self.asked.insert(name.to_owned());
+        }
         if !hint.secret {
             let b = self.parameter(name, hint.ty, None, hint.nullable, line);
             self.gives(name, hint.given.clone());
