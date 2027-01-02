@@ -1,0 +1,24 @@
+- hosts: all
+  gather_facts: false
+  connection: local
+  tasks:
+    - copy:
+        dest: "{{ out }}/baseline"
+        content: selected
+        mode: "0600"
+      when: ansible_distribution not in [] | list
+    - copy:
+        dest: "{{ out }}/apt"
+        content: apt
+        mode: "0600"
+      when: ansible_distribution in ['Debian', 'Ubuntu'] | list
+    - copy:
+        dest: "{{ out }}/other"
+        content: other
+        mode: "0640"
+      when: ansible_os_family not in ['RedHat', 'Alpine'] | list()
+    - copy:
+        dest: "{{ out }}/version"
+        content: match
+        mode: "0640"
+      when: ansible_distribution_major_version in ['8', '12'] | list | list()

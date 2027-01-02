@@ -262,6 +262,22 @@ fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
 }
 
+/// A list filter with no arguments leaves a list literal unchanged.
+/// Stop at any other filter or expression so a computed list still
+/// needs the usual checks for a platform comparison.
+fn list_literal(mut e: &Expr) -> Option<&[Expr]> {
+    while let Expr::Filter(inner, name, args) = e
+        && name == "list"
+        && args == &Args::default()
+    {
+        e = inner;
+    }
+    match e {
+        Expr::List(items) => Some(items),
+        _ => None,
+    }
+}
+
 /// The value of a literal expression in the text of the input.
 fn literal(e: &Expr) -> bool {
     match e {
@@ -2407,7 +2423,8 @@ impl Play<'_> {
         };
         let mut left = self.expr(a, None, line)?;
         let mut literals = Vec::new();
-        if let Expr::List(items) = b
+        let items = list_literal(b);
+        if let Some(items) = items
             && lowered_family(&left).is_some()
         {
             for item in items {
@@ -2416,7 +2433,7 @@ impl Play<'_> {
             family_names(&mut left, &mut literals);
         }
         if matches!(left.ty, Ty::Distribution | Ty::Family | Ty::Major) {
-            let Expr::List(items) = b else {
+            let Some(items) = items else {
                 return Err(format!("{} is compared only with literals", left.code));
             };
             let mut codes = Vec::new();
