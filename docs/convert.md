@@ -1576,6 +1576,20 @@ left out shows a message in place of its work.
 | `ansible_user`, `ansible_ssh_user` | `host.user` when set by the inventory. See [the login of a host](#the-login-of-a-host) |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 
+The package manager observation runs only when a task needs it, including
+during preview and runs that select tags. Conversion embeds the observation
+in `generated/package-manager.sh`. Changing a package tool later in the play
+does not change the value seen by a subsequent role. A role converted on its
+own takes the value as an input. An explicit variable can supply a value when
+fact gathering is off. A cached fact or a later `setup` task needs review.
+
+The observation supports the Debian, Red Hat, Alpine, Arch and SUSE families.
+For example, the Red Hat check follows the target of `dnf` to distinguish
+`dnf5` and recognizes a booted OSTree system. Where APT might belong to RPM,
+a query for the owner of the executable can create a database, even during
+preview. The observation stops in this case. It also stops on an unsupported
+system. This translation does not select a manager for native package steps.
+
 The kernel name and release come from the same observation on the target.
 For example, `/lib/modules/{{ ansible_kernel }}` uses a release such as
 `6.12.17-cloud-amd64` even on version `12` of the distribution. A role gets
@@ -1590,20 +1604,6 @@ If a value from `include_vars` reads a fact that a task overrides, the
 converter reports the conflict instead of freezing the earlier value.
 A cached fact, a later `setup` task or a custom `gather_subset` needs
 review.
-
-The package manager observation runs only when a task needs it, including
-during preview and runs that select tags. Conversion embeds the observation
-in `generated/package-manager.sh`. Changing a package tool later in the play
-does not change the value seen by a subsequent role. A role converted on its
-own takes the value as an input. An explicit variable can supply a value when
-fact gathering is off. A cached fact or a later `setup` task needs review.
-
-The observation supports the Debian, Red Hat, Alpine, Arch and SUSE families.
-For example, the Red Hat check follows the target of `dnf` to distinguish
-`dnf5` and recognizes a booted OSTree system. Where APT might belong to RPM,
-a query for the owner of the executable can create a database, even during
-preview. The observation stops in this case. It also stops on an unsupported
-system. This translation does not select a manager for native package steps.
 
 Every other fact is reported, with `hostvars` and the other uses of `groups`.
 
