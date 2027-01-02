@@ -267,6 +267,10 @@ pub struct State {
     pub(crate) gather_subset: bool,
     /// A role receives the kernel release as a parameter from its caller.
     pub(crate) kernel_release: Option<String>,
+    /// OS identifiers from the observation at the start of the play.
+    pub(crate) system_ids: BTreeMap<crate::system_text::SystemName, String>,
+    /// Textual names used by tasks, one lookup per field.
+    pub(crate) system_names: BTreeMap<crate::system_text::SystemName, String>,
     /// One package manager observation per play, passed to included modules.
     pub(crate) manager: Option<String>,
     /// The name of the step that finds systemd.
@@ -2591,6 +2595,8 @@ impl<'a> Play<'a> {
                         && self.st.lines.len() == before.lines.len()
                         && self.st.facts == before.facts
                         && self.st.kernel_release == before.kernel_release
+                        && self.st.system_names == before.system_names
+                        && self.st.system_ids == before.system_ids
                         && self.st.manager == before.manager =>
                 {
                     return Ok(t.code);
@@ -4283,6 +4289,9 @@ impl<'a> Play<'a> {
                     self.st.lines.push(note);
                 }
             }
+        }
+        if let Some(names) = self.system_spellings() {
+            steps.insert(start, names);
         }
         // Inserting each read at the same position puts the facts first.
         let systemd = self.st.systemd.as_ref().map(|name| {

@@ -768,6 +768,14 @@ impl Play<'_> {
             return Ok(Typed::text(&self.role_name(name == "ansible_role_name")));
         }
         let found = self.var(name)?;
+        if found.is_none()
+            && matches!(name, "ansible_distribution" | "ansible_os_family")
+            && self.project.in_inventory(name)
+        {
+            return Err(format!(
+                "the inventory also defines {name}. Use an explicit variable for the intended name"
+            ));
+        }
         if found.is_none() && name == "ansible_pkg_mgr" && self.project.in_inventory(name) {
             return Err("the inventory also defines ansible_pkg_mgr. Use an explicit variable for the intended package manager".into());
         }
@@ -1663,7 +1671,14 @@ impl Play<'_> {
                 "ansible_facts"
                     if matches!(
                         name,
-                        "pkg_mgr" | "ansible_pkg_mgr" | "kernel" | "ansible_kernel"
+                        "pkg_mgr"
+                            | "ansible_pkg_mgr"
+                            | "kernel"
+                            | "ansible_kernel"
+                            | "distribution"
+                            | "ansible_distribution"
+                            | "os_family"
+                            | "ansible_os_family"
                     ) =>
                 {
                     let field = name.strip_prefix("ansible_").unwrap_or(name);
@@ -3350,10 +3365,12 @@ impl Play<'_> {
         match (name, count) {
             ("type_debug", 0) => self.type_debug(e, line),
             ("lower" | "upper" | "trim", 0) => {
+                let local = self.st.facts.is_some();
                 let t = self.expr(e, text, line)?;
                 if t.ty == Ty::Family && name == "lower" {
                     return Ok(lowered(&t.code));
                 }
+                let t = self.system_value(t, line, local)?;
                 let t = self.string_of(t)?;
                 let code = format!("{name}({})", t.code);
                 if name != "trim" {
@@ -3870,10 +3887,10 @@ impl Play<'_> {
     /// The value of `{{ e }}` in a text. An `if` without `else` writes nothing
     /// where its condition is false.
     pub(crate) fn inserted(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
-        match open(e) {
-            true => self.expr(&closed(e, true), Some(&Ty::Str), line),
-            false => self.expr(e, Some(&Ty::Str), line),
-        }
+        self.system_text(line, |p| match open(e) {
+            true => p.expr(&closed(e, true), Some(&Ty::Str), line),
+            false => p.expr(e, Some(&Ty::Str), line),
+        })
     }
 
     /// With body_format json, uri sends a string as it is and encodes data once.

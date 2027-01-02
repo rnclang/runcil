@@ -615,6 +615,7 @@ impl Entry {
                 | Give::Omitted
                 | Give::Manager
                 | Give::KernelRelease
+                | Give::SystemId(..)
                 | Give::Nothing => call.given.push(take.ident.clone()),
             }
         }
