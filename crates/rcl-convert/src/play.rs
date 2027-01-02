@@ -1640,10 +1640,12 @@ impl<'a> Play<'a> {
                 && rest.iter().all(|field| field.ty == first.ty)
             {
                 record.ty = Ty::Map(Box::new(first.ty.clone()));
-            } else {
-                return Err("a configuration mapping needs scalar values of one type".into());
+                return self.closed(record, name);
             }
-            return self.closed(record, name);
+            // A loop may need only the keys, or it may take a field
+            // from each entry. Keep the record until that use decides
+            // which values need a common type.
+            return Ok(record);
         }
         self.arg(value, want, line)
     }

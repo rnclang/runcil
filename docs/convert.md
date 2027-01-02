@@ -1519,10 +1519,13 @@ record keep their original field names and key order.
 
 A mapping usually becomes a record, whose keys are fixed. Some configuration
 keys, such as `service.cache.size` and `daily-option`, cannot name record
-fields. A loop over a fixed mapping with such keys uses a map for lookups and
-a separate list of keys. The keys must be literal strings. The values must
-all have the same scalar type. For example, `{service.high: 17, service.low: 0}`
-becomes a `map[int]`. In play, role and task variables, `.items()` and `dict2items` keep the
+fields. If those keys are literal strings and the values have one scalar
+type, a loop uses a map for lookups and a separate list of keys. For
+example, `{service.high: 17, service.low: 0}` becomes a `map[int]`.
+`keys() | list` can also read keys whose values have different types.
+`dict2items` and `with_dict` can read records such as
+`{web.example: {port: 80}, api-host: {port: 81}}` through `item.value.port`.
+In play, role and task variables, `.items()` and `dict2items` keep the
 input order. `dictsort` ignores case and keeps the input order for ties.
 
 A role default that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a

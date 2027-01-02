@@ -15027,14 +15027,42 @@ fn fixed_configuration_keys_keep_the_value_type_of_a_task_mapping() {
 
 #[cfg(unix)]
 #[test]
+fn fixed_configuration_keys_accept_mixed_keys_and_structured_entries() {
+    let task = "    - debug: {msg: '{{ item.key }}={{ item.value.port + 1 }}'}\n";
+    let nested = "servers: {z.example: {port: 80}, a-host: {port: 81}}";
+    for (name, body) in [
+        ("keys", "  tasks:\n    - debug: {msg: '{{ item }}'}\n      loop: '{{ settings.keys() | list }}'\n      vars:\n        settings: {z.example: 10, a-host: text}\n".to_owned()),
+        ("task", format!("  tasks:\n{task}      loop: '{{{{ servers | dict2items }}}}'\n      vars:\n        {nested}\n")),
+        ("play", format!("  vars:\n    {nested}\n  tasks:\n{task}      with_dict: '{{{{ servers }}}}'\n")),
+    ] {
+        let play = format!("- hosts: all\n  gather_facts: false\n{body}");
+        let (dir, code, rcl, log) = convert_text(&format!("config-record-{name}"), &play);
+        assert_eq!(code, 0, "{name}: {log}");
+        assert!(rcl.find("z.example").unwrap() < rcl.find("a-host").unwrap(), "{rcl}");
+        if name == "keys" {
+            assert!(rcl.contains("[\"z.example\", \"a-host\"]"), "{rcl}");
+        } else {
+            assert!(rcl.contains("item.value.port + 1"), "{rcl}");
+        }
+        let (code, log) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+        assert_eq!(code, 0, "{log}\n{rcl}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn fixed_configuration_keys_reject_unknown_keys_and_mixed_values() {
     let task = "    - debug: {msg: '{{ item.key }}={{ item.value }}'}\n      loop: '{{ settings | dict2items }}'\n";
     for (index, (extra, reason)) in [
         ("1: bad", "fixed string keys"),
         ("yes: bad", "fixed string keys"),
         ("'{{ size }}': bad", "fixed string keys"),
-        ("level: 10", "scalar values of one type"),
-        ("nested: {level: high}", "scalar values of one type"),
+        ("level: 10", "the values of dict2items have different types"),
+        (
+            "nested: {level: high}",
+            "the values of dict2items have different types",
+        ),
     ]
     .into_iter()
     .enumerate()
