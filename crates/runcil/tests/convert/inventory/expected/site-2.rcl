@@ -7,5 +7,7 @@ import "./roles/web/web.rcl" as web
 params:
     embed web.Params
 
+facts
+
 sudo.web:
     forward args

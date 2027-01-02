@@ -58,7 +58,12 @@ lookups and imports still need paths the converter can resolve at conversion.
 - Every file has its canonical text and passes `runcil check --os linux`, also
   the whole directory at once. A role that runs another role imports a file
   above its own directory, which only a project may do: the result has a
-  `runcil.yaml` then, with nothing but the version of the language.
+  `runcil.yaml` then, with the version of the language.
+- For a play that runs over [inventory hosts](run.md#when-to-connect-to-an-inventory-host),
+  keep the generated `runcil.yaml` with the scenario. It sets
+  `inventory.connect` to `lazy` so that a local step can prepare the
+  host before its first remote operation. To check all the selected
+  servers up front, pass `--connect eager` before the scenario path.
 
 When the output includes `runcil.yaml`, the loader checks who can write
 the manifest and its directory. In such a project `convert` creates
@@ -1713,8 +1718,11 @@ that failed still fails the task in Ansible when the condition is true:
 for each command that failed. Ansible makes no further try there, and Runcil
 does; a note says so.
 
-**Facts.** A play that reads a fact gets the step `facts as system` at its
-start.
+**Facts.** A remote play that gathers facts gets a `facts` step before
+its tasks, even if none of them reads a fact. When the play uses the
+result the step is `facts as system`. A read during a dry run can open
+SSH too. Set `gather_facts: false` in the source to skip the initial
+read. A computed choice of whether to gather facts is reported.
 
 Runcil does not run on FreeBSD, OpenBSD, NetBSD, Solaris and AIX, and Ansible
 calls no system `Red Hat Enterprise Linux`. A comparison with such a name is

@@ -1,0 +1,4 @@
+# Let the first remote step open SSH, as in the playbook.
+language: 1
+inventory:
+  connect: lazy

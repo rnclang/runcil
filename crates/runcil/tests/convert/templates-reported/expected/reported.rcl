@@ -27,6 +27,8 @@ template items_conf:
 
     source: "./templates/items.conf.rclt"
 
+facts
+
 values:
     users: ["alice", "bob"]
     limits: {soft: 1024}

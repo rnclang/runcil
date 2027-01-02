@@ -313,10 +313,12 @@ runcil.yaml at the root of the project: env, file, command or vault. Then
 RUNCIL_SECRET_name and a question on the terminal follow.
 
 With --inventory, a scenario without a parameter of the type Inventory runs
-on every selected host, after a check that reaches all of them. Before the
+on every selected host, after checking the host arguments. Before the
 path, such a run takes:
 
   --forks n                How many hosts at the same time (default 5)
+  --connect eager|lazy     Connect before any entry runs (eager) or at first
+                           remote use (lazy). Overrides inventory.connect
   --max-failures n         After n failed hosts, start no further one and no
                            later play (default 1)
   --user name              The user to log in as

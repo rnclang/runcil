@@ -4,6 +4,8 @@
 
 import "std/yum" as yum
 
+facts
+
 sudo.yum.repository "epel":
     title: "Add EPEL"
     baseurl: "https://download.fedoraproject.org/pub/epel/9/Everything/x86_64/"

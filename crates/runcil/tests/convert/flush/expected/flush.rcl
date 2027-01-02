@@ -13,6 +13,8 @@ handler restart_the_shop:
     sudo.service.restart "shop":
         title: "Restart the shop"
 
+facts
+
 values:
     shop_port: 8080
 

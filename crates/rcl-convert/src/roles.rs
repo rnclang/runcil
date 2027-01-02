@@ -40,6 +40,9 @@ pub struct Project {
     pub(crate) inventory_groups: OnceCell<HashSet<String>>,
     /// Only a play that reads the inventory login can take it as local data.
     pub(crate) reads_login: Cell<bool>,
+    /// An exported play that runs under the inventory wrapper controls
+    /// the first remote operation, including the initial gathering step.
+    pub(crate) connect_on_use: Cell<bool>,
     pub(crate) sops: RefCell<Option<crate::sops::Inputs>>,
     pub(crate) names: RefCell<crate::published::Exchange>,
 }
@@ -231,10 +234,21 @@ impl Project {
             let mut lines = bytes.split(|b| *b == b'\n');
             lines.any(|l| l.starts_with(b"import \"../"))
         };
-        if out.files.iter().any(|(_, bytes)| above(bytes))
-            && out.files.iter().all(|(path, _)| *path != name)
-        {
-            out.files.push((name, PROJECT.into()));
+        let project = if self.connect_on_use.get() {
+            Some(
+                "# Let the first remote step open SSH, as in the playbook.\nlanguage: 1\ninventory:\n  connect: lazy\n",
+            )
+        } else {
+            out.files
+                .iter()
+                .any(|(_, bytes)| above(bytes))
+                .then_some(PROJECT)
+        };
+        if let Some(project) = project {
+            if out.files.iter().any(|(path, _)| *path == name) {
+                return Err(Error::new("an output file is already named runcil.yaml"));
+            }
+            out.files.push((name, project.into()));
         }
         Ok(out)
     }
@@ -2844,7 +2858,7 @@ impl Play<'_> {
         }
         steps.extend(own);
         let handlers = self.file_handlers();
-        self.finish(&mut file, steps, 0, handlers);
+        self.finish(&mut file, steps, 0, handlers, false);
         file
     }
 
@@ -4374,7 +4388,7 @@ impl Play<'_> {
         };
         let end = input.lines.len() + 1;
         let steps = p.tasks(Some(list), end, &Inherit::default());
-        p.finish(&mut file, steps, 0, Vec::new());
+        p.finish(&mut file, steps, 0, Vec::new(), false);
         let mut sets = Vec::new();
         for (input, list) in files {
             p.reading(input, |p| p.sets(list, &mut sets));

@@ -10,6 +10,8 @@ handler reload_postgresql:
     sudo.service.reload "postgresql":
         title: "reload postgresql"
 
+facts
+
 values:
     pg_version: "16"
     app_db: "shop"

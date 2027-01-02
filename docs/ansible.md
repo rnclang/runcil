@@ -86,6 +86,15 @@ runcil run --inventory hosts.yaml --dry-run site.yml
 inventory file of Runcil. The options of a run over hosts stand before the path,
 those of the playbook after it.
 
+- **When to connect.** A remote play opens SSH on first use. Gathering
+  facts counts as a remote operation, even when no expression reads the
+  result. With `gather_facts: false` a task delegated to `localhost` can
+  prepare the server before the first remote operation. If all the work
+  is local the run needs no SSH connection. A later connection failure
+  leaves earlier work in place. To check the selected servers in advance,
+  use `--connect eager`. An explicit [project
+  setting](run.md#when-to-connect-to-an-inventory-host) also takes
+  precedence over the playbook default.
 - **Which form it is.** A file is an inventory of Ansible if its name does not
   end with `.yml`, `.yaml` or `.json`, or if it is a mapping of groups. A file
   with the key `hosts` at its top, and standard input, are of Runcil.

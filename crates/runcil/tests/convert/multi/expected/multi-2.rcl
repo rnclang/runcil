@@ -4,6 +4,8 @@
 
 import "std/apt" as apt
 
+facts
+
 sudo.package "rabbitmq-server":
     title: "Install rabbitmq"
     manager: apt.manager

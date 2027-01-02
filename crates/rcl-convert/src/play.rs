@@ -3941,16 +3941,31 @@ impl<'a> Play<'a> {
             "debugger",
         ];
         self.outer.run = Elevation::outside();
-        if node.get("gather_facts").is_some_and(|flag| {
-            !matches!(
-                Arg::of(flag)
-                    .literal_text()
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("true" | "yes" | "on" | "y" | "1")
-            )
-        }) {
-            self.st.gathering = FactSource::Unavailable;
+        let mut first = Vec::new();
+        if let Some(flag) = node.get("gather_facts") {
+            match Arg::of(flag)
+                .literal_text()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("true" | "yes" | "on" | "y" | "1") => {}
+                Some("false" | "no" | "off" | "n" | "0") => {
+                    self.st.gathering = FactSource::Unavailable;
+                }
+                _ => {
+                    self.st.gathering = FactSource::Unavailable;
+                    let mut stop = self.not_converted(
+                        flag,
+                        flag.line + 1,
+                        "gather_facts must be a literal Boolean to determine the first remote step"
+                            .into(),
+                    );
+                    if let Item::Step(step) = &mut stop {
+                        step.tags.push("always".into());
+                    }
+                    first.push(stop);
+                }
+            }
         }
         self.st.gather_subset = node.get("gather_subset").is_some();
         self.read_play(node);
@@ -3973,7 +3988,6 @@ impl<'a> Play<'a> {
             about.push_str(&format!(" Ansible ran the play on the hosts {hosts}."));
         }
         file.doc.push(about);
-        let mut first = Vec::new();
         for (k, v) in entries {
             let key = k.text().unwrap_or_default();
             if PLAY_KEYS.contains(&key) {
@@ -4150,7 +4164,15 @@ impl<'a> Play<'a> {
                 steps.insert(start, self.not_converted(node, node.line + 1, reason));
             }
         }
-        self.finish(&mut file, steps, start, handlers);
+        // Even when no value is read later, gathering facts is the
+        // play's first remote use. An unreachable machine must stop
+        // the play before a task delegated to the controller can run.
+        let gather = !self.project.is_here()
+            && self.st.gathering == FactSource::Observe
+            && steps[start..]
+                .iter()
+                .any(|s| matches!(s, Item::Step(_) | Item::Group(_)));
+        self.finish(&mut file, steps, start, handlers, gather);
         Some(file)
     }
 
@@ -4256,13 +4278,15 @@ impl<'a> Play<'a> {
     }
 
     /// Puts the declarations and the steps into the file. The step `facts`,
-    /// if an expression reads one, stands before the step `start`.
+    /// when the play gathers them or an expression reads one, stands
+    /// before the step `start`. Only a read needs a name for the result.
     pub(crate) fn finish(
         &mut self,
         file: &mut File,
         mut steps: Vec<Item>,
         start: usize,
         mut handlers: Vec<Handler>,
+        gather: bool,
     ) {
         let waiting = std::mem::take(&mut self.st.notified);
         self.place_handlers(&waiting, &mut steps, &mut handlers);
@@ -4285,14 +4309,17 @@ impl<'a> Play<'a> {
             let path = source::string("/run/systemd/system");
             (Step::new("fs.stat", Some(path)), name.clone())
         });
-        let facts = self
-            .st
-            .facts
-            .as_ref()
-            .map(|name| (Step::new("facts", None), name.clone()));
-        let reads = [systemd, self.manager_probe(), facts];
-        for (mut step, ident) in reads.into_iter().flatten() {
-            step.alias = Some(ident);
+        let named = |(mut step, name): (Step, String)| {
+            step.alias = Some(name);
+            step
+        };
+        let facts = (gather || self.st.facts.is_some()).then(|| {
+            let mut step = Step::new("facts", None);
+            step.alias.clone_from(&self.st.facts);
+            step
+        });
+        let reads = [systemd.map(named), self.manager_probe().map(named), facts];
+        for mut step in reads.into_iter().flatten() {
             // Ansible reads the facts in a run of any tags.
             if (!self.st.step_tags.is_empty() || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")

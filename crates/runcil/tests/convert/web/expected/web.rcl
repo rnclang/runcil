@@ -8,6 +8,8 @@ handler restart_nginx:
     sudo.service.restart "nginx":
         title: "restart nginx"
 
+facts
+
 values:
     http_port: 80
     site_root: "/srv/www"

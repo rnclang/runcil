@@ -1,9 +1,9 @@
 #!/bin/sh
 # Runs a scenario over an inventory with `runcil run` on three real SSH
 # servers: containers with the server of rnclang/runtime. It shows what the
-# scripted machines of the specification cannot: that a host that is down
-# stops the run before any host changes, and that a failure on one host does
-# not change the others or what is said about them.
+# scripted machines of the specification cannot. The default SSH check
+# can stop the run before any changes. With lazy connections, a local
+# step can prepare the host before the first SSH connection.
 #
 # usage: run-over-hosts.sh runcil runtime directory
 #
@@ -35,7 +35,7 @@ mkdir "$work/home" "$work/public"
 sh "$servers/keys.sh" "$work/keys"
 cp "$work"/keys/*.pub "$work/public"
 for name in $names; do
-    $docker create --rm --name "$prefix-$name" -p 127.0.0.1::22 \
+    $docker create --rm --name "$prefix-$name" -p 127.0.0.1::22 -p 127.0.0.1::2222 \
         -e RCL_TEST_SSH_PASSWORD="$(head -c 12 /dev/urandom | base64 | tr -d '/+=')" \
         debian:12 sh /server.sh >/dev/null
     $docker cp "$servers/server.sh" "$prefix-$name:/server.sh"
@@ -53,7 +53,11 @@ for name in $names; do
         'echo "rcl ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/rcl'
     port=$($docker port "$prefix-$name" 22/tcp | head -n 1 | sed 's/.*://')
     ${FORWARD:-true} "$port"
-    eval "port_$name=$port"
+    case "$name" in
+        web1) port_web1=$port ;;
+        web2) port_web2=$port ;;
+        db1) port_db1=$port ;;
+    esac
 done
 
 cat >"$work/site.rcl" <<'EOF'
@@ -165,6 +169,22 @@ case="a one-host batch finishes before another SSH server starts work"
 for link in objects merged; do
     RUNCIL_LINK="$link" ssh-agent sh tests/check-ordered-ssh.sh \
         "$runcil" "$work" "$port_web2" "$port_web1" "$port_db1"
+done
+
+case="a controller step can run before the first SSH connection"
+# Split DOCKER into the command and its context options just once.
+set --
+set -f
+for arg in $docker; do set -- "$@" "$arg"; done
+set +f
+for link in objects merged; do
+    name=web1
+    if [ "$link" = merged ]; then name=web2; fi
+    port=$($docker port "$prefix-$name" 2222/tcp | head -n 1 | sed 's/.*://')
+    ${FORWARD:-true} "$port"
+    RUNCIL_LINK="$link" python3 -B tests/check-inventory-connect.py \
+        "$runcil" "$work" "$port_db1" "$port" "$@" exec "$prefix-$name" \
+        /usr/sbin/sshd -p 2222 -o PidFile=/run/sshd-lazy.pid
 done
 
 case="a host that is down stops the run before a host changes"

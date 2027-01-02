@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use rcl_project::{Given, Line, Login, Project, Why, Wrapper};
+use rcl_project::{Connect, Given, Line, Login, Project, Why, Wrapper};
 
 use crate::Failure;
 use crate::print::message;
@@ -55,6 +55,13 @@ impl Options {
                     "--user" => login.user = Some(value()?.to_owned()),
                     "--become-user" => login.sudo_user = Some(value()?.to_owned()),
                     "--os" => login.os = Some(crate::source::os_option(value()?)?),
+                    "--connect" => {
+                        let option = value()?;
+                        let mode = Connect::parse(option).ok_or_else(|| {
+                            Failure::Usage(format!("--connect {option:?} must be eager or lazy"))
+                        })?;
+                        login.connect = Some(mode);
+                    }
                     "--identity-file" => {
                         login.identity = true;
                         self.identity = Some(value()?.to_owned());

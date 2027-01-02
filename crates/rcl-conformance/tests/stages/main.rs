@@ -315,8 +315,8 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
     };
     // An error of the project comes before those of the sources.
     let manifest = case.files.iter().find(|(name, _)| name == MANIFEST);
-    if let (Some(tool), Some((_, text))) = (&case.tool, manifest)
-        && let Err(errors) = Manifest::parse_for(text.as_bytes(), Some(tool))
+    if let Some((_, text)) = manifest
+        && let Err(errors) = Manifest::parse_for(text.as_bytes(), case.tool.as_deref())
     {
         let error = &errors[0];
         let code = error

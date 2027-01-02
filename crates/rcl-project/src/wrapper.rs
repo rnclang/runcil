@@ -15,10 +15,33 @@ use crate::ansible::Play;
 
 pub use rcl_check::WRAPPER;
 
+/// When the inventory wrapper first needs a connection to a selected host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connect {
+    /// Check every session before running the entry.
+    Eager,
+    /// Let the first operation that needs the session open it.
+    Lazy,
+}
+
+impl Connect {
+    /// The value of `inventory.connect` or `--connect`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "eager" => Some(Self::Eager),
+            "lazy" => Some(Self::Lazy),
+            _ => None,
+        }
+    }
+}
+
 /// The options of a run over an inventory that the source of the wrapper
 /// depends on (inventory.md, section 6).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Login {
+    /// `--connect` or the project setting. Defaults to eager.
+    pub connect: Option<Connect>,
     /// `--user`.
     pub user: Option<String>,
     /// `--identity-file` is given.
@@ -71,7 +94,6 @@ group "Check the hosts" as @checked@:
     concurrency: @parallel@
     policy.allowFail: true
 
-    values:
 "#;
 
 const CHECK: &str = r#"        @hostEntries@: collect
@@ -79,16 +101,11 @@ const CHECK: &str = r#"        @hostEntries@: collect
             key: @p@
             item: @h@
         @hostArgs@: bind[@entry@.Args](merge(pick(@h@.vars, @names@), @given@, @hostEntries@))
-
 "#;
 
-const CHECK_STEPS: &str = r#"
-    steps:
-        fs.stat "/"
-
+const CHECK_OUTPUTS: &str = r#"
     outputs:
         host: @h@
-        args: @hostArgs@
 "#;
 
 const READY: &str = r#"
@@ -239,10 +256,8 @@ impl Wrapper {
             );
         text = settings(&text, login);
         declare_secrets(&mut text, login, &secrets);
-        text.push_str(CHECK_HEAD);
-        text.push_str(CHECK);
-        sessions(&mut text, "@h@", login);
-        text.push_str(CHECK_STEPS);
+        check_hosts(&mut text, login, CHECK, None);
+        text.push_str("        args: @hostArgs@\n");
         text.push_str(READY);
         text.push_str(RUN);
         sessions(&mut text, "@c@.host", login);
@@ -310,10 +325,10 @@ impl Wrapper {
         text.push_str(&settings(PLAY_PARAMS, login));
         declare_secrets(&mut text, login, &secrets);
 
-        text.push_str(CHECK_HEAD);
+        let mut bindings = String::new();
         for (n, ..) in &plays {
             let _ = write!(
-                text,
+                bindings,
                 "        @hostEntries{n}@: collect
             each: @p@ in @hostParams{n}@
             key: @p@
@@ -323,15 +338,9 @@ impl Wrapper {
                 n - 1
             );
         }
-        text.push('\n');
-        sessions(&mut text, "@h@", login);
         let remote = plays.iter().filter(|(_, play, _)| !play.hosts.local);
         let remote: Vec<String> = remote.map(|(n, ..)| format!("@args{n}@ != null")).collect();
-        let _ = write!(
-            text,
-            "\n    steps:\n        fs.stat \"/\":\n            when: {}\n\n    outputs:\n        host: @h@\n",
-            remote.join(" or ")
-        );
+        check_hosts(&mut text, login, &bindings, Some(&remote.join(" or ")));
         for (n, ..) in &plays {
             let _ = writeln!(text, "        args{n}: @args{n}@");
         }
@@ -512,6 +521,29 @@ fn is_host(ty: &Type) -> bool {
 fn path(entry: &Plan) -> String {
     let file = rcl_plan::made_from(&entry.scenario.file);
     literal(&format!("./{file}"))
+}
+
+/// Check the same argument bindings before invoking any entry in either mode.
+/// In lazy mode the session of the entry opens on its first use.
+fn check_hosts(text: &mut String, login: &Login, bindings: &str, when: Option<&str>) {
+    text.push_str(CHECK_HEAD);
+    if login.connect == Some(Connect::Lazy) {
+        text.push_str("    steps:\n        values:\n");
+        for line in bindings.lines() {
+            let _ = writeln!(text, "    {line}");
+        }
+    } else {
+        text.push_str("    values:\n");
+        text.push_str(bindings);
+        text.push('\n');
+        sessions(text, "@h@", login);
+        text.push_str("\n    steps:\n        fs.stat \"/\"");
+        if let Some(condition) = when {
+            let _ = write!(text, ":\n            when: {condition}");
+        }
+        text.push('\n');
+    }
+    text.push_str(CHECK_OUTPUTS);
 }
 
 /// Puts the values of the options in their places.

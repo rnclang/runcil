@@ -7044,15 +7044,26 @@ e: from-r
         lacks: &[],
     },
     Row {
-        name: "roles that import nothing make no project",
+        name: "a local play with roles that import nothing needs no project",
         files: &[
-            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("a.yml", "- hosts: localhost\n  roles: [web]\n"),
             ("roles/web/tasks/main.yml", "- command: web\n"),
         ],
         paths: &["a.yml"],
         status: 0,
         has: &[],
         lacks: &["language: 1"],
+    },
+    Row {
+        name: "a remote play sets its connection mode even without role imports",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/tasks/main.yml", "- command: web\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["language: 1\ninventory:\n  connect: lazy", "\nfacts\n\nweb"],
+        lacks: &["facts as "],
     },
     // Defaults.
     Row {
@@ -18672,6 +18683,11 @@ fn explicit_fact_dictionaries_win_in_both_declaration_orders() {
             assert_eq!(status, 0, "{report}\n{scenario}");
             assert!(scenario.contains("literal"), "{scenario}");
             assert!(!scenario.contains("facts as "), "{scenario}");
+            assert_eq!(
+                scenario.lines().any(|line| line == "facts"),
+                gather == "true",
+                "{scenario}"
+            );
             assert!(!dir.join("out/generated/package-manager.sh").exists());
             let (status, why) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
             assert_eq!(status, 0, "{why}\n{scenario}");

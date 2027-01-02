@@ -12,6 +12,7 @@ use std::fmt;
 use rcl_diag::Code;
 use rcl_lint::Level;
 
+use crate::wrapper::Connect;
 use crate::yaml::{self, At, Key, Node, Plain, Value};
 
 /// The name of the manifest in the root of a project.
@@ -45,6 +46,8 @@ pub struct Manifest {
     /// The levels of the lint rules, by the names of the rules. A rule that
     /// is not here has the level `advice`.
     pub lint: HashMap<String, Level>,
+    /// The project default for connections made by an inventory wrapper.
+    pub connect: Option<Connect>,
     /// `ansible.accept`: the files of Ansible whose places without a form in
     /// the language the project accepts.
     pub accept: Vec<Accepted>,
@@ -277,11 +280,12 @@ impl Check {
                 "secrets" => self.secrets(node, manifest),
                 "limits" => self.limits(node, manifest),
                 "lint" => self.lint(node, manifest),
+                "inventory" => self.inventory(node, manifest),
                 "ansible" => self.ansible(node, manifest),
                 _ => self.unknown(
                     key,
                     "the manifest",
-                    "language, tool, packages, allow, secrets, limits, lint and ansible",
+                    "language, tool, packages, allow, secrets, limits, lint, inventory and ansible",
                 ),
             }
         }
@@ -531,6 +535,19 @@ impl Check {
             self.misfit(node.at, message);
         }
         bytes
+    }
+
+    fn inventory(&mut self, node: &Node, manifest: &mut Manifest) {
+        for (key, value) in self.map(node, "inventory").unwrap_or_default() {
+            if key.text != "connect" {
+                self.unknown(key, "inventory", "connect");
+            } else if let Some(text) = self.string(value, "inventory.connect") {
+                manifest.connect = Connect::parse(&text);
+                if manifest.connect.is_none() {
+                    self.misfit(value.at, "inventory.connect must be eager or lazy");
+                }
+            }
+        }
     }
 
     fn ansible(&mut self, node: &Node, manifest: &mut Manifest) {

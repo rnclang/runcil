@@ -11,6 +11,8 @@ handler restart_agent:
     sudo.service.restart "metrics-agent":
         title: "restart agent"
 
+facts
+
 values:
     agent_user: "metrics"
 

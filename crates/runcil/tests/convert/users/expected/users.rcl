@@ -4,6 +4,8 @@
 
 import "std/openssh" as openssh
 
+facts
+
 values:
     admins: ["alice", "bob"]
 

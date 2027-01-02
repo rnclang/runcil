@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rcl_contract::Target;
 use rcl_diag::{Diagnostic, Severity, Source};
-use rcl_project::{Login, Project, Wrapper};
+use rcl_project::{Connect, Login, Project, Wrapper};
 
 use crate::print::{message, print};
 use crate::{Failure, output, status};
@@ -447,6 +447,12 @@ pub fn checked_plan(
 ) -> Result<Option<Input>, Failure> {
     let project = load(path, target, options)?;
     let mut login = run.and_then(|run| run.login).cloned();
+    if let Some(login) = &mut login {
+        login.connect = login
+            .connect
+            .or(project.manifest().connect)
+            .or_else(|| (!project.plays().is_empty()).then_some(Connect::Lazy));
+    }
     if run.is_some_and(|run| !run.shows) {
         works_here(&project, login.is_some())?;
     }

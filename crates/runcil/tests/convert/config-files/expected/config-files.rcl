@@ -10,6 +10,8 @@ handler restart_ssh:
     sudo.service.restart "ssh":
         title: "restart ssh"
 
+facts
+
 sudo.file "/etc/sysctl.d/99-tuning.conf":
     title: "Install the kernel settings"
     content: @embed("./files/99-tuning.conf")

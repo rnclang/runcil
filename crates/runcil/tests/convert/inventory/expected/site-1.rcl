@@ -24,6 +24,8 @@ handler restart_timesyncd:
     sudo.service.restart "systemd-timesyncd":
         title: "restart timesyncd"
 
+facts
+
 sudo.user item.name:
     title: "Create the administrators"
     each: item in admins
