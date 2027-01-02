@@ -4,6 +4,7 @@
 
 import "std/apt" as apt
 
+@tags(always)
 facts
 
 # - name: Add the key of the repository

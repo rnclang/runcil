@@ -10,6 +10,7 @@ handler reload_postgresql:
     sudo.service.reload "postgresql":
         title: "reload postgresql"
 
+@tags(always)
 facts
 
 values:

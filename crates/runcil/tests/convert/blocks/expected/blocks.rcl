@@ -2,6 +2,7 @@
 ##
 ## Converted from blocks.yml:1. Ansible ran the play on the hosts app.
 
+@tags(always)
 facts
 
 values:

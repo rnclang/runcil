@@ -24,6 +24,7 @@ handler restart_timesyncd:
     sudo.service.restart "systemd-timesyncd":
         title: "restart timesyncd"
 
+@tags(always)
 facts
 
 sudo.user item.name:

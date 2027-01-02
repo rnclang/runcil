@@ -92,9 +92,12 @@ those of the playbook after it.
   prepare the server before the first remote operation. If all the work
   is local the run needs no SSH connection. A later connection failure
   leaves earlier work in place. To check the selected servers in advance,
-  use `--connect eager`. An explicit [project
+  use `--connect eager` for a play run by the inventory wrapper.
+  A [serial play](convert.md#batches-and-host-order) takes an `Inventory`
+  parameter and manages its own sessions. It rejects `--connect`.
+  An explicit [project
   setting](run.md#when-to-connect-to-an-inventory-host) also takes
-  precedence over the playbook default.
+  precedence over the wrapper's playbook default.
 - **Which form it is.** A file is an inventory of Ansible if its name does not
   end with `.yml`, `.yaml` or `.json`, or if it is a mapping of groups. A file
   with the key `hosts` at its top, and standard input, are of Runcil.

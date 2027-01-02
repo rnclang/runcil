@@ -13,6 +13,7 @@ handler restart_the_shop:
     sudo.service.restart "shop":
         title: "Restart the shop"
 
+@tags(always)
 facts
 
 values:

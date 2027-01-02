@@ -3943,21 +3943,15 @@ impl<'a> Play<'a> {
         self.outer.run = Elevation::outside();
         let mut first = Vec::new();
         if let Some(flag) = node.get("gather_facts") {
-            match Arg::of(flag)
-                .literal_text()
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("true" | "yes" | "on" | "y" | "1") => {}
-                Some("false" | "no" | "off" | "n" | "0") => {
-                    self.st.gathering = FactSource::Unavailable;
-                }
-                _ => {
+            match gather_facts(node, flag) {
+                Some(true) => {}
+                Some(false) => self.st.gathering = FactSource::Unavailable,
+                None => {
                     self.st.gathering = FactSource::Unavailable;
                     let mut stop = self.not_converted(
                         flag,
                         flag.line + 1,
-                        "gather_facts must be a literal Boolean to determine the first remote step"
+                        "gather_facts needs a Boolean literal or the name of a Boolean in the play variables"
                             .into(),
                     );
                     if let Item::Step(step) = &mut stop {
@@ -4309,22 +4303,28 @@ impl<'a> Play<'a> {
             let path = source::string("/run/systemd/system");
             (Step::new("fs.stat", Some(path)), name.clone())
         });
-        let named = |(mut step, name): (Step, String)| {
-            step.alias = Some(name);
-            step
-        };
-        let facts = (gather || self.st.facts.is_some()).then(|| {
-            let mut step = Step::new("facts", None);
-            step.alias.clone_from(&self.st.facts);
-            step
-        });
-        let reads = [systemd.map(named), self.manager_probe().map(named), facts];
-        for mut step in reads.into_iter().flatten() {
-            // Ansible reads the facts in a run of any tags.
+        let facts = self
+            .st
+            .facts
+            .as_ref()
+            .map(|name| (Step::new("facts", None), name.clone()));
+        let reads = [systemd, self.manager_probe(), facts];
+        for (mut step, ident) in reads.into_iter().flatten() {
+            step.alias = Some(ident);
+            // A step that reads a result still needs its provider.
             if (!self.st.step_tags.is_empty() || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
             {
                 step.tags = vec!["always".to_owned()];
+            }
+            steps.insert(start, Item::Step(step));
+        }
+        if gather && self.st.facts.is_none() {
+            // Ansible gives the implicit read the tags of the play.
+            // With none it gets always, even in an otherwise untagged play.
+            let mut step = Step::new("facts", None);
+            if file.tags.is_empty() {
+                step.tags.push("always".to_owned());
             }
             steps.insert(start, Item::Step(step));
         }
@@ -5234,6 +5234,30 @@ fn shown_type(a: &Arg) -> Ty {
 pub(crate) fn names_in(text: &str, out: &mut Vec<String>) {
     let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     out.extend(words.filter(|w| value::is_name(w)).map(str::to_owned));
+}
+
+/// A play can bind the flag to a Boolean available before any task. An
+/// unbound expression can fail even on localhost, before the first task.
+fn gather_facts(play: &Node, flag: &Node) -> Option<bool> {
+    let arg = Arg::of(flag);
+    if let Some(text) = arg.literal_text() {
+        return match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "y" | "1" => Some(true),
+            "false" | "no" | "off" | "n" | "0" => Some(false),
+            _ => None,
+        };
+    }
+    let Scalar::Template(text) = arg.scalar()? else {
+        return None;
+    };
+    match jinja::pieces(text).ok()?.as_slice() {
+        [Piece::Insert(Expr::Bool(value))] => Some(*value),
+        [Piece::Insert(Expr::Name(name))] => match value::scalar(play.get("vars")?.get(name)?)? {
+            Scalar::Bool(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {

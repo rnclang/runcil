@@ -4,6 +4,7 @@
 
 import "std/openssh" as openssh
 
+@tags(always)
 facts
 
 values:

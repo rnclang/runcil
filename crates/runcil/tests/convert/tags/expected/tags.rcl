@@ -10,7 +10,6 @@ handler restart_shop:
     sudo.service.restart "shop":
         title: "restart shop"
 
-@tags(always)
 facts
 
 @tags(patch, security)

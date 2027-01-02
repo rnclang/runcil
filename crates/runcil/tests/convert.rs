@@ -13349,6 +13349,84 @@ fn dynamic_include_tags_must_admit_every_child_selection() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn gathering_on_the_controller_does_not_need_a_remote_probe() {
+    for (i, target) in ["localhost", "all\n  connection: local"].iter().enumerate() {
+        let play = format!(
+            "- hosts: {target}\n  vars: {{want_facts: false}}\n  gather_facts: '{{{{ want_facts }}}}'\n  tasks:\n    - debug: {{msg: ready}}\n"
+        );
+        let dir = layout(&format!("local-gather-{i}"), &[("site.yml", &play)]);
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{target}: {log}");
+        let out = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert!(
+            !out.lines().any(|s| s == "facts" || s.starts_with("fail ")),
+            "{out}"
+        );
+        assert!(out.contains("ready"), "{out}");
+        assert!(!dir.join("out/runcil.yaml").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gathering_decides_a_bound_boolean_and_reports_an_undefined_flag() {
+    for (i, (host, value, code, gather)) in [
+        ("all", "  vars: {collect: true}\n", 0, true),
+        ("all", "  vars: {collect: false}\n", 0, false),
+        ("all", "  vars: {collect: other}\n", 1, false),
+        ("localhost", "", 1, false),
+        ("all", "", 1, false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src = format!(
+            "- hosts: {host}\n{value}  gather_facts: '{{{{ collect }}}}'\n  tasks:\n    - debug: {{msg: ready}}\n"
+        );
+        let dir = layout(&format!("bound-gather-{i}"), &[("site.yml", &src)]);
+        let (actual, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(actual, *code, "{i}: {log}");
+        let out = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert_eq!(out.lines().any(|s| s == "facts"), *gather, "{out}");
+        if *code != 0 {
+            assert!(log.contains("gather_facts needs a Boolean"), "{log}");
+            assert!(out.contains("@tags(always)\nfail"), "{out}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gathering_with_no_reader_inherits_the_tags_of_the_play() {
+    for (i, (play_tags, task_tags)) in [
+        ("", ""),
+        ("", "      tags: prepare\n"),
+        ("  tags: deploy\n", ""),
+        ("  tags: deploy\n", "      tags: prepare\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src =
+            format!("- hosts: web\n{play_tags}  tasks:\n    - debug: {{msg: ready}}\n{task_tags}");
+        let dir = layout(&format!("tagged-gather-{i}"), &[("site.yml", &src)]);
+        let (code, log) = runcil(&dir, &["convert", "site.yml", "-o", "out"]);
+        assert_eq!(code, 0, "{i}: {log}");
+        let out = fs::read_to_string(dir.join("out/site.rcl")).unwrap();
+        assert_eq!(out.lines().filter(|s| *s == "facts").count(), 1, "{out}");
+        assert_eq!(
+            out.contains("@tags(always)\nfacts"),
+            play_tags.is_empty(),
+            "{out}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn an_unsupported_schedule_stops_the_play_before_tagged_work() {
     for (key, value, reason) in [

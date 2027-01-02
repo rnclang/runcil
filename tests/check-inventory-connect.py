@@ -172,6 +172,33 @@ for gather in (False, True):
             check_failure(events, "notReached")
             assert not marker.exists()
 
+# An implicit gather follows the play tags. A task may still run without
+# it. With no play tags the gather has always, even with no task tags.
+for name, play_tags, task_tags, flags in (
+    ("deploy", ["deploy"], ["prepare"], ("--tags", "prepare")),
+    ("untagged", [], [], ("--skip-tags", "always")),
+):
+    task = {"copy": {"content": "ready", "dest": str(marker), "mode": "0600"},
+            "delegate_to": "localhost"}
+    play = {"hosts": "all", "tasks": [task]}
+    if play_tags:
+        play["tags"] = play_tags
+        task["tags"] = task_tags
+    Path("site.yml").write_text(json.dumps([play]) + "\n")
+    target = Path(name)
+    subprocess.run(
+        [runcil, "convert", "site.yml", "hosts.ini", "-o", target],
+        check=True, timeout=60, env=client,
+    )
+    for entry, hosts_file in (
+        ("site.yml", "hosts.ini"),
+        (target / "site.rcl", target / "hosts.yaml"),
+    ):
+        events = run(None, *flags, entry=entry, hosts_file=hosts_file)
+        assert not openings(events)
+        assert marker.read_text() == "ready"
+        marker.unlink()
+
 # Only let the second server start after its local step runs. The other
 # host can keep going independently. Both reuse the session for exec.read.
 Path("prepare").write_text("""set -eu

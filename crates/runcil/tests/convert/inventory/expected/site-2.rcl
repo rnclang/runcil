@@ -7,6 +7,7 @@ import "./roles/web/web.rcl" as web
 params:
     embed web.Params
 
+@tags(always)
 facts
 
 sudo.web:

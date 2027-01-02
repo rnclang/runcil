@@ -4,6 +4,7 @@
 
 import "std/yum" as yum
 
+@tags(always)
 facts
 
 sudo.yum.repository "epel":
