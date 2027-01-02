@@ -60,6 +60,12 @@ lookups and imports still need paths the converter can resolve at conversion.
   above its own directory, which only a project may do: the result has a
   `runcil.yaml` then, with nothing but the version of the language.
 
+When the output includes `runcil.yaml`, the loader checks who can write
+the manifest and its directory. In such a project `convert` creates
+files with at most `0644` and directories with at most `0755`. The file
+creation mask can remove more bits. Existing directories keep their
+permissions. Use a new directory if the loader refuses a shared one.
+
 The command prints one line on standard error for each place that it did
 not convert, and notes about choices that you should check:
 
