@@ -19814,6 +19814,192 @@ fn converted_inventory(name: &str, text: &str) -> (i32, String, String) {
 
 #[cfg(unix)]
 #[test]
+fn inventory_names_reject_unproven_targets_before_export_or_run() {
+    let play = "- hosts: all\n  gather_facts: false\n  tasks:\n    - debug: {msg: unreachable}\n";
+    let quote = "put the name in quotes";
+    let range = "the range of";
+    let mapping = "a mapping";
+    let child = "as a child group";
+    let cycle = "a cycle";
+    let missing = "undefined group";
+    let mut failures = Vec::new();
+    for (i, (file, hosts, reason)) in [
+        ("hosts.ini", "x1\nx2\n[db]\nd1\n[top:children]\ndb\nungrouped\n", child),
+        ("hosts.yml", "ungrouped: {hosts: {x1: {}, x2: {}}}\ntop: {children: {db: {hosts: {d1: {}}}, ungrouped: {}}}\n", child),
+        ("hosts.ini", "[db]\nd1\n[top:children]\nall\n", child),
+        ("hosts.yml", "top: {children: {all: {}}}\ndb: {hosts: {d1: {}}}\n", child),
+        ("hosts.ini", "[db]\nd1\n[ungrouped:children]\ndb\n", "ungrouped cannot have children"),
+        ("hosts.yml", "ungrouped: {children: {db: {hosts: {d1: {}}}}}\n", "ungrouped cannot have children"),
+        ("hosts.ini", "[top]\nt1\n[top:children]\ntop\n", cycle),
+        ("hosts.yml", "top: {hosts: {t1: {}}, children: {top: {}}}\n", cycle),
+        ("hosts.ini", "[top]\nt1\n[top:children]\nbranch\n[branch:children]\ndb\n[db:children]\ntop\n", cycle),
+        ("hosts.yml", "top: {hosts: {t1: {}}, children: {branch: {}}}\nbranch: {children: {top: {}}}\n", cycle),
+        ("hosts.ini", "[db]\nd1\n[top:children]\nmissing\ndb\n", missing),
+        ("hosts.ini", "[db]\nd1\n[top:children]\ndb#suffix\n", missing),
+        ("hosts.ini", "[db]\nd1\n[top:children]\ndb ; text\n", "expected one child group"),
+        ("hosts.ini", "[db]\nd1\n[top:vars]\nkey=value\n", missing),
+        ("hosts.ini", "[top:children]\ndb\n[db:vars]\nkey=value\n[web]\nw1\n", missing),
+        ("hosts.ini", "[web]\nzulu\nnode[01:3]\nbeta\n", range),
+        ("hosts.ini", "[web]\nzulu\nnode[A:b:5]\nbeta\n", range),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, 'node[00:001]': {}, beta: {}}\n",
+            range,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, no: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, ! no: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, !unsafe off: {}, beta: {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, !!int 123: {}, beta: {}}\n",
+            quote,
+        ),
+        ("hosts.yml", "web:\n  hosts: 3\n", quote),
+        ("hosts.yml", "web:\n  hosts: {2026-03-01: {}}\n", quote),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, ! '2026-03-01': {}}\n",
+            quote,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  children: {no: {hosts: {alpha: {}}}}\n",
+            quote,
+        ),
+        ("hosts.yml", "no:\n  hosts: {alpha: {}}\n", quote),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {zulu: {}, alpha: wrong, beta: {}}\n",
+            mapping,
+        ),
+        ("hosts.yml", "web:\n  hosts: [alpha, beta]\n", mapping),
+        (
+            "hosts.yml",
+            "web:\n  vars: yes\n  hosts: {alpha: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  vars: label\n  hosts: {alpha: {}}\n",
+            mapping,
+        ),
+        ("hosts.yml", "web:\n  children: {group: [alpha]}\n", mapping),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: 'false', beta: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: [x], beta: {}}\n",
+            mapping,
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {alpha: true, beta: {}}\n",
+            mapping,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = layout(
+            &format!("inventory-name-{i}"),
+            &[(file, hosts), ("site.yml", play)],
+        );
+        for args in [
+            &["convert", file, "-o", "out"][..],
+            &["run", "--inventory", file, "site.yml", "--limit", "absent"],
+        ] {
+            let (code, log) = runcil(&dir, args);
+            if code != 2
+                || !log.contains(file)
+                || !log.contains(reason)
+                || dir.join("out/hosts.yaml").exists()
+            {
+                failures.push(format!("{i} {args:?}: {code}: {log}"));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_names_keep_explicit_strings_ini_names_and_valid_ranges() {
+    for (file, hosts) in [
+        (
+            "hosts.ini",
+            "[web]\nno\n123\n2026-03-01\nnode[z:A][01:03:2]\n",
+        ),
+        (
+            "hosts.yml",
+            "web:\n  hosts: {'no': false, !!str 123: 0, \"2026-03-01\": [], 'node[z:A][01:03:2]': ''}\n",
+        ),
+    ] {
+        let dir = layout(&format!("inventory-ok-{file}"), &[(file, hosts)]);
+        let (code, log) = runcil(&dir, &["convert", file, "-o", "out"]);
+        assert_eq!(code, 0, "{log}");
+        let text = fs::read_to_string(dir.join("out/hosts.yaml")).unwrap();
+        let names = text
+            .lines()
+            .filter_map(|s| s.strip_prefix("  ")?.split_once(':'))
+            .map(|(key, _)| key.trim_matches('"'))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "123",
+                "2026-03-01",
+                "no",
+                "nodeA01",
+                "nodeA03",
+                "nodez01",
+                "nodez03"
+            ],
+            "{text}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_names_keep_empty_groups_and_the_builtin_ungrouped_child() {
+    let mut failures = Vec::new();
+    for (i, (file, hosts)) in [
+        ("hosts.ini", "alpha\n[all:children]\nungrouped\nweb\n[web]\nbeta\n"),
+        ("hosts.yml", "all:\n  children:\n    ungrouped: {hosts: {alpha: {}}}\n    web: {hosts: {beta: {}}}\n"),
+        ("hosts.yml", "empty: !!null null\nweb: {hosts: {alpha: {}, beta: {}}}\n"),
+        ("hosts.yml", "empty: {hosts: !!null null}\nweb: {vars: !!null null, children: !!null null, hosts: {alpha: {}, beta: {}}}\n"),
+    ]
+    .into_iter().enumerate() {
+        let dir = layout(&format!("builtin-child-{i}"), &[(file, hosts)]);
+        let (code, log) = runcil(&dir, &["convert", file, "-o", "out"]);
+        let text = fs::read_to_string(dir.join("out/hosts.yaml")).unwrap_or_default();
+        if code != 0 || !text.contains("alpha") || !text.contains("beta") || text.contains("null") {
+            failures.push(format!("{i}: {log}\n{text}"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
 fn inventory_login_keeps_the_selected_hosts_value() {
     let play = r#"- hosts: web
   gather_facts: false
