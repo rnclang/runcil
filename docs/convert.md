@@ -1792,9 +1792,20 @@ file "/etc/app.conf":
   items. The loop variable is local to its loop. A variable from the task
   still reads the task item even when a nested loop uses the same name.
   An empty list adds no text. Calling `.items()` on a list is an error.
-- A bare loop, a loop over pairs, nested blocks inside the loop, a loop that
-  reads `loop.index` and loops in multiline strings are reported. For these
-  layouts, see the rules for template files below.
+- A one-line string can also read a mapping with fixed keys in a known order.
+  `ports:{% for k, v in ports.items() %} {{ k }}={{ v }}{% endfor %}`
+  keeps the input order. `ports | dictsort` sorts the keys without regard
+  to case. Both loop names are local. As in a template file, a loop over
+  values of different scalar types can print them directly. A condition
+  or calculation on those values needs a common type.
+- If successive records have the same keys in different orders, the
+  converter reports a loop that needs the original order. This applies
+  to `.items()` and `dict2items`, including loops in template files.
+  An explicit `dictsort` can establish an order unless keys tie after
+  case folding, as `A` and `a` do. Ansible preserves the input order of ties.
+- A bare loop, a mapping with unknown keys, nested blocks inside the loop,
+  a loop that reads `loop.index` and loops in multiline strings are reported.
+  For these layouts, see the rules for template files below.
 
 ## Templates
 

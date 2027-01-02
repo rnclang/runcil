@@ -634,6 +634,11 @@ impl Play<'_> {
             }
         };
         self.st = before;
+        if self.st.render.is_none() {
+            return Err(
+                "a loop over a mapping in a string needs fixed keys in a known order".into(),
+            );
+        }
         let mut map = self.expr(list, Some(&want), line)?.present()?;
         outside(&mut map, guard, "{}");
         match order {
