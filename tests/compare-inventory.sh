@@ -54,6 +54,13 @@ ansible-playbook -i hosts.yml -c local compare.yml
 # These forms must name the same machines, including the transition
 # from lowercase to uppercase and an empty set of host variables.
 cat > names.ini <<'EOF'
+[top:children]
+web
+branch
+[branch:vars]
+level=middle
+[branch:children]
+web # Also a direct child of top
 [web]
 no
 123
@@ -61,6 +68,12 @@ no
 node[z:A][01:03:2]
 EOF
 cat > names.yml <<'EOF'
+top:
+  children:
+    branch:
+      vars: {level: middle}
+      children: {web: {}}
+    web: {}
 web:
   hosts:
     "no": false
@@ -79,6 +92,12 @@ cat > check-names.yml <<'EOF'
         that:
           - groups.web | sort == ['123', '2026-03-01', 'no', 'nodeA01', 'nodeA03', 'nodez01', 'nodez03']
           - result.hosts | list | sort == groups.web | sort
+          - groups.top | sort == groups.web | sort
+    - ansible.builtin.assert:
+        that:
+          - result.hosts[item].groups | sort == hostvars[item].group_names | sort
+          - result.hosts[item].groups | sort == ['branch', 'top', 'web']
+      loop: "{{ groups.web }}"
 EOF
 for ext in ini yml; do
     "$cli" convert "names.$ext" -o "converted-$ext"

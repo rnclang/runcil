@@ -19819,8 +19819,26 @@ fn inventory_names_reject_unproven_targets_before_export_or_run() {
     let quote = "put the name in quotes";
     let range = "the range of";
     let mapping = "a mapping";
+    let child = "as a child group";
+    let cycle = "a cycle";
+    let missing = "undefined group";
     let mut failures = Vec::new();
     for (i, (file, hosts, reason)) in [
+        ("hosts.ini", "x1\nx2\n[db]\nd1\n[top:children]\ndb\nungrouped\n", child),
+        ("hosts.yml", "ungrouped: {hosts: {x1: {}, x2: {}}}\ntop: {children: {db: {hosts: {d1: {}}}, ungrouped: {}}}\n", child),
+        ("hosts.ini", "[db]\nd1\n[top:children]\nall\n", child),
+        ("hosts.yml", "top: {children: {all: {}}}\ndb: {hosts: {d1: {}}}\n", child),
+        ("hosts.ini", "[db]\nd1\n[ungrouped:children]\ndb\n", "ungrouped cannot have children"),
+        ("hosts.yml", "ungrouped: {children: {db: {hosts: {d1: {}}}}}\n", "ungrouped cannot have children"),
+        ("hosts.ini", "[top]\nt1\n[top:children]\ntop\n", cycle),
+        ("hosts.yml", "top: {hosts: {t1: {}}, children: {top: {}}}\n", cycle),
+        ("hosts.ini", "[top]\nt1\n[top:children]\nbranch\n[branch:children]\ndb\n[db:children]\ntop\n", cycle),
+        ("hosts.yml", "top: {hosts: {t1: {}}, children: {branch: {}}}\nbranch: {children: {top: {}}}\n", cycle),
+        ("hosts.ini", "[db]\nd1\n[top:children]\nmissing\ndb\n", missing),
+        ("hosts.ini", "[db]\nd1\n[top:children]\ndb#suffix\n", missing),
+        ("hosts.ini", "[db]\nd1\n[top:children]\ndb ; text\n", "expected one child group"),
+        ("hosts.ini", "[db]\nd1\n[top:vars]\nkey=value\n", missing),
+        ("hosts.ini", "[top:children]\ndb\n[db:vars]\nkey=value\n[web]\nw1\n", missing),
         ("hosts.ini", "[web]\nzulu\nnode[01:3]\nbeta\n", range),
         ("hosts.ini", "[web]\nzulu\nnode[A:b:5]\nbeta\n", range),
         (

@@ -1794,6 +1794,14 @@ width. `web[01:05:2]` gives `web01`, `web03` and `web05`. `web[01:5]` is
 an error. Letter ranges run from `a` through `z` and then `A` through `Z`.
 For example, `node[z:A]` gives `nodez` and `nodeA`.
 
+**Child groups.** A group can have several parents. In INI, give each
+group a `[name]` or `[name:children]` section. It can come after the first
+reference or `[name:vars]`. Write a comment as `web # text` after a child name.
+Conversion and a direct run stop on a cycle or an undefined group. They
+also stop if `all` or `ungrouped` is a child, or if `ungrouped` has children.
+Ansible manages membership in those two groups. Treating them as ordinary
+children could send a play to additional hosts.
+
 A variable that an inventory sets decides about the parameters of the
 scenario. It gives the parameter its type, also for a list of mappings. A
 default of a role that the inventory sets becomes a parameter of the scenario,

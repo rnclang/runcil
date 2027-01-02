@@ -35,7 +35,8 @@ type Vars = BTreeMap<String, Var>;
 #[derive(Debug, Clone, Default)]
 struct Group {
     vars: Vars,
-    children: BTreeSet<String>,
+    /// Each child and the line that names it.
+    children: BTreeMap<String, usize>,
     hosts: BTreeSet<String>,
     /// The first line that names the group.
     line: usize,
@@ -347,6 +348,7 @@ fn read<'a>(
     } else {
         inv.read_ini(text)?;
     }
+    let depths = inv.depths()?;
     for name in run.iter().flat_map(|(_, local)| local.iter()) {
         if !inv.hosts.contains_key(name) {
             inv.hosts.insert(name.clone(), (Vars::new(), 1));
@@ -387,7 +389,7 @@ fn read<'a>(
     let vars = inv.all_vars(&group_files, &host_files);
     let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
     inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
-    let out = inv.write(project, &group_files, &host_files)?;
+    let out = inv.write(project, &group_files, &host_files, &depths)?;
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
     }
@@ -481,6 +483,8 @@ impl Inventory<'_> {
     fn read_ini(&mut self, text: &str) -> Result<(), Error> {
         let mut group = "ungrouped".to_owned();
         let mut section = "hosts".to_owned();
+        // A vars section can precede a group but cannot declare one.
+        let mut pending = BTreeMap::new();
         for (i, raw) in text.lines().enumerate() {
             let at = i + 1;
             let line = raw.trim();
@@ -500,6 +504,11 @@ impl Inventory<'_> {
                 }
                 group = name.to_owned();
                 section = kind.to_owned();
+                if kind != "vars" {
+                    pending.remove(name);
+                } else if !self.groups.contains_key(name) {
+                    pending.insert(name, at);
+                }
                 self.group(&group, at);
                 continue;
             }
@@ -513,9 +522,14 @@ impl Inventory<'_> {
                     vars.insert(key.trim().to_owned(), var);
                 }
                 "children" => {
-                    let child = line.split('#').next().unwrap_or_default().trim().to_owned();
-                    self.group(&child, at);
-                    self.group(&group, at).children.insert(child);
+                    // A trailing comment starts with # at a word boundary.
+                    // The child may have a section later in the file.
+                    let mut words = line.split_whitespace();
+                    let Some(child) = words.next() else { continue };
+                    if words.next().is_some_and(|word| !word.starts_with('#')) {
+                        return Err(self.error(at, "expected one child group on this line"));
+                    }
+                    self.group(&group, at).children.insert(child.to_owned(), at);
                 }
                 _ => {
                     let words = plain_words(uncommented(line))
@@ -533,6 +547,9 @@ impl Inventory<'_> {
                     self.add_hosts(&group, host, vars, at)?;
                 }
             }
+        }
+        if let Some((name, line)) = pending.into_iter().next() {
+            return Err(self.error(line, format!("vars of undefined group {name:?}")));
         }
         Ok(())
     }
@@ -618,7 +635,7 @@ impl Inventory<'_> {
                         if let Some(value) = value {
                             self.yaml_group(&entry, value, depth + 1)?;
                         }
-                        self.group(name, line).children.insert(entry);
+                        self.group(name, line).children.insert(entry, line);
                     }
                     "hosts" => {
                         if let Some(v) = value
@@ -782,24 +799,58 @@ impl Inventory<'_> {
     }
 
     /// The distance of every group from `all`, over its longest way.
-    fn depths(&self) -> BTreeMap<String, usize> {
+    fn depths(&self) -> Result<BTreeMap<String, usize>, Error> {
+        let mut parents: BTreeMap<_, _> = self.groups.keys().map(|name| (name, 0usize)).collect();
+        for (name, group) in &self.groups {
+            for (child, &line) in &group.children {
+                if child == "all" || child == "ungrouped" {
+                    return Err(self.error(line, format!("cannot use {child:?} as a child group")));
+                }
+                if name == "ungrouped" {
+                    return Err(self.error(
+                        line,
+                        "ungrouped cannot have children in a converted inventory",
+                    ));
+                }
+                let Some(count) = parents.get_mut(child) else {
+                    return Err(self.error(
+                        line,
+                        format!("undefined group {child:?} in the children of {name:?}"),
+                    ));
+                };
+                *count += 1;
+            }
+        }
         let mut depth: BTreeMap<String, usize> = self
             .groups
             .keys()
             .map(|g| (g.clone(), usize::from(g != "all")))
             .collect();
-        // A cycle of groups ends with the number of the groups.
-        for _ in 0..self.groups.len() {
-            for (name, group) in &self.groups {
-                let next = depth[name] + 1;
-                for child in &group.children {
-                    if depth.get(child).is_some_and(|d| *d < next) && next <= self.groups.len() {
-                        depth.insert(child.clone(), next);
-                    }
+        // Visit a group only once every parent has given it a depth.
+        // A shared child is valid. A cycle never becomes ready.
+        let mut ready: Vec<_> = parents
+            .iter()
+            .filter_map(|(&name, &count)| (count == 0).then_some(name))
+            .collect();
+        while let Some(name) = ready.pop() {
+            let next = depth[name] + 1;
+            for child in self.groups[name].children.keys() {
+                let value = depth.get_mut(child).expect("checked child group");
+                *value = (*value).max(next);
+                let count = parents.get_mut(child).expect("checked child group");
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(child);
                 }
             }
         }
-        depth
+        if let Some((name, _)) = parents.into_iter().find(|(_, count)| *count != 0) {
+            return Err(self.error(
+                self.groups[name].line,
+                format!("a cycle of inventory groups prevents resolving {name:?}"),
+            ));
+        }
+        Ok(depth)
     }
 
     /// The groups of a host with every group above them, without `all`.
@@ -814,7 +865,7 @@ impl Inventory<'_> {
             let above: Vec<String> = self
                 .groups
                 .iter()
-                .filter(|(n, g)| !out.contains(*n) && g.children.iter().any(|c| out.contains(c)))
+                .filter(|(n, g)| !out.contains(*n) && g.children.keys().any(|c| out.contains(c)))
                 .map(|(n, _)| n.clone())
                 .collect();
             if above.is_empty() {
@@ -841,8 +892,8 @@ impl Inventory<'_> {
         project: &Project,
         group_files: &[Files],
         host_files: &[Files],
+        depths: &BTreeMap<String, usize>,
     ) -> Result<Out, Error> {
-        let depths = self.depths();
         // Ansible reads it in the inventory only, and not in group_vars.
         let priority = |vars: &Vars| match vars.get("ansible_group_priority").map(|v| &v.value) {
             Some(Arg::Scalar {
